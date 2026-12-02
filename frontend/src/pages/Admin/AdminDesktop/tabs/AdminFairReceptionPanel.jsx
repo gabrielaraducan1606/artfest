@@ -17,6 +17,7 @@ import FairCameraScanner from "./FairCameraScanner.jsx";
 import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { accessoriesListText, formatLeiPlain } from "../../../Vendor/Fair/fairAccessories.js";
 import FairAccessoriesButton from "./FairAccessoriesDialog.jsx";
+import { replaceRow, rowReceiveAction } from "./adminFairReception.js";
 
 const API = "/api/admin/artfest-fair/inventory";
 
@@ -209,7 +210,11 @@ function PhotoPicker({ urls, onChange, disabled, onBusyChange }) {
 
 /* ===================== Formular recepție ===================== */
 
-function ReceiveForm({ item, onDone, onError }) {
+/*
+ * compact (fereastra „Recepționează” din tabel): aceleași câmpuri și același endpoint,
+ * doar notițele și fotografiile sunt strânse sub „Notițe și fotografii (opțional)”.
+ */
+function ReceiveForm({ item, onDone, onError, compact = false, onBusyChange = null }) {
   const [receivedQty, setReceivedQty] = useState(String(item.declaredQty));
   const [rejectedQty, setRejectedQty] = useState("0");
   const [rejectedReason, setRejectedReason] = useState("");
@@ -218,6 +223,8 @@ function ReceiveForm({ item, onDone, onError }) {
   const [photosBusy, setPhotosBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  // apăsări repetate înainte de re-randare: blocate local; oricum aceeași cheie pe server
+  const savingRef = useRef(false);
   // o cheie per operație: retrimiterile (dublu click, retry) folosesc aceeași cheie
   const keyRef = useRef(newKey());
 
@@ -226,8 +233,10 @@ function ReceiveForm({ item, onDone, onError }) {
 
   async function onSubmit(event) {
     event.preventDefault();
-    if (saving || photosBusy) return;
+    if (savingRef.current || saving || photosBusy) return;
+    savingRef.current = true;
     setSaving(true);
+    onBusyChange?.(true);
     setFieldErrors({});
     try {
       const res = await api(`${API}/${encodeURIComponent(item.id)}/receive`, {
@@ -253,9 +262,25 @@ function ReceiveForm({ item, onDone, onError }) {
       setFieldErrors(err?.data?.fields || {});
       onError(errorMessage(err, "Recepția nu a reușit."), err?.data?.item);
     } finally {
+      savingRef.current = false;
       setSaving(false);
+      onBusyChange?.(false);
     }
   }
+
+  const extras = (
+    <>
+      <label className={styles.field}>
+        <span>Notițe interne (opțional)</span>
+        <textarea rows={2} value={adminNotes} onChange={(e) => setAdminNotes(e.target.value)} maxLength={2000} />
+      </label>
+
+      <div className={styles.field}>
+        <span>Fotografii (deteriorări / neconformități)</span>
+        <PhotoPicker urls={photoUrls} onChange={setPhotoUrls} disabled={saving} onBusyChange={setPhotosBusy} />
+      </div>
+    </>
+  );
 
   return (
     <form className={styles.form} onSubmit={onSubmit} noValidate>
@@ -285,15 +310,14 @@ function ReceiveForm({ item, onDone, onError }) {
         </label>
       )}
 
-      <label className={styles.field}>
-        <span>Notițe interne (opțional)</span>
-        <textarea rows={2} value={adminNotes} onChange={(e) => setAdminNotes(e.target.value)} maxLength={2000} />
-      </label>
-
-      <div className={styles.field}>
-        <span>Fotografii (deteriorări / neconformități)</span>
-        <PhotoPicker urls={photoUrls} onChange={setPhotoUrls} disabled={saving} onBusyChange={setPhotosBusy} />
-      </div>
+      {compact ? (
+        <details className={styles.receiveExtras}>
+          <summary>Notițe și fotografii (opțional)</summary>
+          {extras}
+        </details>
+      ) : (
+        extras
+      )}
 
       <div className={styles.formActions}>
         <button type="submit" className={styles.primaryBtn} disabled={saving || photosBusy}>
@@ -301,6 +325,83 @@ function ReceiveForm({ item, onDone, onError }) {
         </button>
       </div>
     </form>
+  );
+}
+
+/* ===================== Recepție din tabel ===================== */
+
+/*
+ * Butonul „Recepționează” de pe rând deschide aici ACELAȘI formular (ReceiveForm): aceeași rută
+ * POST /inventory/:id/receive, aceleași validări, o cheie Idempotency-Key per fereastră.
+ * Cantitatea primită e precompletată cu cea declarată și se poate micșora.
+ */
+function ReceiveDialog({ row, onDone, onClose }) {
+  const [error, setError] = useState("");
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && !busyRef.current) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const canReceive = rowReceiveAction(row).kind === "receive";
+  return (
+    <div
+      className={styles.cameraBackdrop}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Recepționează ${row.title}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busyRef.current) onClose();
+      }}
+    >
+      <div className={styles.receiveBox}>
+        <div className={styles.cameraHead}>
+          <strong>Recepționează</strong>
+          <button type="button" className={styles.ghostBtn} onClick={() => !busyRef.current && onClose()}>
+            Închide
+          </button>
+        </div>
+        <div>
+          <strong>{row.title}</strong>
+          {row.variantLabel && <div className={styles.muted}>{row.variantLabel}</div>}
+          <div className={styles.muted}>
+            {row.vendor?.name || "—"} · <span className={styles.code}>{row.barcodeDisplay}</span> · declarat {row.declaredQty} buc.
+          </div>
+        </div>
+        {row.returnOnly && (
+          <p className={styles.errorText} role="status">
+            Participarea vendorului a fost anulată. Produsul se recepționează doar pentru retur.
+          </p>
+        )}
+        {error && (
+          <p className={styles.errorText} role="alert">
+            {error}
+          </p>
+        )}
+        {canReceive ? (
+          <ReceiveForm
+            key={row.id}
+            item={row}
+            compact
+            onBusyChange={(busy) => {
+              busyRef.current = busy;
+            }}
+            onDone={(item, message) => onDone(item, message)}
+            onError={(message) => {
+              setError(message);
+              // starea reală a rândului (ex. recepționat între timp din alt dispozitiv)
+              onDone(null, null, row.id);
+            }}
+          />
+        ) : (
+          <p className={styles.muted}>Produsul nu mai poate fi recepționat de aici (starea s-a schimbat).</p>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -619,6 +720,7 @@ export default function AdminFairReceptionPanel() {
   const [search, setSearch] = useState("");
   const [list, setList] = useState({ items: [], counts: {} });
   const [loadingList, setLoadingList] = useState(true);
+  const [receiveRowId, setReceiveRowId] = useState(null);
   const scanRef = useRef(null);
 
   const focusScan = useCallback(() => {
@@ -692,6 +794,38 @@ export default function AdminFairReceptionPanel() {
     setNotice(message || "");
     loadList();
     focusScan();
+  }
+
+  /*
+   * Recepție din tabel: rândul se actualizează pe loc cu linia întoarsă de server (rămâne vizibil,
+   * cu „Recepționat”, chiar în filtrul „De recepționat”); numărătorile se reîncarcă de la server.
+   * La eroare (item null): se reîncarcă doar rândul, ca să arate starea reală.
+   */
+  async function onRowReceived(item, message, failedId) {
+    let fresh = item;
+    if (!fresh && failedId) {
+      try {
+        fresh = (await api(`${API}/${encodeURIComponent(failedId)}`)).item;
+      } catch {
+        fresh = null;
+      }
+    }
+    if (item) {
+      setReceiveRowId(null);
+      setScanError("");
+      setNotice(`${item.title}: ${message || "Recepție înregistrată."}`);
+      setCurrent((cur) => (cur?.id === item.id ? item : cur));
+    }
+    // întâi rândul (butonul dispare imediat), apoi numărătorile
+    setList((prev) => replaceRow(prev, fresh));
+    try {
+      const params = new URLSearchParams({ filter });
+      if (search.trim()) params.set("q", search.trim());
+      const { counts } = await api(`${API}?${params.toString()}`);
+      if (counts) setList((prev) => ({ ...prev, counts }));
+    } catch {
+      // numărătorile rămân cele vechi până la următoarea reîncărcare
+    }
   }
 
   function onError(message, item) {
@@ -819,6 +953,7 @@ export default function AdminFairReceptionPanel() {
                 <th>Refuzat</th>
                 <th>Diferență</th>
                 <th>Status</th>
+                <th>Acțiune</th>
               </tr>
             </thead>
             <tbody>
@@ -849,12 +984,36 @@ export default function AdminFairReceptionPanel() {
                     {row.returnOnly ? " · doar retur" : row.saleBlocked ? " · blocat" : ""}
                     {row.eligibility?.eligible === false ? " · neeligibil" : ""}
                   </td>
+                  <td onClick={(e) => e.stopPropagation()}>
+                    {(() => {
+                      const action = rowReceiveAction(row);
+                      if (action.kind === "receive") {
+                        return (
+                          <button
+                            type="button"
+                            className={styles.primaryBtn}
+                            onClick={() => setReceiveRowId(row.id)}
+                            aria-label={`Recepționează ${row.title}`}
+                          >
+                            Recepționează
+                          </button>
+                        );
+                      }
+                      if (action.kind === "received") return <span className={styles.receivedState}>✓ {action.text}</span>;
+                      return "—";
+                    })()}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
+      {(() => {
+        const row = receiveRowId ? rows.find((r) => r.id === receiveRowId) : null;
+        return row ? <ReceiveDialog row={row} onDone={onRowReceived} onClose={() => setReceiveRowId(null)} /> : null;
+      })()}
     </div>
   );
 }
