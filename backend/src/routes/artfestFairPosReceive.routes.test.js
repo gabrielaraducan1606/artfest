@@ -253,8 +253,8 @@ test("Cod negăsit -> „Adaugă produs într-un magazin”: participant APPROVE
   assert.equal(view.pricing.proposedFinalPriceCents, 5800);
   assert.equal(view.pricing.finalDiffersFromProposed, true);
   assert.equal(view.pricing.markupReduced, true);
-  // fără etichetă nu se vinde (regula existentă)
-  assert.ok((await scan(g.barcode)).item.reasons.includes("label_missing"));
+  // eticheta e opțională: fără etichetă se vinde la prețul din sistem
+  assert.equal((await scan(g.barcode)).item.reasons.includes("label_missing"), false);
   const list = await inventory.listInventory({ vendorId: ctx.v1.id, db: fake });
   assert.ok((list.items || list.lines || []).some((i) => i.id === g.id), "apare în contul vânzătorului");
 });

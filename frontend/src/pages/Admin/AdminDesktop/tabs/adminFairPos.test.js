@@ -414,3 +414,45 @@ test("costul suplimentar Artfest: încasarea cere confirmarea pentru EXACT coșu
   const done = posReducer({ ...s, busy: true }, { type: "SUBMIT_SUCCESS", sale: { id: "x" } });
   assert.deepEqual([done.saleDiscountInput, done.artfestCostConfirmedFor, done.cart.length], ["", "", 0]);
 });
+
+test("Caută produs: Recepționează / Adaugă în coș / Indisponibil după starea de la server; eticheta nu contează", async () => {
+  const { searchItemAction } = await import("./adminFairPos.js");
+  const base = { title: "Glob", declaredQty: 5, notReceived: false, canReceive: false, sellable: true, requiresPrice: false, labelMissing: true, messages: [] };
+  // recepționat, fără etichetă: se vinde direct
+  assert.deepEqual(searchItemAction(base), { kind: "add", tone: "wait", text: "" });
+  // nerecepționat, participare aprobată
+  const pending = { ...base, notReceived: true, canReceive: true, sellable: false, messages: ["Produsul nu a fost recepționat la târg."] };
+  assert.equal(searchItemAction(pending).kind, "receive");
+  assert.match(searchItemAction(pending).text, /declarat 5 buc/);
+  // participare anulată: tot recepție, dar doar pentru retur
+  assert.match(searchItemAction({ ...pending, returnOnly: true }).text, /doar pentru retur/);
+  // participare în așteptare (canReceive false): fără recepție, motivul de la server
+  const waiting = { ...pending, canReceive: false, messages: ["Participarea vendorului nu mai este activă."] };
+  assert.deepEqual(searchItemAction(waiting), { kind: "blocked", tone: "blocked", text: "Participarea vendorului nu mai este activă." });
+  // prețul se introduce la casă
+  assert.match(searchItemAction({ ...base, requiresPrice: true }).text, /la casă/);
+  assert.match(searchItemAction({ ...base, requiresPrice: true, labelMissing: false }).text, /de pe etichetă/);
+  assert.equal(searchItemAction(null).kind, "blocked");
+});
+
+test("Scanare nerecepționat: după recepție intră în coș doar ce se poate vinde; motivul real când nu se poate recepționa", async () => {
+  const { afterReceiveAction, notReceivableMessage, posReducer, initialPosState } = await import("./adminFairPos.js");
+  const ok = { title: "Glob", status: "RECEIVED", receivedQty: 3, returnOnly: false, saleBlocked: null };
+  assert.deepEqual(afterReceiveAction(ok), { addToCart: true, notice: "Glob: recepționat 3 buc." });
+  assert.equal(afterReceiveAction({ ...ok, returnOnly: true, saleBlocked: { reason: "x" } }).addToCart, false);
+  assert.match(afterReceiveAction({ ...ok, returnOnly: true }).notice, /doar pentru retur/);
+  assert.equal(afterReceiveAction({ ...ok, status: "REJECTED", receivedQty: 0 }).addToCart, false);
+  assert.equal(afterReceiveAction({ ...ok, saleBlocked: { reason: "deteriorat" } }).addToCart, false);
+  assert.equal(afterReceiveAction({ ...ok, status: "SUBMITTED" }).addToCart, false);
+  assert.equal(afterReceiveAction(null).addToCart, false);
+  // participare în așteptare: motivul serverului, nu „se poate vinde după recepție”
+  const msg = notReceivableMessage({
+    title: "Vas",
+    reasons: ["registration_inactive", "not_received"],
+    messages: ["Participarea vendorului nu mai este activă.", "Produsul nu a fost recepționat la târg."],
+  });
+  assert.equal(msg, "Vas: nerecepționat și nu poate fi recepționat acum. Participarea vendorului nu mai este activă.");
+  // NOTICE: mesaj informativ, șterge eroarea
+  const s = posReducer({ ...initialPosState, error: "x" }, { type: "NOTICE", message: "ok" });
+  assert.deepEqual([s.error, s.notice], ["", "ok"]);
+});

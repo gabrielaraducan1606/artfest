@@ -267,6 +267,83 @@ test("rezultatul selectat intră în coș prin același flux ca scanarea (scan -
   assertDbChecks();
 });
 
+/* ============================== căutare -> recepție -> coș (fără etichetă) ============================== */
+
+const receive = (item, body, key = newKey()) =>
+  call("POST", `${ADM}/inventory/${item.id}/receive`, { as: ctx.admin, key, body: { rejectedQty: 0, ...body } });
+const movements = (item, type) => fake.tables.artfestFairStockMovement.filter((m) => m.inventoryItemId === item.id && (!type || m.type === type));
+
+test("căutare: nerecepționatul eligibil are canReceive; după recepția completă se vinde fără etichetă și fără o nouă căutare", async () => {
+  const before = (await search("glob")).body.items[0];
+  assert.deepEqual(
+    [before.notReceived, before.canReceive, before.returnOnly, before.labelMissing, before.sellable, before.declaredQty],
+    [true, true, false, true, false, 5]
+  );
+  // scanarea întoarce aceeași stare (aceeași fereastră de recepție în POS)
+  const scannedBefore = (await call("GET", `${POS}/scan?barcode=${before.barcode}`, { as: ctx.admin })).body.item;
+  assert.deepEqual(
+    [scannedBefore.notReceived, scannedBefore.canReceive, scannedBefore.returnOnly, scannedBefore.sellable],
+    [before.notReceived, before.canReceive, before.returnOnly, before.sellable]
+  );
+  // aceeași rută și validări ca panoul Recepție; apăsări repetate = aceeași cheie => o singură recepție
+  const key = newKey();
+  const first = await receive(ctx.f, { receivedQty: 5 }, key);
+  assert.equal(first.status, 200, first.text);
+  const repeated = await receive(ctx.f, { receivedQty: 5 }, key);
+  assert.deepEqual([repeated.status, repeated.body.replayed], [200, true]);
+  assert.equal(movements(ctx.f, "RECEIVED").length, 1);
+  // altă operație pe același produs: refuzată (deja recepționat)
+  const twice = await receive(ctx.f, { receivedQty: 5 });
+  assert.deepEqual([twice.status, twice.body.error || twice.body.code], [409, "already_received"]);
+  assert.deepEqual([inv(ctx.f.id).status, inv(ctx.f.id).receivedQty, inv(ctx.f.id).availableQty], ["RECEIVED", 5, 5]);
+  // aceeași căutare, reîncărcată: vandabil, stoc 5, fără buton de recepție; eticheta tot negenerată
+  const afterHit = (await search("glob")).body.items[0];
+  assert.deepEqual([afterHit.sellable, afterHit.canReceive, afterHit.availableQty, afterHit.labelMissing], [true, false, 5, true]);
+  assert.equal(inv(ctx.f.id).labelGeneratedAt, null, "nicio etichetă generată automat");
+  // coș: scanarea codului găsit (fluxul existent) -> vânzare la prețul din sistem; stocul scade
+  const scanned = (await call("GET", `${POS}/scan?barcode=${afterHit.barcode}`, { as: ctx.admin })).body.item;
+  assert.equal(scanned.sellable, true);
+  const sale = await sell({ lines: [one(ctx.f, 2)] });
+  assert.equal(sale.status, 201, sale.text);
+  assert.equal(fake.tables.artfestFairSale.at(-1).totalPaidCents, 2 * afterHit.salePriceCents);
+  assert.deepEqual([inv(ctx.f.id).availableQty, inv(ctx.f.id).soldQty], [3, 2]);
+  assert.equal((await search("glob")).body.items[0].availableQty, 3);
+  assertDbChecks();
+});
+
+test("recepție parțială din căutare: stocul = bucățile primite, diferența înregistrată; nu se vinde peste", async () => {
+  const res = await receive(ctx.f, { receivedQty: 3 });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual([res.body.item.receivedQty, res.body.item.difference.delta], [3, -2]);
+  const hit = (await search("glob")).body.items[0];
+  assert.deepEqual([hit.sellable, hit.availableQty], [true, 3]);
+  assert.equal((await sell({ lines: [one(ctx.f, 4)] })).status, 409, "peste stocul primit");
+  assert.equal((await sell({ lines: [one(ctx.f, 3)] })).status, 201);
+  assert.equal(inv(ctx.f.id).availableQty, 0);
+  assert.equal((await search("glob")).body.items[0].sellable, false);
+});
+
+test("participare în așteptare: fără recepție (canReceive false, serverul refuză); anulată: doar pentru retur, nu se vinde", async () => {
+  const reg = fake.tables.artfestFairRegistration.find((r) => r.id === ctx.f.registrationId);
+  reg.status = "PENDING";
+  const pending = (await search("glob")).body.items[0];
+  assert.deepEqual([pending.canReceive, pending.sellable], [false, false]);
+  const refused = await receive(ctx.f, { receivedQty: 5 });
+  assert.equal(refused.status, 409);
+  assert.deepEqual([inv(ctx.f.id).status, movements(ctx.f).length], ["SUBMITTED", 0]);
+
+  // fakePrisma reface tabelele după tranzacția refuzată: înscrierea se recitește
+  fake.tables.artfestFairRegistration.find((r) => r.id === ctx.f.registrationId).status = "CANCELLED";
+  const cancelled = (await search("glob")).body.items[0];
+  assert.deepEqual([cancelled.canReceive, cancelled.returnOnly], [true, true]);
+  const res = await receive(ctx.f, { receivedQty: 5 });
+  assert.deepEqual([res.status, res.body.returnOnly], [200, true]);
+  const after = (await search("glob")).body.items[0];
+  assert.deepEqual([after.sellable, after.canReceive], [false, false]);
+  assert.equal((await sell({ lines: [one(ctx.f, 1)] })).status, 409, "produsul primit pentru retur nu se vinde");
+  assert.equal(fake.tables.artfestFairSale.length, 0);
+});
+
 /* ============================== reduceri: calcul ============================== */
 
 test("0% = fără reducere: aceleași sume și același hash ca înainte", async () => {

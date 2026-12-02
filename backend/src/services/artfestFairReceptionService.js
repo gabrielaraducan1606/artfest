@@ -205,6 +205,14 @@ function warningsFor(line, product, eligibility, registrationStatus, pricing = n
   return warnings;
 }
 
+/*
+ * Regula unică „se poate recepționa” (panoul Recepție + căutarea din POS): linie trimisă, iar
+ * participarea e aprobată sau anulată (cea anulată se recepționează doar pentru retur).
+ */
+export function canReceiveLine(line, registrationStatus) {
+  return line?.status === "SUBMITTED" && (registrationStatus === "APPROVED" || registrationStatus === "CANCELLED");
+}
+
 export function serializeAdminLine(
   line,
   { product = null, vendor = null, movements = null, fairId = null, registrationStatus = "APPROVED", pricingModel = "COMMISSION", commissionBps = null } = {}
@@ -280,7 +288,7 @@ export function serializeAdminLine(
       editable: !isArtfestOwned(line) && ["DRAFT", "SUBMITTED", "RECEIVED"].includes(line.status),
     },
     actions: {
-      canReceive: line.status === "SUBMITTED" && (registrationStatus === "APPROVED" || participationCancelled),
+      canReceive: canReceiveLine(line, registrationStatus),
       canMarkDamaged: line.status === "RECEIVED" && line.availableQty > 0,
       canBlock: line.status === "RECEIVED" && !line.saleBlockedAt,
       canUnblock: Boolean(line.saleBlockedAt) && registrationStatus === "APPROVED",

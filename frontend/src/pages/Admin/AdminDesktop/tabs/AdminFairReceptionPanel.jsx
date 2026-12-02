@@ -6,6 +6,7 @@
 // deci dublu click / Enter dublu / retry de rețea nu dublează nimic.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../../../../lib/api";
 import { selectPhotos, selectionMessage } from "../../../../lib/photoSelection.js";
 import { canRetryImageUpload, prepareAndUploadImage } from "../../../../lib/productImages/prepareAndUploadImage.js";
@@ -335,7 +336,62 @@ function ReceiveForm({ item, onDone, onError, compact = false, onBusyChange = nu
  * POST /inventory/:id/receive, aceleași validări, o cheie Idempotency-Key per fereastră.
  * Cantitatea primită e precompletată cu cea declarată și se poate micșora.
  */
-function ReceiveDialog({ row, onDone, onClose }) {
+/*
+ * POS → „Caută produs” folosește aceeași fereastră cu lineId: linia se citește întâi de la server
+ * (GET /inventory/:id), deci starea și eligibilitatea sunt verificate înainte de confirmare.
+ * Fereastra se randează în document.body (deasupra altor ferestre, ex. căutarea din POS).
+ */
+export function ReceiveDialog({ row: givenRow = null, lineId = null, onDone, onClose }) {
+  const [loaded, setLoaded] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const row = givenRow || loaded;
+
+  useEffect(() => {
+    if (givenRow || !lineId) return undefined;
+    let cancelled = false;
+    api(`${API}/${encodeURIComponent(lineId)}`)
+      .then((res) => !cancelled && setLoaded(res.item))
+      .catch((err) => !cancelled && setLoadError(errorMessage(err, "Produsul nu a putut fi verificat.")));
+    return () => {
+      cancelled = true;
+    };
+  }, [givenRow, lineId]);
+
+  // la eroare (ex. recepționat între timp), linia citită se reîmprospătează => starea reală
+  const handleDone = (item, message, failedId) => {
+    if (!givenRow && !item && failedId) {
+      api(`${API}/${encodeURIComponent(failedId)}`)
+        .then((res) => setLoaded(res.item))
+        .catch(() => {});
+    }
+    onDone(item, message, failedId);
+  };
+
+  const body = row ? (
+    <ReceiveDialogBody row={row} onDone={handleDone} onClose={onClose} />
+  ) : (
+    <div className={styles.cameraBackdrop} role="dialog" aria-modal="true" aria-label="Recepționează produsul">
+      <div className={styles.receiveBox}>
+        <div className={styles.cameraHead}>
+          <strong>Recepționează</strong>
+          <button type="button" className={styles.ghostBtn} onClick={onClose}>
+            Închide
+          </button>
+        </div>
+        {loadError ? (
+          <p className={styles.errorText} role="alert">
+            {loadError}
+          </p>
+        ) : (
+          <p className={styles.muted}>Se verifică produsul…</p>
+        )}
+      </div>
+    </div>
+  );
+  return typeof document === "undefined" ? body : createPortal(body, document.body);
+}
+
+function ReceiveDialogBody({ row, onDone, onClose }) {
   const [error, setError] = useState("");
   const busyRef = useRef(false);
 
@@ -398,7 +454,11 @@ function ReceiveDialog({ row, onDone, onClose }) {
             }}
           />
         ) : (
-          <p className={styles.muted}>Produsul nu mai poate fi recepționat de aici (starea s-a schimbat).</p>
+          <p className={styles.muted}>
+            {row.status === "SUBMITTED"
+              ? "Produsul nu poate fi recepționat acum: participarea vânzătorului nu este aprobată sau produsul nu aparține târgului activ."
+              : "Produsul a fost deja recepționat."}
+          </p>
         )}
       </div>
     </div>

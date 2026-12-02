@@ -253,6 +253,8 @@ function posReducerInner(state, action) {
       return { ...state, error: "", artfestCostConfirmedFor: action.value ? String(action.signature || "") : "" };
     case "SCAN_ERROR":
       return { ...state, notice: "", error: action.message };
+    case "NOTICE":
+      return { ...state, error: "", notice: action.message };
     case "SET_QTY": {
       const qty = Math.trunc(Number(action.quantity));
       return {
@@ -492,4 +494,58 @@ export function returnDraftProblems(draft) {
   }
   if (draft.reason.trim().length < 3) problems.push("Scrie motivul returului.");
   return problems;
+}
+
+/*
+ * „Caută produs” din POS: ce buton are un rezultat (starea vine de la server, ca la scanare).
+ *  - receive: trimis, nerecepționat, recepționabil (canReceive = regula panoului Recepție);
+ *  - add:     vandabil (sellable) - „Adaugă în coș” prin fluxul scanării;
+ *  - blocked: altfel, cu motivul de la server.
+ * Eticheta nu condiționează nimic: lipsa ei nu e motiv de blocare.
+ */
+export function searchItemAction(item) {
+  if (!item) return { kind: "blocked", tone: "blocked", text: "" };
+  if (item.notReceived && item.canReceive) {
+    return {
+      kind: "receive",
+      tone: "wait",
+      text: item.returnOnly
+        ? "Participare anulată: se recepționează doar pentru retur, nu se vinde."
+        : `Nerecepționat · declarat ${item.declaredQty} buc.`,
+    };
+  }
+  if (item.sellable) {
+    if (!item.requiresPrice) return { kind: "add", tone: "wait", text: "" };
+    return {
+      kind: "add",
+      tone: "wait",
+      text: item.labelMissing ? "Introdu prețul în coș, la casă." : "Se vinde cu prețul de pe etichetă, introdus la casă.",
+    };
+  }
+  return { kind: "blocked", tone: "blocked", text: (item.messages || []).join(" ") || "Nu se poate vinde." };
+}
+
+/*
+ * Scanare / „Adaugă produs” pe un produs trimis, dar NErecepționat, care NU se poate recepționa
+ * (ex. participare în așteptare): motivul real de la server, fără fereastra de recepție.
+ */
+export function notReceivableMessage(item) {
+  const messages = (item?.messages || []).filter((m, i) => (item?.reasons || [])[i] !== "not_received");
+  return `${item?.title || "Produsul"}: nerecepționat și nu poate fi recepționat acum. ${messages.join(" ") || "Verifică participarea vânzătorului."}`.trim();
+}
+
+/*
+ * După recepția din POS (aceeași fereastră ca la „Caută produs”), pornită dintr-o scanare:
+ *  - recepționat pentru vânzare => o bucată intră în coș prin fluxul scanării (prețul și stocul
+ *    se verifică din nou pe server: /pos/scan -> preview -> încasare);
+ *  - doar pentru retur / refuzat integral / blocat => doar mesajul, nimic în coș.
+ */
+export function afterReceiveAction(item) {
+  if (!item) return { addToCart: false, notice: "" };
+  const title = item.title || "Produsul";
+  if (item.returnOnly) return { addToCart: false, notice: `${title}: recepționat doar pentru retur - nu se vinde.` };
+  if (item.status === "REJECTED" || !(Number(item.receivedQty) > 0)) return { addToCart: false, notice: `${title}: refuzat la recepție - nu intră în stoc.` };
+  if (item.status !== "RECEIVED") return { addToCart: false, notice: `${title}: recepția nu a fost înregistrată.` };
+  if (item.saleBlocked) return { addToCart: false, notice: `${title}: recepționat ${item.receivedQty} buc., dar blocat de la vânzare.` };
+  return { addToCart: true, notice: `${title}: recepționat ${item.receivedQty} buc.` };
 }

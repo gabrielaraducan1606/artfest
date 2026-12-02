@@ -37,7 +37,7 @@ import crypto from "node:crypto";
 import { prisma } from "../db.js";
 import { FairError, ensureFair } from "./artfestFairService.js";
 import { formatFairBarcode } from "./artfestFairInventoryService.js";
-import { cleanText, lockLine, normalizeScannedBarcode, requireIdempotencyKey } from "./artfestFairReceptionService.js";
+import { canReceiveLine, cleanText, lockLine, normalizeScannedBarcode, requireIdempotencyKey } from "./artfestFairReceptionService.js";
 import { notifyVendorsDailySales } from "./artfestFairNotifications.js";
 import { isManualFairItem } from "../lib/artfestFairManualItem.js";
 import {
@@ -69,7 +69,6 @@ export const SALE_BLOCK_MESSAGES = Object.freeze({
   product_inactive: "Produsul nu mai este activ pe Artfest.",
   product_hidden: "Produsul este ascuns pe Artfest.",
   product_quote_only: "Produsul este doar la cerere de ofertă pe Artfest.",
-  label_missing: "Eticheta lipsește.",
   label_outdated: "Prețul de pe etichetă nu mai corespunde.",
   insufficient_stock: "Stoc insuficient.",
   ...FINAL_PRICE_MESSAGES,
@@ -249,8 +248,9 @@ export function saleBlockReasons({ fair, line, registrationStatus, pricingModel 
       : line.labelPriceCents === expectedLabel
         ? "valid"
         : "outdated";
-  if (label === "none") reasons.push("label_missing");
-  else if (label === "outdated") reasons.push("label_outdated");
+  // eticheta e OPȚIONALĂ: fără etichetă generată, produsul (găsit prin căutare sau cod) se vinde
+  // la prețul de vânzare actual din sistem; eticheta doar identifică produsul la scanare
+  if (label === "outdated") reasons.push("label_outdated");
   // etichetă FĂRĂ preț tipărit (cu cod AF): prețul efectiv se introduce obligatoriu la casă
   else if (label === "blank") reasons.push("label_blank_price");
   const sellableQty = Math.max(0, (line.availableQty || 0) - heldQty);
@@ -935,6 +935,12 @@ function describeItem({ fair, line, ctx, now }) {
     // prezența fizică o confirmă Adminul, nu scanarea)
     status: line.status,
     notReceived: line.status === "SUBMITTED",
+    // aceeași regulă ca în panoul Recepție (participare aprobată, sau anulată => doar pentru retur);
+    // recepția însăși trece prin POST /inventory/:id/receive, cu validările ei
+    canReceive: line.fairId === fair.id && canReceiveLine(line, ctx.registrations.get(line.registrationId)),
+    returnOnly: line.status === "SUBMITTED" && ctx.registrations.get(line.registrationId) === "CANCELLED",
+    // eticheta e opțională (nu blochează vânzarea); doar informativ
+    labelMissing: !line.labelGeneratedAt,
     declaredQty: line.declaredQty,
     receivedQty: line.receivedQty || 0,
     registrationStatus: isArtfestOwned(line) ? null : ctx.registrations.get(line.registrationId) || null,

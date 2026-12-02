@@ -33,10 +33,12 @@ import {
   saleSignature,
   formatPercent,
   scanRejectMessage,
+  afterReceiveAction,
+  notReceivableMessage,
 } from "./adminFairPos.js";
 import PosCameraScanner from "./PosCameraScanner.jsx";
 import { AddProductDialog, PosSearchDialog, ProductsDialog } from "./PosProductTools.jsx";
-import PosReceiveSheet from "./PosReceiveSheet.jsx";
+import { ReceiveDialog } from "./AdminFairReceptionPanel.jsx";
 import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { SaleReturnModal, SaleVoidModal } from "./AdminFairSaleReturn.jsx";
 import { isValidDate, reportUrl, todayFairDate } from "../../../Vendor/Fair/fairSales.js";
@@ -175,8 +177,8 @@ function SalePanel({ salesOpen, inventory }) {
   const cameraOpenRef = useRef(false);
   // „Adaugă produs” / „Produse / Etichete”: aceeași regulă de focus ca la cameră
   const [tool, setTool] = useState(null); // null | "add" | "addStore" | "products" | "receive" | "search"
-  // fișa produsului nerecepționat (id-ul liniei) și ultimul cod AF negăsit
-  const [sheetLineId, setSheetLineId] = useState(null);
+  // linia nerecepționată din fereastra de recepție și ultimul cod AF negăsit
+  const [receiveLineId, setReceiveLineId] = useState(null);
   const [notFoundCode, setNotFoundCode] = useState(null);
   const toolOpenRef = useRef(false);
   const autoFocusBlockedRef = useRef(false);
@@ -260,12 +262,17 @@ function SalePanel({ salesOpen, inventory }) {
     try {
       const res = await api(`${POS_API}/scan?barcode=${encodeURIComponent(barcode)}`);
       setNotFoundCode(null);
-      // trimis de vânzător, dar nerecepționat: aceeași linie, fișa de recepție (fără produs nou / alt cod)
+      // trimis de vânzător, dar nerecepționat: ACEEAȘI fereastră de recepție ca „Caută produs”
+      // (fără etichetă, fără preț de completat); regula „se poate recepționa” vine de la server
       if (res.item.notReceived) {
-        const message = `${res.item.title}: produs în inventar, nerecepționat. Completează fișa de recepție.`;
-        dispatch({ type: "SCAN_ERROR", message });
-        setSheetLineId(res.item.inventoryItemId);
-        openTool("receive");
+        if (!res.item.canReceive) {
+          const message = notReceivableMessage(res.item);
+          dispatch({ type: "SCAN_ERROR", message });
+          return { ok: false, message };
+        }
+        const message = `${res.item.title}: produs nerecepționat. Confirmă recepția.`;
+        dispatch({ type: "NOTICE", message });
+        openReceive(res.item.inventoryItemId);
         return { ok: false, handoff: true, message };
       }
       const rejected = scanRejectMessage(cartRef.current, res.item);
@@ -344,6 +351,26 @@ function SalePanel({ salesOpen, inventory }) {
     toolOpenRef.current = false;
     setTool(null);
   }, []);
+
+  // recepția unei linii nerecepționate (scanare / „Adaugă produs”): fereastra comună ReceiveDialog
+  function openReceive(lineId) {
+    setReceiveLineId(lineId);
+    openTool("receive");
+  }
+
+  const closeReceive = useCallback(() => {
+    setReceiveLineId(null);
+    closeTool();
+  }, [closeTool]);
+
+  // după recepție: o bucată în coș prin fluxul scanării, doar dacă produsul se poate vinde
+  async function onReceivedFromPos(item) {
+    if (!item) return; // eroare: fereastra arată motivul și starea reală
+    closeReceive();
+    const next = afterReceiveAction(item);
+    dispatch({ type: "NOTICE", message: next.notice });
+    if (next.addToCart) await lookupAndAdd(item.barcode);
+  }
 
   function onScan(event) {
     event.preventDefault();
@@ -430,7 +457,7 @@ function SalePanel({ salesOpen, inventory }) {
         </div>
         {tool === "search" && <PosSearchDialog onClose={closeTool} onAddToCart={lookupAndAdd} />}
         {tool === "add" && (
-          <AddProductDialog inventory={inventory} onClose={closeTool} onAddToCart={lookupAndAdd} onOpenReceiveSheet={(id) => { setSheetLineId(id); openTool("receive"); }} />
+          <AddProductDialog inventory={inventory} onClose={closeTool} onAddToCart={lookupAndAdd} onOpenReceiveSheet={openReceive} />
         )}
         {tool === "addStore" && (
           <AddProductDialog
@@ -441,22 +468,10 @@ function SalePanel({ salesOpen, inventory }) {
               closeTool();
             }}
             onAddToCart={lookupAndAdd}
-            onOpenReceiveSheet={(id) => {
-              setSheetLineId(id);
-              openTool("receive");
-            }}
+            onOpenReceiveSheet={openReceive}
           />
         )}
-        {tool === "receive" && sheetLineId && (
-          <PosReceiveSheet
-            lineId={sheetLineId}
-            onClose={() => {
-              setSheetLineId(null);
-              closeTool();
-            }}
-            onAddToCart={lookupAndAdd}
-          />
-        )}
+        {tool === "receive" && receiveLineId && <ReceiveDialog lineId={receiveLineId} onDone={onReceivedFromPos} onClose={closeReceive} />}
         {tool === "products" && <ProductsDialog onClose={closeTool} onAddToCart={lookupAndAdd} />}
         <p className={shared.subtle} aria-live="polite">
           {pendingScans > 0

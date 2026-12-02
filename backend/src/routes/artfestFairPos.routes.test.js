@@ -209,7 +209,6 @@ test("garda: fiecare motiv de blocare are mesaj clar", async () => {
     ["registration_inactive", () => (fake.tables.artfestFairRegistration.find((r) => r.id === ctx.r1.id).status = "CANCELLED"), "Participarea vendorului nu mai este activă."],
     ["not_received", () => (line(ctx.lA.id).status = "SUBMITTED"), null],
     ["sale_blocked", () => (line(ctx.lA.id).saleBlockedAt = new Date()), "Produs blocat de la vânzare."],
-    ["label_missing", () => (line(ctx.lA.id).labelGeneratedAt = null), "Eticheta lipsește."],
     ["label_outdated", () => (line(ctx.lA.id).labelPriceCents = 3500), "Prețul de pe etichetă nu mai corespunde."],
     ["insufficient_stock", () => (line(ctx.lA.id).availableQty = 0), "Stoc insuficient."],
     ["sales_closed", () => (fake.tables.artfestFair.find((f) => f.id === ctx.fair.id).salesOpen = false), "Vânzările la târg nu sunt deschise."],
@@ -241,6 +240,25 @@ test("garda: fiecare motiv de blocare are mesaj clar", async () => {
     fake.tables.artfestFair.find((f) => f.id === ctx.fair.id).salesOpen = true;
   }
   assert.equal(sales().length, 0);
+});
+
+test("eticheta e opțională: fără etichetă generată produsul se vinde la prețul din sistem", async () => {
+  const before = line(ctx.lA.id).labelGeneratedAt;
+  line(ctx.lA.id).labelGeneratedAt = null;
+  try {
+    const res = await scan(ctx.lA.barcode);
+    assert.equal(res.body.item.sellable, true);
+    assert.equal(res.body.item.labelMissing, true);
+    assert.equal(res.body.item.reasons.includes("label_missing"), false);
+    const stockBefore = line(ctx.lA.id).availableQty;
+    const sold = await sell([{ inventoryItemId: ctx.lA.id, quantity: 1 }]);
+    assert.equal(sold.status, 201, JSON.stringify(sold.body));
+    assert.equal(line(ctx.lA.id).availableQty, stockBefore - 1);
+    // prețul încasat = prețul de vânzare din sistem (ca la eticheta validă)
+    assert.equal(sales().at(-1).totalPaidCents, res.body.item.salePriceCents);
+  } finally {
+    line(ctx.lA.id).labelGeneratedAt = before;
+  }
 });
 
 test("stoc rezervat într-un retur către vendor în pregătire nu se mai poate vinde", async () => {
@@ -280,11 +298,12 @@ test("preview: calcul pe server, multi-vendor, comision 10% în bani întregi", 
 });
 
 test("preview: linia nevandabilă e raportată, cu canConfirm false", async () => {
-  line(ctx.lB.id).labelGeneratedAt = null;
+  line(ctx.lB.id).saleBlockedAt = new Date();
   const res = await call("POST", `${POS}/preview`, { as: ctx.admin, body: { lines: [{ inventoryItemId: ctx.lA.id, quantity: 1 }, { inventoryItemId: ctx.lB.id, quantity: 1 }] } });
   assert.equal(res.body.canConfirm, false);
   assert.equal(res.body.problems[0].inventoryItemId, ctx.lB.id);
-  assert.deepEqual(res.body.problems[0].messages, ["Eticheta lipsește."]);
+  assert.deepEqual(res.body.problems[0].messages, ["Produs blocat de la vânzare."]);
+  line(ctx.lB.id).saleBlockedAt = null;
 });
 
 test("formule: reducere VENDOR (artfestFunded 0) și ARTFEST (vendor neutru, D8)", () => {

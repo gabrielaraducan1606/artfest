@@ -20,6 +20,8 @@ import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { accessoriesListText, emptyRow, liveUnitTotal, parseLeiToCents, proposedPrice, splitAtPrice, validateAccessoryRows } from "../../../Vendor/Fair/fairAccessories.js";
 import FairAccessoriesButton, { AccessoryRowsEditor } from "./FairAccessoriesDialog.jsx";
 import { findSimilarProducts } from "./posReceiveSheet.js";
+import { ReceiveDialog } from "./AdminFairReceptionPanel.jsx";
+import { searchItemAction } from "./adminFairPos.js";
 import {
   LABEL_COPIES_MAX,
   OWNER_ARTFEST,
@@ -672,7 +674,11 @@ const SEARCH_MIN_LENGTH = 2;
  * Caută după denumire, cod AF (cu / fără cratime, parțial) sau vânzător, fără diacritice obligatorii.
  * Rezultatul are aceeași stare ca la scanare; „Adaugă în coș” folosește EXACT funcția scanării
  * (onAddToCart = lookupAndAdd: /pos/scan -> coș -> preview -> încasare, cu toate verificările).
- * Produsele nerecepționate / blocate / fără stoc apar, cu motivul, dar nu se pot adăuga.
+ * Produsele blocate / fără stoc apar, cu motivul, dar nu se pot adăuga.
+ * Nerecepționate, dar recepționabile (canReceive, aceeași regulă ca panoul Recepție): „Recepționează”
+ * deschide ACEEAȘI fereastră ca tabelul „De recepționat” (ReceiveDialog: linia verificată pe server,
+ * cantitatea declarată precompletată, POST /inventory/:id/receive). După recepție, rezultatele se
+ * reîncarcă de la server => produsul se poate adăuga în coș fără o nouă căutare. Eticheta NU e cerută.
  */
 export function PosSearchDialog({ onClose, onAddToCart }) {
   const [q, setQ] = useState("");
@@ -680,6 +686,7 @@ export function PosSearchDialog({ onClose, onAddToCart }) {
   const [error, setError] = useState("");
   const [busyCode, setBusyCode] = useState("");
   const [message, setMessage] = useState({ tone: "", text: "" });
+  const [receiveId, setReceiveId] = useState(null);
   const seq = useRef(0);
 
   const load = useCallback(async (term) => {
@@ -722,9 +729,22 @@ export function PosSearchDialog({ onClose, onAddToCart }) {
     }
   }
 
+  // după recepție (sau eroare): starea reală de la server, aceeași căutare
+  function onReceived(item, text, failedId) {
+    if (item) {
+      setReceiveId(null);
+      setMessage({
+        tone: "ok",
+        text: `${item.title}: ${text || "Recepție înregistrată."} Primite: ${item.receivedQty} buc.${item.returnOnly ? "" : " Acum îl poți adăuga în coș."}`,
+      });
+    }
+    if (item || failedId) load(q.trim());
+  }
+
   const items = result.items;
   return (
-    <Dialog title="Caută produs" onClose={onClose}>
+    // cât timp e deschisă recepția, Escape / închiderea privesc doar fereastra de recepție
+    <Dialog title="Caută produs" onClose={() => !receiveId && onClose()}>
       <input
         type="search"
         className={styles.scanInput}
@@ -760,8 +780,10 @@ export function PosSearchDialog({ onClose, onAddToCart }) {
             </p>
           )}
           <ul className={styles.productList}>
-            {items.map((item) => (
-              <li key={item.inventoryItemId} className={`${styles.searchItem} ${item.sellable ? "" : styles.searchItemBlocked}`}>
+            {items.map((item) => {
+              const action = searchItemAction(item);
+              return (
+              <li key={item.inventoryItemId} className={`${styles.searchItem} ${action.kind === "blocked" ? styles.searchItemBlocked : ""}`}>
                 {item.imageUrl ? (
                   <img className={styles.searchThumb} src={item.imageUrl} alt="" loading="lazy" decoding="async" width={64} height={64} />
                 ) : (
@@ -782,28 +804,39 @@ export function PosSearchDialog({ onClose, onAddToCart }) {
                     <span>Stoc: {item.availableQty}</span>
                     {item.discount ? <span>Reducere „{item.discount.name}”</span> : null}
                   </span>
-                  {item.sellable ? (
-                    item.requiresPrice ? (
-                      <span className={styles.stateWait}>Se vinde cu prețul de pe etichetă, introdus la casă.</span>
-                    ) : null
+                  {action.text && <span className={action.tone === "wait" ? styles.stateWait : styles.stateBlocked}>{action.text}</span>}
+                  {action.kind === "receive" ? (
+                    <button
+                      type="button"
+                      className={`${styles.primaryBtn} ${styles.searchAdd}`}
+                      onClick={() => {
+                        setMessage({ tone: "", text: "" });
+                        setReceiveId(item.inventoryItemId);
+                      }}
+                      disabled={Boolean(busyCode)}
+                      aria-label={`Recepționează ${item.title}${item.variantLabel ? ` ${item.variantLabel}` : ""}, ${item.barcodeDisplay}`}
+                    >
+                      Recepționează
+                    </button>
                   ) : (
-                    <span className={styles.stateBlocked}>{(item.messages || []).join(" ") || "Nu se poate vinde."}</span>
+                    <button
+                      type="button"
+                      className={`${styles.primaryBtn} ${styles.searchAdd}`}
+                      onClick={() => add(item)}
+                      disabled={action.kind !== "add" || Boolean(busyCode)}
+                      aria-label={`Adaugă în coș ${item.title}${item.variantLabel ? ` ${item.variantLabel}` : ""}, ${item.barcodeDisplay}`}
+                    >
+                      {busyCode === item.barcode ? "Se adaugă…" : action.kind === "add" ? "Adaugă în coș" : "Indisponibil"}
+                    </button>
                   )}
-                  <button
-                    type="button"
-                    className={`${styles.primaryBtn} ${styles.searchAdd}`}
-                    onClick={() => add(item)}
-                    disabled={!item.sellable || Boolean(busyCode)}
-                    aria-label={`Adaugă în coș ${item.title}${item.variantLabel ? ` ${item.variantLabel}` : ""}, ${item.barcodeDisplay}`}
-                  >
-                    {busyCode === item.barcode ? "Se adaugă…" : item.sellable ? "Adaugă în coș" : "Indisponibil"}
-                  </button>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </>
       )}
+      {receiveId && <ReceiveDialog lineId={receiveId} onDone={onReceived} onClose={() => setReceiveId(null)} />}
     </Dialog>
   );
 }
