@@ -51,6 +51,7 @@
 //   GET  /pos/status                             salesOpen + comision
 //   POST /pos/status                             { salesOpen } - deschide / închide vânzările
 //   GET  /pos/scan?barcode=                       produsul scanat + dacă e vandabil (nu modifică nimic)
+//   GET  /pos/search?q=                           căutare manuală (denumire / cod AF / vânzător), max. 20
 //   POST /pos/preview                            { lines:[{inventoryItemId, quantity}] } - calcul pe server
 //   POST /pos/sales                              Idempotency-Key; { lines, paymentMethod: CASH|CARD, note? }
 //   GET  /pos/sales, GET /pos/sales/:id          istoric / detaliu (cu retururi)
@@ -105,7 +106,7 @@ import {
   receiveInventoryLine,
   unblockSale,
 } from "../services/artfestFairReceptionService.js";
-import { createSale, getPosStatus, getSale, listSales, previewSale, scanBarcode, setSalesOpen } from "../services/artfestFairPosService.js";
+import { createSale, getPosStatus, getSale, listSales, previewSale, scanBarcode, searchPosProducts, setSalesOpen } from "../services/artfestFairPosService.js";
 import { addPosProductStock, createPosProduct, listPosProductOwners } from "../services/artfestFairPosProductsService.js";
 import { buildPublicUrl, uploadToR2 } from "../services/r2Storage.js";
 import sharp from "sharp";
@@ -343,6 +344,14 @@ router.post(
       adminId: req.adminUser.id,
     });
     res.json({ ok: true, ...result });
+  })
+);
+
+// căutarea manuală (etichetă care nu se scanează): denumire, cod AF, vânzător; nu modifică nimic
+router.get(
+  "/pos/search",
+  handle(async (req, res) => {
+    res.json(await searchPosProducts({ q: String(req.query.q || "") }));
   })
 );
 

@@ -137,6 +137,10 @@ export const initialPosState = Object.freeze({
   // confirmarea ultimei scanări reușite („Adăugat în coș: …”)
   notice: "",
   lastSale: null,
+  // reducerea procentuală pe tot bonul (Artfest; textul din câmp, ex. „10” / „12,5”)
+  saleDiscountInput: "",
+  // confirmarea costului suplimentar Artfest: valabilă DOAR pentru coșul (semnătura) confirmat
+  artfestCostConfirmedFor: "",
 });
 
 /**
@@ -152,7 +156,19 @@ export function scanRejectMessage(cart, item) {
   return "";
 }
 
+/*
+ * Confirmarea costului Artfest se anulează la ORICE modificare a coșului sau a reducerii pe bon
+ * (chiar dacă valoarea revine la cea confirmată): casierul confirmă din nou, pe totalul afișat.
+ */
 export function posReducer(state, action) {
+  const next = posReducerInner(state, action);
+  if (action.type !== "CONFIRM_ARTFEST_COST" && next.artfestCostConfirmedFor && (next.cart !== state.cart || next.saleDiscountInput !== state.saleDiscountInput)) {
+    return { ...next, artfestCostConfirmedFor: "" };
+  }
+  return next;
+}
+
+function posReducerInner(state, action) {
   switch (action.type) {
     case "SCANNED": {
       const item = action.item;
@@ -203,6 +219,8 @@ export function posReducer(state, action) {
             // pornim de la prețul tipărit, pe care îl vede clientul
             requiresPrice: Boolean(item.requiresPrice),
             priceInput: item.requiresPrice && item.labelPriceCents != null ? centsToInput(item.labelPriceCents) : "",
+            // reducerea procentuală doar pe acest produs (Artfest)
+            discountInput: "",
           },
         ],
       };
@@ -222,6 +240,17 @@ export function posReducer(state, action) {
         error: "",
         cart: state.cart.map((l) => (l.inventoryItemId === action.inventoryItemId ? { ...l, aboveLabelConfirmed: Boolean(action.value) } : l)),
       };
+    case "SET_LINE_DISCOUNT":
+      return {
+        ...state,
+        error: "",
+        cart: state.cart.map((l) => (l.inventoryItemId === action.inventoryItemId ? { ...l, discountInput: String(action.value ?? "") } : l)),
+      };
+    case "SET_SALE_DISCOUNT":
+      return { ...state, error: "", saleDiscountInput: String(action.value ?? "") };
+    case "CONFIRM_ARTFEST_COST":
+      // se confirmă exact coșul afișat; orice modificare ulterioară cere o confirmare nouă
+      return { ...state, error: "", artfestCostConfirmedFor: action.value ? String(action.signature || "") : "" };
     case "SCAN_ERROR":
       return { ...state, notice: "", error: action.message };
     case "SET_QTY": {
@@ -252,7 +281,7 @@ export function posReducer(state, action) {
       return { ...state, busy: true, error: "" };
     case "SUBMIT_SUCCESS":
       // succes: coș gol, vânzarea afișată; focusul revine pe scanner (componenta)
-      return { ...state, busy: false, error: "", notice: "", cart: [], lastSale: action.sale };
+      return { ...state, busy: false, error: "", notice: "", cart: [], lastSale: action.sale, saleDiscountInput: "", artfestCostConfirmedFor: "" };
     case "SUBMIT_ERROR":
       return { ...state, busy: false, error: action.message };
     case "NEW_SALE":
@@ -282,10 +311,26 @@ export function isAboveLabel(line) {
   return Number.isInteger(price) && price > 0 && line.salePriceCents != null && price > line.salePriceCents;
 }
 
+/**
+ * Procentul de reducere introdus la casă -> sutimi de procent (10 -> 1000, „12,5” -> 1250).
+ * Gol -> null; „0” -> 0 (fără reducere); invalid (text, > 100, mai mult de 2 zecimale) -> NaN.
+ */
+export function parsePercentToBps(raw) {
+  const text = String(raw ?? "").trim().replace(/\s/g, "").replace("%", "").replace(",", ".");
+  if (!text) return null;
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(text)) return Number.NaN;
+  const bps = Math.round(Number(text) * 100);
+  return bps >= 0 && bps <= 10000 ? bps : Number.NaN;
+}
+
+const PERCENT_HELP = "un procent între 0 și 100, cu cel mult două zecimale";
+
 /** Problemele câmpurilor completate în coș (blochează încasarea până la corectare). */
-export function cartInputProblems(cart) {
+export function cartInputProblems(cart, saleDiscountInput = "") {
   const problems = [];
+  if (Number.isNaN(parsePercentToBps(saleDiscountInput))) problems.push(`Reducerea pe bon: introdu ${PERCENT_HELP}.`);
   for (const l of cart) {
+    if (Number.isNaN(parsePercentToBps(l.discountInput))) problems.push(`${l.title}: reducerea trebuie să fie ${PERCENT_HELP}.`);
     const price = parseLeiToCents(l.priceInput);
     if (Number.isNaN(price) || price === 0) problems.push(`${l.title}: prețul efectiv nu este valid.`);
     if (l.requiresPrice && price === null) {
@@ -306,7 +351,9 @@ export function cartInputProblems(cart) {
  */
 export function canSubmit(state, preview, signature = null) {
   if (state.busy || !state.cart.length || !preview?.canConfirm) return false;
-  if (cartInputProblems(state.cart).length) return false;
+  if (cartInputProblems(state.cart, state.saleDiscountInput).length) return false;
+  // costul suplimentar Artfest: doar cu confirmarea explicită pentru exact acest coș
+  if (preview.artfestCost?.requiresConfirmation && (signature === null || state.artfestCostConfirmedFor !== signature)) return false;
   return signature === null || preview.signature === signature;
 }
 
@@ -315,6 +362,8 @@ export function canSubmit(state, preview, signature = null) {
 export function cartPayload(cart) {
   return cart.map((l) => {
     const line = { inventoryItemId: l.inventoryItemId, quantity: l.quantity };
+    const discountBps = parsePercentToBps(l.discountInput);
+    if (Number.isInteger(discountBps) && discountBps > 0) line.discountBps = discountBps;
     if (!l.canEditPrice) return line;
     const price = parseLeiToCents(l.priceInput);
     if (Number.isInteger(price) && price > 0) {
@@ -327,6 +376,26 @@ export function cartPayload(cart) {
 
 export function cartSignature(cart) {
   return JSON.stringify(cartPayload(cart));
+}
+
+/*
+ * Corpul pentru preview / încasare: liniile + reducerea pe bon (doar procentul; toate sumele și
+ * rotunjirile se calculează pe server). Fără reducere, exact forma de dinainte ({ lines }).
+ */
+export function salePayload(state) {
+  const body = { lines: cartPayload(state.cart) };
+  const bps = parsePercentToBps(state.saleDiscountInput);
+  if (Number.isInteger(bps) && bps > 0) body.discountBps = bps;
+  return body;
+}
+
+export function saleSignature(state) {
+  return JSON.stringify(salePayload(state));
+}
+
+/** „10,5%” din sutimi de procent */
+export function formatPercent(bps) {
+  return `${(Number(bps || 0) / 100).toLocaleString("ro-RO", { maximumFractionDigits: 2 })}%`;
 }
 
 export function newIdempotencyKey() {

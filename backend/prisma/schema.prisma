@@ -6070,6 +6070,14 @@ model ArtfestFairSale {
   // suma accesoriilor reținute pe liniile vânzării (revin integral Artfest)
   accessoriesCents Int @default(0)
 
+  // Reducerea procentuală introdusă la casă, suportată EXCLUSIV de Artfest (vânzătorul neutru):
+  //   saleDiscountBps     = procentul pe tot bonul (NULL = fără), în sutimi de procent (10% = 1000);
+  //   manualDiscountCents = suma reducerilor manuale de pe linii (bon + produs), inclusă în discountCents;
+  //   artfestCostConfirmed = casierul a confirmat costul suplimentar Artfest (reducere peste partea Artfest).
+  saleDiscountBps      Int?
+  manualDiscountCents  Int     @default(0)
+  artfestCostConfirmed Boolean @default(false)
+
   paymentMethod ArtfestPaymentMethod
   cashCents     Int?
   cardCents     Int?
@@ -6171,6 +6179,16 @@ model ArtfestFairSaleLine {
   pricingModel             ArtfestFairPricingModel @default(COMMISSION)
   vendorBaseUnitPriceCents Int?
   priceSetManually         Boolean                 @default(false)
+
+  // Reducerea procentuală introdusă la casă (Artfest, vânzătorul neutru), fără cumul cu alta pe linie:
+  //   manualDiscountScope = SALE (din reducerea pe bon) | LINE (doar acest produs); NULL = fără;
+  //   manualDiscountBps   = procentul aplicat; manualDiscountCents = reducerea liniei (= lineDiscountCents).
+  // Calculul de bază (fără reducere) rămâne cel salvat în financeRule; vânzătorul primește exact suma
+  // de bază; partea Artfest = comisionul de bază − reducere: commissionCents dacă ≥ 0, altfel
+  // artfestFundedDiscountCents (costul Artfest). CHECK AFSL_manual_discount_chk + AFSL_finance_rule_chk.
+  manualDiscountScope String? @db.VarChar(8)
+  manualDiscountBps   Int?
+  manualDiscountCents Int     @default(0)
 
   returnedQty Int      @default(0)
   createdAt   DateTime @default(now())

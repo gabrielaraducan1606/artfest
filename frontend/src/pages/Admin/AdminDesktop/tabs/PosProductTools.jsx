@@ -664,6 +664,150 @@ export function AddProductDialog({ inventory, onClose, onAddToCart, mode = "any"
   );
 }
 
+/* ===================== Căutare manuală (etichetă care nu se scanează) ===================== */
+
+const SEARCH_MIN_LENGTH = 2;
+
+/*
+ * Caută după denumire, cod AF (cu / fără cratime, parțial) sau vânzător, fără diacritice obligatorii.
+ * Rezultatul are aceeași stare ca la scanare; „Adaugă în coș” folosește EXACT funcția scanării
+ * (onAddToCart = lookupAndAdd: /pos/scan -> coș -> preview -> încasare, cu toate verificările).
+ * Produsele nerecepționate / blocate / fără stoc apar, cu motivul, dar nu se pot adăuga.
+ */
+export function PosSearchDialog({ onClose, onAddToCart }) {
+  const [q, setQ] = useState("");
+  const [result, setResult] = useState({ items: null, total: 0 });
+  const [error, setError] = useState("");
+  const [busyCode, setBusyCode] = useState("");
+  const [message, setMessage] = useState({ tone: "", text: "" });
+  const seq = useRef(0);
+
+  const load = useCallback(async (term) => {
+    const mine = ++seq.current;
+    if (term.replace(/\s/g, "").length < SEARCH_MIN_LENGTH) {
+      setResult({ items: null, total: 0 });
+      setError("");
+      return;
+    }
+    try {
+      const res = await api(`${FAIR_API}/pos/search?q=${encodeURIComponent(term)}`);
+      // doar răspunsul ultimei căutări (tastare rapidă pe telefon)
+      if (mine === seq.current) {
+        setResult({ items: res.items || [], total: res.total || 0 });
+        setError("");
+      }
+    } catch (err) {
+      if (mine === seq.current) setError(apiMessage(err, "Căutarea nu a reușit."));
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => load(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q, load]);
+
+  async function add(item) {
+    if (busyCode || !item.sellable) return;
+    setBusyCode(item.barcode);
+    setMessage({ tone: "", text: "" });
+    try {
+      const outcome = await onAddToCart(item.barcode);
+      setMessage(
+        outcome?.ok
+          ? { tone: "ok", text: `Adăugat în coș: ${item.title}${item.variantLabel ? ` (${item.variantLabel})` : ""}.` }
+          : { tone: "error", text: outcome?.message || "Produsul nu a putut fi adăugat în coș." }
+      );
+    } finally {
+      setBusyCode("");
+    }
+  }
+
+  const items = result.items;
+  return (
+    <Dialog title="Caută produs" onClose={onClose}>
+      <input
+        type="search"
+        className={styles.scanInput}
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Denumire, cod AF sau vânzător"
+        aria-label="Caută produs după denumire, cod AF sau vânzător"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="search"
+        autoFocus
+      />
+      {message.text && (
+        <p className={message.tone === "ok" ? styles.stateOk : styles.cameraError} role={message.tone === "ok" ? "status" : "alert"}>
+          {message.text}
+        </p>
+      )}
+      {error && (
+        <p className={styles.cameraError} role="alert">
+          {error}
+        </p>
+      )}
+      {items === null ? (
+        <p className={shared.subtle}>Scrie cel puțin {SEARCH_MIN_LENGTH} caractere. Diacriticele nu sunt obligatorii.</p>
+      ) : items.length === 0 ? (
+        <p className={shared.subtle}>Niciun produs găsit.</p>
+      ) : (
+        <>
+          {result.total > items.length && (
+            <p className={shared.subtle}>
+              Primele {items.length} din {result.total} rezultate. Adaugă un cuvânt sau o parte din cod pentru a restrânge.
+            </p>
+          )}
+          <ul className={styles.productList}>
+            {items.map((item) => (
+              <li key={item.inventoryItemId} className={`${styles.searchItem} ${item.sellable ? "" : styles.searchItemBlocked}`}>
+                {item.imageUrl ? (
+                  <img className={styles.searchThumb} src={item.imageUrl} alt="" loading="lazy" decoding="async" width={64} height={64} />
+                ) : (
+                  <span className={styles.searchThumb} aria-hidden="true" />
+                )}
+                <div className={styles.searchBody}>
+                  <strong>
+                    {item.title}
+                    {item.variantLabel ? ` · ${item.variantLabel}` : ""}
+                  </strong>
+                  <span className={styles.searchMeta}>
+                    <span>{item.vendor?.name || "Participant"}</span>
+                    {!item.artfestOwned && item.storeName && item.storeName !== item.vendor?.name ? <span>{item.storeName}</span> : null}
+                    <span className={styles.codeSmall}>{item.barcodeDisplay}</span>
+                  </span>
+                  <span className={styles.searchMeta}>
+                    <strong>{formatLei(item.salePriceCents ?? item.priceCents)}</strong>
+                    <span>Stoc: {item.availableQty}</span>
+                    {item.discount ? <span>Reducere „{item.discount.name}”</span> : null}
+                  </span>
+                  {item.sellable ? (
+                    item.requiresPrice ? (
+                      <span className={styles.stateWait}>Se vinde cu prețul de pe etichetă, introdus la casă.</span>
+                    ) : null
+                  ) : (
+                    <span className={styles.stateBlocked}>{(item.messages || []).join(" ") || "Nu se poate vinde."}</span>
+                  )}
+                  <button
+                    type="button"
+                    className={`${styles.primaryBtn} ${styles.searchAdd}`}
+                    onClick={() => add(item)}
+                    disabled={!item.sellable || Boolean(busyCode)}
+                    aria-label={`Adaugă în coș ${item.title}${item.variantLabel ? ` ${item.variantLabel}` : ""}, ${item.barcodeDisplay}`}
+                  >
+                    {busyCode === item.barcode ? "Se adaugă…" : item.sellable ? "Adaugă în coș" : "Indisponibil"}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
 /* ===================== Produse / Etichete ===================== */
 
 export function ProductsDialog({ onClose, onAddToCart }) {

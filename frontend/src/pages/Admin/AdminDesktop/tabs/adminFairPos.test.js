@@ -346,3 +346,71 @@ test("camera și scanner: aceeași regulă de adăugare (o bucată; refuz la sto
   assert.equal(scanRejectMessage(cart, scanned()), "Spiriduș: stoc insuficient (disponibil 2).");
   assert.match(scanRejectMessage([], scanned({ sellable: false, reasons: ["not_received"] })), /nerecepționat/);
 });
+
+/* ===================== Reducerea procentuală la casă (Artfest) ===================== */
+
+test("parsePercentToBps: 0-100% cu cel mult două zecimale; gol = null; restul invalid", async () => {
+  const { parsePercentToBps } = await import("./adminFairPos.js");
+  assert.equal(parsePercentToBps(""), null);
+  assert.equal(parsePercentToBps("  "), null);
+  assert.equal(parsePercentToBps("0"), 0);
+  assert.equal(parsePercentToBps("10"), 1000);
+  assert.equal(parsePercentToBps("12,5"), 1250);
+  assert.equal(parsePercentToBps("33.33"), 3333);
+  assert.equal(parsePercentToBps("50 %"), 5000);
+  assert.equal(parsePercentToBps("100"), 10000);
+  for (const bad of ["100,01", "101", "-5", "abc", "12,345", "1e2", ","]) assert.ok(Number.isNaN(parsePercentToBps(bad)), bad);
+});
+
+test("reducerea pe produs / pe bon: doar procentul în cerere; fără reducere, exact forma de dinainte", async () => {
+  const { salePayload, saleSignature } = await import("./adminFairPos.js");
+  let s = posReducer(initialPosState, { type: "SCANNED", item: { inventoryItemId: "a", title: "A", priceCents: 1000, availableQty: 5, sellable: true } });
+  s = posReducer(s, { type: "SCANNED", item: { inventoryItemId: "b", title: "B", priceCents: 2000, availableQty: 5, sellable: true } });
+  assert.deepEqual(salePayload(s), { lines: [{ inventoryItemId: "a", quantity: 1 }, { inventoryItemId: "b", quantity: 1 }] });
+  assert.equal(saleSignature(s), JSON.stringify({ lines: JSON.parse(cartSignature(s.cart)) }));
+  s = posReducer(s, { type: "SET_LINE_DISCOUNT", inventoryItemId: "a", value: "12,5" });
+  s = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "10" });
+  assert.deepEqual(salePayload(s), { lines: [{ inventoryItemId: "a", quantity: 1, discountBps: 1250 }, { inventoryItemId: "b", quantity: 1 }], discountBps: 1000 });
+  // 0% = fără reducere (nu se trimite)
+  s = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "0" });
+  s = posReducer(s, { type: "SET_LINE_DISCOUNT", inventoryItemId: "a", value: "" });
+  assert.deepEqual(salePayload(s), { lines: [{ inventoryItemId: "a", quantity: 1 }, { inventoryItemId: "b", quantity: 1 }] });
+  // procent invalid: blochează încasarea, cu mesaj
+  s = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "150" });
+  assert.ok(cartInputProblems(s.cart, s.saleDiscountInput).some((m) => m.startsWith("Reducerea pe bon")));
+  const sig = saleSignature(s);
+  assert.equal(canSubmit(s, { canConfirm: true, signature: sig }, sig), false);
+  s = posReducer(s, { type: "SET_LINE_DISCOUNT", inventoryItemId: "b", value: "x" });
+  assert.ok(cartInputProblems(s.cart, "").some((m) => m.startsWith("B:")));
+});
+
+test("costul suplimentar Artfest: încasarea cere confirmarea pentru EXACT coșul afișat; orice modificare o anulează", async () => {
+  const { saleSignature } = await import("./adminFairPos.js");
+  let s = posReducer(initialPosState, { type: "SCANNED", item: { inventoryItemId: "a", title: "A", priceCents: 1000, availableQty: 5, sellable: true } });
+  s = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "50" });
+  const sig = saleSignature(s);
+  const preview = { canConfirm: true, signature: sig, artfestCost: { cents: 300, requiresConfirmation: true } };
+  assert.equal(canSubmit(s, preview, sig), false, "fără confirmare");
+  s = posReducer(s, { type: "CONFIRM_ARTFEST_COST", value: true, signature: sig });
+  assert.equal(canSubmit(s, preview, sig), true);
+  // procentul schimbat => altă semnătură => confirmarea veche nu mai e valabilă
+  s = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "60" });
+  const sig2 = saleSignature(s);
+  assert.equal(canSubmit(s, { ...preview, signature: sig2 }, sig2), false);
+  // revenirea la procentul confirmat anterior NU readuce confirmarea veche
+  const back = posReducer(s, { type: "SET_SALE_DISCOUNT", value: "50" });
+  assert.equal(back.artfestCostConfirmedFor, "");
+  assert.equal(canSubmit(back, preview, sig), false);
+  // cantitatea / produsul modificat anulează și el confirmarea
+  const confirmed = posReducer(back, { type: "CONFIRM_ARTFEST_COST", value: true, signature: sig });
+  assert.equal(posReducer(confirmed, { type: "INC", inventoryItemId: "a" }).artfestCostConfirmedFor, "");
+  s = posReducer(s, { type: "CONFIRM_ARTFEST_COST", value: true, signature: sig2 });
+  assert.equal(canSubmit(s, { ...preview, signature: sig2 }, sig2), true);
+  s = posReducer(s, { type: "CONFIRM_ARTFEST_COST", value: false, signature: sig2 });
+  assert.equal(canSubmit(s, { ...preview, signature: sig2 }, sig2), false);
+  // fără cost Artfest: nu e nevoie de confirmare
+  assert.equal(canSubmit(s, { canConfirm: true, signature: sig2, artfestCost: { cents: 0, requiresConfirmation: false } }, sig2), true);
+  // după încasare: reducerea și confirmarea se resetează
+  const done = posReducer({ ...s, busy: true }, { type: "SUBMIT_SUCCESS", sale: { id: "x" } });
+  assert.deepEqual([done.saleDiscountInput, done.artfestCostConfirmedFor, done.cart.length], ["", "", 0]);
+});

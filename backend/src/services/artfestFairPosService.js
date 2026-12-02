@@ -24,6 +24,12 @@
 //   ARTFEST: vendorNet = lineList − commissionOnList (vendor neutru);
 //            artfestFunded = max(0, (lineList − commissionOnList) − (lineGross − commission))
 //
+// Reducerea procentuală introdusă la casă (bon / produs, EXCLUSIV Artfest; applyManualDiscounts):
+//   peste calculul de bază de mai sus: D = round_half_up(bază × bps / 10000) (bonul: pe subtotalul
+//   eligibil, împărțit pe linii cu cel mai mare rest); vânzătorul = suma de bază; Artfest = comision
+//   de bază − D (≥ 0 => commissionCents, < 0 => artfestFundedDiscountCents = cost Artfest, cu
+//   confirmare explicită la încasare). Fără cumul cu reducerile / prețurile reduse existente.
+//
 // Lock-uri (aceeași ordine ca recepția / returul): târgul (POS), apoi liniile
 // de inventar sortate; liniile și înscrierile se recitesc după lock.
 
@@ -74,7 +80,15 @@ export const SALE_BLOCK_MESSAGES = Object.freeze({
   price_below_accessories: "Prețul efectiv nu acoperă ambalajele / accesoriile Artfest. Mărește prețul.",
   accessories_exceed_vendor_net:
     "Accesoriile depășesc suma vânzătorului după comision: vânzătorul ar primi o sumă negativă. Mărește prețul efectiv sau modifică accesoriile.",
+  // reducerea procentuală introdusă la casă (Artfest)
+  discount_not_cumulative:
+    "Produsul are deja o reducere sau un preț redus: reducerile nu se cumulează. Elimină reducerea procentuală a produsului sau prețul introdus.",
+  manual_discount_unit_split: "Reducerea ar împărți suma vânzătorului negativ pe o bucată. Modifică procentul sau cantitatea.",
 });
+
+// costul Artfest (reducere peste partea Artfest) se încasează doar cu confirmare explicită
+export const ARTFEST_COST_UNCONFIRMED_MESSAGE =
+  "Reducerea depășește partea Artfest din vânzare: Artfest suportă un cost suplimentar. Confirmă explicit costul înainte de încasare.";
 
 /* ===================== Utilitare ===================== */
 
@@ -141,25 +155,53 @@ function parseLinePricing(raw, id) {
   }
   // prețul peste etichetă se acceptă doar cu confirmare explicită (aboveLabelConfirmed: true)
   out.aboveLabelConfirmed = out.effectiveUnitPriceCents != null && raw?.aboveLabelConfirmed === true;
-  out.pricingKey = JSON.stringify([out.effectiveUnitPriceCents, out.aboveLabelConfirmed]);
+  // reducerea procentuală doar pe acest produs (Artfest); 0 / lipsă = fără
+  out.discountBps = parseDiscountBps(raw?.discountBps, { [id]: "Reducerea trebuie să fie între 0 și 100%." });
+  out.pricingKey = JSON.stringify([out.effectiveUnitPriceCents, out.aboveLabelConfirmed, out.discountBps]);
   return out;
+}
+
+/*
+ * Reducerea procentuală introdusă la casă, în sutimi de procent (10% = 1000, 12,5% = 1250).
+ * Întreg între 0 și 10000 (0-100%); 0 / lipsă = fără reducere (null). Altceva => 400.
+ */
+export const MAX_DISCOUNT_BPS = 10000;
+export function parseDiscountBps(value, fields = { discountBps: "Reducerea trebuie să fie între 0 și 100%." }) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!Number.isInteger(n) || n < 0 || n > MAX_DISCOUNT_BPS) {
+    throw new FairError(400, "invalid_discount", "Reducerea trebuie să fie un procent între 0 și 100 (cel mult două zecimale).", { fields });
+  }
+  return n === 0 ? null : n;
+}
+
+// reducerea pe tot bonul + confirmarea costului suplimentar Artfest (doar la încasare)
+function parseSaleDiscount(body = {}) {
+  return {
+    saleDiscountBps: parseDiscountBps(body.discountBps),
+    artfestCostConfirmed: body.artfestCostConfirmed === true,
+  };
 }
 
 const hasPriceEdit = (l) => l.effectiveUnitPriceCents != null;
 
 // hash canonic al cererii (aceeași cheie + alt conținut => 409).
-// Liniile fără preț editat păstrează forma veche [id, cantitate].
-export function requestHashFor(lines, paymentMethod, notes) {
-  const canonical = JSON.stringify({
-    lines: lines.map((l) =>
-      hasPriceEdit(l)
+// Liniile fără preț editat / reducere păstrează forma veche [id, cantitate]; vânzările fără reducere
+// păstrează exact hash-ul de dinainte.
+export function requestHashFor(lines, paymentMethod, notes, discount = {}) {
+  const payload = {
+    lines: lines.map((l) => {
+      const row = hasPriceEdit(l)
         ? [l.inventoryItemId, l.quantity, l.effectiveUnitPriceCents, Boolean(l.aboveLabelConfirmed)]
-        : [l.inventoryItemId, l.quantity]
-    ),
+        : [l.inventoryItemId, l.quantity];
+      return l.discountBps ? [...row, { discountBps: l.discountBps }] : row;
+    }),
     paymentMethod,
     notes: notes || null,
-  });
-  return crypto.createHash("sha256").update(canonical).digest("hex");
+  };
+  if (discount.saleDiscountBps) payload.saleDiscountBps = discount.saleDiscountBps;
+  if (discount.artfestCostConfirmed) payload.artfestCostConfirmed = true;
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 /* ===================== Garda de vânzare ===================== */
@@ -400,6 +442,9 @@ function summarize(computed) {
     accessoriesCents: 0,
     vendorNetCents: 0,
     artfestFundedDiscountCents: 0,
+    // reducerea procentuală introdusă la casă (bon + produs, Artfest) și costul Artfest din ea
+    manualDiscountCents: 0,
+    artfestCostCents: 0,
     // partea Artfest, separat: comision (participanți), accesorii, produse proprii; total fără dublare
     artfest: { commissionCents: 0, accessoriesCents: 0, ownProductsCents: 0, totalCents: 0 },
   };
@@ -415,7 +460,10 @@ function summarize(computed) {
     if (c.artfestOwned) totals.artfest.ownProductsCents += c.commissionCents;
     else totals.artfest.commissionCents += c.commissionCents;
     totals.artfest.accessoriesCents += c.accessoriesCents || 0;
-    totals.artfest.totalCents += c.commissionCents + (c.accessoriesCents || 0);
+    // costul Artfest (reducere peste partea Artfest) scade partea Artfest
+    totals.artfest.totalCents += c.commissionCents + (c.accessoriesCents || 0) - (c.artfestFundedDiscountCents || 0);
+    totals.manualDiscountCents += c.manualDiscount?.cents || 0;
+    totals.artfestCostCents += c.manualDiscount ? c.artfestFundedDiscountCents : 0;
     const v = byVendor.get(c.vendorId) || {
       vendorId: c.vendorId,
       vendorName: c.vendorName || null,
@@ -439,6 +487,140 @@ function summarize(computed) {
     byVendor.set(c.vendorId, v);
   }
   return { totals, vendors: [...byVendor.values()] };
+}
+
+/* ===================== Reducerea procentuală la casă (Artfest) ===================== */
+
+/*
+ * Reducerea X% introdusă la casă, pe tot bonul (SALE) sau pe un produs (LINE), suportată EXCLUSIV
+ * de Artfest. Se aplică PESTE calculul de bază al liniei (computeLine, neschimbat):
+ *   reducere D (bani);  încasat = încasat de bază − D;  vânzător = suma de bază (neschimbată);
+ *   partea Artfest = comision de bază − D  => commissionCents = max(0, ·),
+ *                                             artfestFundedDiscountCents (cost Artfest) = max(0, −·);
+ *   accesoriile rămân aceleași.
+ * Fără cumul (regulament 11.4): linia cu reducere / preț redus existent nu primește reducerea
+ * procentuală (pe bon e sărită, pe produs e refuzată).
+ * Rotunjiri (bani întregi, jumătatea în sus):
+ *   produs: D = round_half_up(încasat de bază × bps / 10000);
+ *   bon:    D = round_half_up(subtotal eligibil × bps / 10000), împărțit pe linii proporțional cu
+ *           încasatul de bază, cu banii rămași la cele mai mari resturi (la egalitate, ordinea coșului).
+ */
+export const MANUAL_DISCOUNT_SCOPES = Object.freeze({ SALE: "SALE", LINE: "LINE" });
+
+function roundHalfUpBig(a, b) {
+  const A = BigInt(a);
+  const B = BigInt(b);
+  return (2n * A + B) / (2n * B);
+}
+
+export function percentOfCents(amountCents, bps) {
+  if (!(amountCents > 0) || !(bps > 0)) return 0;
+  return Number(roundHalfUpBig(BigInt(amountCents) * BigInt(bps), 10000));
+}
+
+// `total` bani împărțiți proporțional cu `weights` (sumă exactă; cel mai mare rest, apoi ordinea)
+export function allocateProportional(total, weights) {
+  const sum = weights.reduce((s, w) => s + BigInt(w), 0n);
+  if (!total || sum === 0n) return weights.map(() => 0);
+  const T = BigInt(total);
+  const parts = weights.map((w, i) => {
+    const exact = T * BigInt(w);
+    return { i, base: exact / sum, rem: exact % sum };
+  });
+  let left = T - parts.reduce((s, p) => s + p.base, 0n);
+  const order = [...parts].sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
+  for (const p of order) {
+    if (left <= 0n) break;
+    p.base += 1n;
+    left -= 1n;
+  }
+  return parts.map((p) => Number(p.base));
+}
+
+export function applyArtfestDiscount(c, discountCents, scope, bps) {
+  if (!(discountCents > 0)) return c;
+  const share = c.commissionCents - (c.artfestFundedDiscountCents || 0) - discountCents;
+  const lineGrossCents = c.lineGrossCents - discountCents;
+  const commissionCents = Math.max(0, share);
+  const artfestFundedDiscountCents = Math.max(0, -share);
+  return {
+    ...c,
+    // calculul de bază (fără reducerea procentuală), pentru afișare / audit
+    baseGrossCents: c.lineGrossCents,
+    baseCommissionCents: c.commissionCents,
+    lineDiscountCents: c.lineDiscountCents + discountCents,
+    lineGrossCents,
+    effectiveUnitPriceCents: Math.floor(lineGrossCents / c.quantity),
+    commissionCents,
+    ...(c.markupCents !== undefined ? { markupCents: commissionCents } : {}),
+    artfestFundedDiscountCents,
+    // vânzătorul: exact suma de bază
+    vendorNetCents: c.vendorNetCents,
+    minUnitVendorNetCents: minUnitVendorNetCents({
+      lineGrossCents,
+      commissionCents,
+      artfestFundedDiscountCents,
+      quantity: c.quantity,
+      accessoriesUnitCents: c.accessoriesUnitCents || 0,
+    }),
+    manualDiscount: { scope, bps, cents: discountCents, fundingSource: "ARTFEST" },
+  };
+}
+
+function addProblem(problems, c, reason) {
+  let p = problems.find((x) => x.inventoryItemId === c.inventoryItemId);
+  if (!p) {
+    p = { inventoryItemId: c.inventoryItemId, title: c.title, reasons: [], messages: [] };
+    problems.push(p);
+  }
+  if (!p.reasons.includes(reason)) {
+    p.reasons.push(reason);
+    p.messages.push(SALE_BLOCK_MESSAGES[reason]);
+  }
+}
+
+function applyManualDiscounts(computed, problems, cart, saleDiscountBps) {
+  const lineBps = new Map(cart.map((e) => [e.inventoryItemId, e.discountBps || null]));
+  const out = computed.map((c) => ({ ...c, discountEligible: c.lineDiscountCents === 0, saleDiscountSkipped: false }));
+  const pool = [];
+  out.forEach((c, i) => {
+    const bps = lineBps.get(c.inventoryItemId);
+    if (bps) {
+      if (!c.discountEligible) {
+        addProblem(problems, c, "discount_not_cumulative");
+        out[i] = { ...c, sellable: false };
+        return;
+      }
+      out[i] = applyArtfestDiscount(c, percentOfCents(c.lineGrossCents, bps), MANUAL_DISCOUNT_SCOPES.LINE, bps);
+    } else if (saleDiscountBps) {
+      if (c.discountEligible) pool.push(i);
+      else out[i] = { ...c, saleDiscountSkipped: true };
+    }
+  });
+  const eligibleSubtotalCents = pool.reduce((s, i) => s + out[i].lineGrossCents, 0);
+  const saleDiscountCents = saleDiscountBps ? percentOfCents(eligibleSubtotalCents, saleDiscountBps) : 0;
+  if (saleDiscountCents > 0) {
+    const parts = allocateProportional(saleDiscountCents, pool.map((i) => out[i].lineGrossCents));
+    pool.forEach((i, k) => {
+      out[i] = applyArtfestDiscount(out[i], parts[k], MANUAL_DISCOUNT_SCOPES.SALE, saleDiscountBps);
+    });
+  }
+  // alocarea pe bucăți (retururi) nu poate da o sumă negativă vânzătorului
+  for (const c of out) {
+    if (c.manualDiscount && c.minUnitVendorNetCents < 0) {
+      addProblem(problems, c, "manual_discount_unit_split");
+      c.sellable = false;
+    }
+  }
+  return {
+    computed: out,
+    discount: {
+      saleDiscountBps: saleDiscountBps || null,
+      eligibleSubtotalCents: saleDiscountBps ? eligibleSubtotalCents : 0,
+      saleDiscountCents,
+      skippedLines: out.filter((c) => c.saleDiscountSkipped).length,
+    },
+  };
 }
 
 /* ===================== Încărcarea contextului ===================== */
@@ -588,7 +770,7 @@ function removeReason(reasons, reason) {
  * Calculează coșul pe server. Întoarce liniile calculate și problemele
  * (motive de blocare) pe fiecare linie; nu scrie nimic.
  */
-function priceCart(fair, cart, ctx, now) {
+function priceCart(fair, cart, ctx, now, saleDiscountBps = null) {
   const problems = [];
   const computed = [];
   for (const entry of cart) {
@@ -648,7 +830,9 @@ function priceCart(fair, cart, ctx, now) {
       sellable: reasons.length === 0,
     });
   }
-  return { computed, problems };
+  // reducerea procentuală (bon / produs) peste calculul de bază, suportată de Artfest
+  const applied = applyManualDiscounts(computed, problems, cart, saleDiscountBps);
+  return { computed: applied.computed, problems, discount: applied.discount };
 }
 
 function publicLine(c) {
@@ -696,6 +880,14 @@ export async function scanBarcode({ barcode, db = prisma, now = new Date() }) {
   if (!line) throw new FairError(404, "barcode_not_found", "Codul scanat nu există în inventarul târgului.");
 
   const ctx = await loadContext(db, fair, [line.id], now);
+  return describeItem({ fair, line, ctx, now });
+}
+
+/*
+ * Starea unei linii de inventar la casă (o bucată): ACEEAȘI pentru scanare și căutarea manuală.
+ * Nu scrie nimic; adăugarea în coș trece tot prin /pos/scan + preview + încasare.
+ */
+function describeItem({ fair, line, ctx, now }) {
   const heldQty = ctx.held.get(line.id) || 0;
   const pricingModel = ctx.pricingModels.get(line.registrationId) || PRICING_MODELS.COMMISSION;
   const reasons = saleBlockReasons({
@@ -767,13 +959,88 @@ export async function scanBarcode({ barcode, db = prisma, now = new Date() }) {
   };
 }
 
+/* ===================== Căutare manuală ===================== */
+
+/*
+ * Căutarea manuală din POS (etichetă care nu se scanează): după denumire, variantă, cod AF
+ * (cu / fără cratime, întreg sau parțial), vânzător / magazin. Fără diacritice și majuscule;
+ * toate cuvintele trebuie să apară. Nu scrie nimic: rezultatele au aceeași stare ca la scanare
+ * (describeItem), iar adăugarea în coș trece prin același flux validat (/pos/scan -> coș -> încasare).
+ * Produsele nerecepționate / indisponibile apar, cu motivul, dar sellable = false.
+ */
+export const POS_SEARCH_LIMIT = 20;
+const POS_SEARCH_MIN_LENGTH = 2;
+const POS_SEARCH_DESCRIBE_LIMIT = 60;
+
+export function foldSearchText(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const compactCode = (value) => String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+export async function searchPosProducts({ q, db = prisma, now = new Date() } = {}) {
+  const term = foldSearchText(q).slice(0, 100);
+  if (term.replace(/\s/g, "").length < POS_SEARCH_MIN_LENGTH) {
+    return { q: term, items: [], total: 0, minLength: POS_SEARCH_MIN_LENGTH };
+  }
+  const tokens = [...new Set(term.split(" ").filter(Boolean))].slice(0, 8);
+  const fair = await loadFairForPos(db);
+  // doar câmpurile de căutare; liniile complete se citesc doar pentru rezultatele afișate
+  const rows = await db.artfestFairInventoryItem.findMany({
+    where: { fairId: fair.id, status: { notIn: ["DRAFT", "CANCELLED"] } },
+    select: { id: true, titleSnapshot: true, variantLabel: true, storeNameSnapshot: true, vendorId: true, barcode: true },
+  });
+  const vendorIds = distinctIds(rows);
+  const vendors = vendorIds.length ? await db.vendor.findMany({ where: { id: { in: vendorIds } }, select: { id: true, displayName: true } }) : [];
+  const names = new Map(vendors.map((v) => [v.id, v.displayName]));
+
+  const compactTerm = compactCode(term);
+  const matches = [];
+  for (const r of rows) {
+    const title = foldSearchText(r.titleSnapshot);
+    const text = [title, foldSearchText(r.variantLabel), foldSearchText(r.storeNameSnapshot), foldSearchText(ownerName(r.vendorId, names))].join(" ");
+    const code = compactCode(r.barcode);
+    const ok = tokens.every((t) => text.includes(t) || (compactCode(t).length >= 2 && code.includes(compactCode(t))));
+    if (!ok) continue;
+    // 0 = cod identic, 1 = cod parțial, 2 = denumirea începe cu căutarea, 3 = restul
+    const score = code === compactTerm ? 0 : compactTerm.length >= 3 && code.includes(compactTerm) ? 1 : title.startsWith(tokens[0]) ? 2 : 3;
+    matches.push({ id: r.id, score, title });
+  }
+  matches.sort((a, b) => a.score - b.score || a.title.localeCompare(b.title, "ro") || (a.id < b.id ? -1 : 1));
+  const picked = matches.slice(0, POS_SEARCH_DESCRIBE_LIMIT);
+  if (!picked.length) return { q: term, items: [], total: 0 };
+
+  const ctx = await loadContext(db, fair, picked.map((m) => m.id), now);
+  const rank = new Map(picked.map((m, i) => [m.id, i]));
+  const items = picked
+    .map((m) => ctx.byId.get(m.id))
+    .filter(Boolean)
+    .map((line) => describeItem({ fair, line, ctx, now }))
+    // la aceeași relevanță: întâi produsele vandabile
+    .sort((a, b) => {
+      const sa = matches[rank.get(a.inventoryItemId)].score;
+      const sb = matches[rank.get(b.inventoryItemId)].score;
+      if (sa !== sb) return sa - sb;
+      if (a.sellable !== b.sellable) return a.sellable ? -1 : 1;
+      return rank.get(a.inventoryItemId) - rank.get(b.inventoryItemId);
+    })
+    .slice(0, POS_SEARCH_LIMIT);
+  return { q: term, items, total: matches.length };
+}
+
 /* ===================== Preview ===================== */
 
 export async function previewSale({ body = {}, db = prisma, now = new Date() }) {
   const cart = parseCartLines(body.lines);
+  const { saleDiscountBps } = parseSaleDiscount(body);
   const fair = await loadFairForPos(db);
   const ctx = await loadContext(db, fair, cart.map((l) => l.inventoryItemId), now);
-  const { computed, problems } = priceCart(fair, cart, ctx, now);
+  const { computed, problems, discount } = priceCart(fair, cart, ctx, now, saleDiscountBps);
   const { totals, vendors } = summarize(computed);
   return {
     canConfirm: problems.length === 0,
@@ -782,6 +1049,13 @@ export async function previewSale({ body = {}, db = prisma, now = new Date() }) 
     totals,
     vendors,
     commissionBps: fair.commissionBps,
+    // reducerea pe bon + costul Artfest (confirmare explicită obligatorie la încasare dacă > 0)
+    discount,
+    artfestCost: {
+      cents: totals.artfestCostCents,
+      requiresConfirmation: totals.artfestCostCents > 0,
+      message: totals.artfestCostCents > 0 ? ARTFEST_COST_UNCONFIRMED_MESSAGE : null,
+    },
   };
 }
 
@@ -802,6 +1076,11 @@ function serializeSaleRow(sale, lines = [], allocations = [], movements = []) {
     commissionCents: sale.commissionCents,
     accessoriesCents: sale.accessoriesCents || 0,
     vendorNetCents: sale.vendorNetCents,
+    // reducerea procentuală la casă (Artfest)
+    saleDiscountBps: sale.saleDiscountBps ?? null,
+    manualDiscountCents: sale.manualDiscountCents || 0,
+    artfestCostConfirmed: Boolean(sale.artfestCostConfirmed),
+    artfestCostCents: lines.reduce((sum, l) => sum + ((l.manualDiscountCents || 0) > 0 ? l.artfestFundedDiscountCents || 0 : 0), 0),
     paymentMethod: sale.paymentMethod,
     cashCents: sale.cashCents ?? null,
     cardCents: sale.cardCents ?? null,
@@ -842,9 +1121,33 @@ function serializeSaleRow(sale, lines = [], allocations = [], movements = []) {
       vendorBaseUnitPriceCents: l.vendorBaseUnitPriceCents ?? null,
       priceSetManually: Boolean(l.priceSetManually),
       returnedQty: l.returnedQty || 0,
-      discount: allocations.find((a) => a.saleLineId === l.id)?.snapshot || null,
+      manualDiscount: manualDiscountOf(l),
+      discount: allocations.find((a) => a.saleLineId === l.id)?.snapshot || manualDiscountSnapshot(l),
       movements: movements.filter((m) => m.saleLineId === l.id).map((m) => ({ id: m.id, type: m.type, quantity: m.quantity })),
     })),
+  };
+}
+
+// reducerea procentuală la casă salvată pe linie (null = fără)
+export function manualDiscountOf(l) {
+  if (!((l?.manualDiscountCents || 0) > 0)) return null;
+  return { scope: l.manualDiscountScope, bps: l.manualDiscountBps, cents: l.manualDiscountCents, fundingSource: "ARTFEST" };
+}
+
+// aceeași formă ca reducerile automate (rapoarte / vânzători: „(Artfest)”)
+export function manualDiscountSnapshot(l) {
+  const m = manualDiscountOf(l);
+  if (!m) return null;
+  const pct = (m.bps / 100).toLocaleString("ro-RO", { maximumFractionDigits: 2 });
+  return {
+    id: null,
+    name: m.scope === MANUAL_DISCOUNT_SCOPES.SALE ? `Reducere bon ${pct}%` : `Reducere produs ${pct}%`,
+    type: "PERCENT",
+    percentBps: m.bps,
+    amountCents: null,
+    scope: m.scope === MANUAL_DISCOUNT_SCOPES.SALE ? "SALE" : "LINE",
+    fundingSource: "ARTFEST",
+    manual: true,
   };
 }
 
@@ -981,7 +1284,8 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
     });
   }
   const notes = cleanText(body.note);
-  const requestHash = requestHashFor(cart, paymentMethod, notes);
+  const saleDiscount = parseSaleDiscount(body);
+  const requestHash = requestHashFor(cart, paymentMethod, notes, saleDiscount);
 
   // retry / dublu click: aceeași cheie => aceeași vânzare (sau 409 dacă s-a schimbat conținutul)
   const replay = async () => {
@@ -1026,11 +1330,15 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
       ctx.legacyArtfestFunding = legacyArtfestFunding;
 
       // 5-6. garda + calculul pe server; orice linie invalidă => nimic nu se scrie
-      const { computed, problems } = priceCart(fair, cart, ctx, now);
+      const { computed, problems, discount } = priceCart(fair, cart, ctx, now, saleDiscount.saleDiscountBps);
       if (problems.length) {
         throw new FairError(409, "cart_not_sellable", "Unele produse nu pot fi vândute.", { problems });
       }
       const { totals } = summarize(computed);
+      // reducere peste partea Artfest: doar cu confirmarea explicită a costului (aceeași sumă ca în preview)
+      if (totals.artfestCostCents > 0 && !saleDiscount.artfestCostConfirmed) {
+        throw new FairError(409, "artfest_cost_unconfirmed", ARTFEST_COST_UNCONFIRMED_MESSAGE, { artfestCostCents: totals.artfestCostCents });
+      }
 
       // numerotare în aceeași tranzacție
       const updatedFair = await tx.artfestFair.update({
@@ -1053,6 +1361,14 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
           commissionCents: totals.commissionCents,
           vendorNetCents: totals.vendorNetCents,
           accessoriesCents: totals.accessoriesCents,
+          // reducerea procentuală la casă (Artfest); fără ea, valorile implicite (NULL / 0 / false)
+          ...(totals.manualDiscountCents > 0
+            ? {
+                saleDiscountBps: discount.saleDiscountCents > 0 ? discount.saleDiscountBps : null,
+                manualDiscountCents: totals.manualDiscountCents,
+                artfestCostConfirmed: totals.artfestCostCents > 0,
+              }
+            : {}),
           paymentMethod,
           // Artfest încasează integral; împărțirea pe vendor e contabilă (linii / decont)
           cashCents: paymentMethod === "CASH" ? totals.totalPaidCents : null,
@@ -1103,6 +1419,10 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
                   markupUnitCents: c.markupUnitCents,
                   proposedUnitPriceCents: c.proposedUnitPriceCents,
                 }
+              : {}),
+            // reducerea procentuală la casă (Artfest): singura reducere a liniei; vânzătorul = suma de bază
+            ...(c.manualDiscount
+              ? { manualDiscountScope: c.manualDiscount.scope, manualDiscountBps: c.manualDiscount.bps, manualDiscountCents: c.manualDiscount.cents }
               : {}),
             // regula înscrierii, neschimbată. Sumele de mai sus (preț de listă, reducere, încasat,
             // comision 10%, vendor 90%) sunt recalculate pe server și salvate pentru ambele reguli.

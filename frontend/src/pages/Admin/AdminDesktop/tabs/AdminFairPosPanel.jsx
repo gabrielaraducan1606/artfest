@@ -18,8 +18,6 @@ import {
   SALE_STATUS_LABEL,
   canSubmit,
   cartInputProblems,
-  cartPayload,
-  cartSignature,
   classifyScan,
   formatLei,
   invalidCodeMessage,
@@ -31,10 +29,13 @@ import {
   initialPosState,
   newIdempotencyKey,
   posReducer,
+  salePayload,
+  saleSignature,
+  formatPercent,
   scanRejectMessage,
 } from "./adminFairPos.js";
 import PosCameraScanner from "./PosCameraScanner.jsx";
-import { AddProductDialog, ProductsDialog } from "./PosProductTools.jsx";
+import { AddProductDialog, PosSearchDialog, ProductsDialog } from "./PosProductTools.jsx";
 import PosReceiveSheet from "./PosReceiveSheet.jsx";
 import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { SaleReturnModal, SaleVoidModal } from "./AdminFairSaleReturn.jsx";
@@ -139,9 +140,17 @@ function PriceCell({ line: l, priced: p, busy, dispatch }) {
       {p?.financeRule === "DISCOUNTED_COMMISSION" && p.baseCents >= 0 && (
         <span className={styles.vendorReduced} role="note">
           Sub prețul propus ({formatLei(p.proposedUnitPriceCents * l.quantity)}{l.quantity > 1 ? ` pentru ${l.quantity} buc.` : ""}): reducerea afectează suma vânzătorului.
-          Încasat {formatLei(p.lineGrossCents)} − accesorii {formatLei(p.accessoriesCents || 0)} = bază {formatLei(p.baseCents)}; comision Artfest 10%{" "}
-          {formatLei(p.commissionCents)}; vânzătorul {formatLei(p.vendorNetCents)} în loc de {formatLei(p.declaredLineCents)}; Artfest{" "}
-          {formatLei(p.lineGrossCents - p.vendorNetCents)}.
+          Încasat {formatLei(p.baseGrossCents ?? p.lineGrossCents)} − accesorii {formatLei(p.accessoriesCents || 0)} = bază {formatLei(p.baseCents)}; comision Artfest 10%{" "}
+          {formatLei(p.baseCommissionCents ?? p.commissionCents)}; vânzătorul {formatLei(p.vendorNetCents)} în loc de {formatLei(p.declaredLineCents)}; Artfest{" "}
+          {formatLei((p.baseGrossCents ?? p.lineGrossCents) - p.vendorNetCents)}
+          {p.manualDiscount ? " (înainte de reducerea procentuală Artfest)" : ""}.
+        </span>
+      )}
+      {/* reducerea procentuală Artfest: vânzătorul neutru; partea Artfest scade cu reducerea */}
+      {p?.manualDiscount && (
+        <span className={shared.subtle}>
+          Reducere {formatLei(p.manualDiscount.cents)} suportată de Artfest; vânzătorul primește tot {formatLei(p.vendorNetCents)}
+          {(p.artfestFundedDiscountCents || 0) > 0 ? ` · cost suplimentar Artfest ${formatLei(p.artfestFundedDiscountCents)}` : ""}.
         </span>
       )}
     </div>
@@ -165,7 +174,7 @@ function SalePanel({ salesOpen, inventory }) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const cameraOpenRef = useRef(false);
   // „Adaugă produs” / „Produse / Etichete”: aceeași regulă de focus ca la cameră
-  const [tool, setTool] = useState(null); // null | "add" | "addStore" | "products" | "receive"
+  const [tool, setTool] = useState(null); // null | "add" | "addStore" | "products" | "receive" | "search"
   // fișa produsului nerecepționat (id-ul liniei) și ultimul cod AF negăsit
   const [sheetLineId, setSheetLineId] = useState(null);
   const [notFoundCode, setNotFoundCode] = useState(null);
@@ -209,7 +218,8 @@ function SalePanel({ salesOpen, inventory }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const signature = cartSignature(state.cart);
+  // coșul + reducerea pe bon (procentul); sumele și rotunjirile le calculează serverul
+  const signature = saleSignature(state);
   useEffect(() => {
     if (!state.cart.length) {
       setPreview(null);
@@ -219,7 +229,7 @@ function SalePanel({ salesOpen, inventory }) {
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const res = await api(`${POS_API}/preview`, { method: "POST", body: { lines: JSON.parse(signature) } });
+        const res = await api(`${POS_API}/preview`, { method: "POST", body: JSON.parse(signature) });
         if (!cancelled) {
           // totalul afișat ține minte coșul pentru care a fost calculat
           setPreview({ ...res, signature });
@@ -345,14 +355,20 @@ function SalePanel({ salesOpen, inventory }) {
     const sig = `${signature}|${paymentMethod}`;
     if (keyRef.current.signature !== sig) keyRef.current = { signature: sig, key: newIdempotencyKey() };
     const total = preview?.totals?.totalPaidCents;
-    if (!window.confirm(`Confirmi încasarea ${formatLei(total)} prin ${PAYMENT_LABEL[paymentMethod].toLowerCase()}?`)) return;
+    const discountText = preview?.totals?.manualDiscountCents > 0 ? ` (reducere Artfest ${formatLei(preview.totals.manualDiscountCents)} inclusă)` : "";
+    if (!window.confirm(`Confirmi încasarea ${formatLei(total)}${discountText} prin ${PAYMENT_LABEL[paymentMethod].toLowerCase()}?`)) return;
 
     dispatch({ type: "SUBMIT_START" });
     try {
       const res = await api(`${POS_API}/sales`, {
         method: "POST",
         headers: { "Idempotency-Key": keyRef.current.key },
-        body: { lines: cartPayload(state.cart), paymentMethod },
+        body: {
+          ...salePayload(state),
+          paymentMethod,
+          // costul suplimentar Artfest confirmat explicit pentru exact acest coș (verificat și pe server)
+          ...(preview?.artfestCost?.requiresConfirmation && state.artfestCostConfirmedFor === signature ? { artfestCostConfirmed: true } : {}),
+        },
       });
       keyRef.current = { signature: "", key: "" };
       dispatch({ type: "SUBMIT_SUCCESS", sale: res.sale });
@@ -364,7 +380,7 @@ function SalePanel({ salesOpen, inventory }) {
   }
 
   const problems = new Map((preview?.problems || []).map((p) => [p.inventoryItemId, p]));
-  const inputProblems = cartInputProblems(state.cart);
+  const inputProblems = cartInputProblems(state.cart, state.saleDiscountInput);
   const previewFresh = preview?.signature === signature;
   const priced = new Map((preview?.lines || []).map((l) => [l.inventoryItemId, l]));
 
@@ -405,10 +421,14 @@ function SalePanel({ salesOpen, inventory }) {
           <button type="button" className={styles.ghostBtn} onClick={() => openTool("add")} disabled={state.busy}>
             Adaugă produs
           </button>
+          <button type="button" className={styles.ghostBtn} onClick={() => openTool("search")} disabled={state.busy}>
+            Caută produs
+          </button>
           <button type="button" className={styles.ghostBtn} onClick={() => openTool("products")} disabled={state.busy}>
             Produse / Etichete
           </button>
         </div>
+        {tool === "search" && <PosSearchDialog onClose={closeTool} onAddToCart={lookupAndAdd} />}
         {tool === "add" && (
           <AddProductDialog inventory={inventory} onClose={closeTool} onAddToCart={lookupAndAdd} onOpenReceiveSheet={(id) => { setSheetLineId(id); openTool("receive"); }} />
         )}
@@ -517,6 +537,39 @@ function SalePanel({ salesOpen, inventory }) {
                           Reducere „{p.discount.name}”: −{formatLei(p.lineDiscountCents)}
                         </div>
                       )}
+                      {p?.manualDiscount && (
+                        <div className={styles.discount}>
+                          {p.manualDiscount.scope === "LINE" ? "Reducere produs" : "Reducere bon"} {formatPercent(p.manualDiscount.bps)} (Artfest): −
+                          {formatLei(p.manualDiscount.cents)}
+                        </div>
+                      )}
+                      {p?.saleDiscountSkipped && (
+                        <div className={shared.subtle}>Fără reducerea pe bon: produsul are deja preț redus (reducerile nu se cumulează).</div>
+                      )}
+                      <label className={styles.discountEdit}>
+                        <span>Reducere produs</span>
+                        <input
+                          className={styles.discountInput}
+                          inputMode="decimal"
+                          data-pos-numeric=""
+                          value={l.discountInput || ""}
+                          placeholder="0"
+                          onChange={(e) => dispatch({ type: "SET_LINE_DISCOUNT", inventoryItemId: l.inventoryItemId, value: e.target.value })}
+                          disabled={state.busy || (p && p.discountEligible === false && !l.discountInput)}
+                          aria-label={`Reducere procentuală pentru ${l.title}`}
+                        />
+                        <span>%</span>
+                        {l.discountInput ? (
+                          <button
+                            type="button"
+                            className={styles.linkBtn}
+                            onClick={() => dispatch({ type: "SET_LINE_DISCOUNT", inventoryItemId: l.inventoryItemId, value: "" })}
+                            disabled={state.busy}
+                          >
+                            Elimină
+                          </button>
+                        ) : null}
+                      </label>
                       {problem && <div className={styles.errorText}>{problem.messages.join(" ")}</div>}
                     </td>
                     <td>{l.vendorName || "—"}</td>
@@ -563,15 +616,52 @@ function SalePanel({ salesOpen, inventory }) {
         {previewError && <div className={shared.error}>{previewError}</div>}
         {preview && state.cart.length > 0 ? (
           <>
+            <label className={styles.discountEdit}>
+              <span>Reducere pe bon</span>
+              <input
+                className={styles.discountInput}
+                inputMode="decimal"
+                data-pos-numeric=""
+                value={state.saleDiscountInput}
+                placeholder="0"
+                onChange={(e) => dispatch({ type: "SET_SALE_DISCOUNT", value: e.target.value })}
+                disabled={state.busy}
+                aria-label="Reducere procentuală pe tot bonul"
+              />
+              <span>%</span>
+              {state.saleDiscountInput ? (
+                <button type="button" className={styles.linkBtn} onClick={() => dispatch({ type: "SET_SALE_DISCOUNT", value: "" })} disabled={state.busy}>
+                  Elimină
+                </button>
+              ) : null}
+            </label>
+            <p className={shared.subtle}>Reducerea procentuală e suportată de Artfest: vânzătorii primesc aceeași sumă ca fără reducere.</p>
             <dl className={styles.totals}>
               <div>
-                <dt>Preț de listă</dt>
+                <dt>Subtotal</dt>
                 <dd>{formatLei(preview.totals.listCents)}</dd>
               </div>
-              <div>
-                <dt>Reduceri</dt>
-                <dd>−{formatLei(preview.totals.discountCents)}</dd>
-              </div>
+              {preview.totals.discountCents - (preview.totals.manualDiscountCents || 0) > 0 && (
+                <div>
+                  <dt>Reduceri existente</dt>
+                  <dd>−{formatLei(preview.totals.discountCents - (preview.totals.manualDiscountCents || 0))}</dd>
+                </div>
+              )}
+              {(preview.totals.manualDiscountCents || 0) > 0 && (
+                <div>
+                  <dt>
+                    Reducere procentuală (Artfest)
+                    {preview.discount?.saleDiscountCents > 0 ? ` · bon ${formatPercent(preview.discount.saleDiscountBps)}` : ""}
+                  </dt>
+                  <dd>−{formatLei(preview.totals.manualDiscountCents)}</dd>
+                </div>
+              )}
+              {preview.totals.discountCents === 0 && (
+                <div>
+                  <dt>Reduceri</dt>
+                  <dd>−{formatLei(0)}</dd>
+                </div>
+              )}
               <div className={styles.grand}>
                 <dt>De plată</dt>
                 <dd>{formatLei(preview.totals.totalPaidCents)}</dd>
@@ -591,10 +681,25 @@ function SalePanel({ salesOpen, inventory }) {
                   <li>
                     Artfest total {formatLei(preview.totals.artfest.totalCents)} = comision {formatLei(preview.totals.artfest.commissionCents)} + accesorii{" "}
                     {formatLei(preview.totals.artfest.accessoriesCents)} + produse proprii {formatLei(preview.totals.artfest.ownProductsCents)}
+                    {(preview.totals.artfestCostCents || 0) > 0 ? ` − cost reducere ${formatLei(preview.totals.artfestCostCents)}` : ""}
                   </li>
                 )}
               </ul>
             </details>
+            {preview.artfestCost?.requiresConfirmation && previewFresh && (
+              <label className={styles.artfestCost} role="alert">
+                <input
+                  type="checkbox"
+                  checked={state.artfestCostConfirmedFor === signature}
+                  onChange={(e) => dispatch({ type: "CONFIRM_ARTFEST_COST", value: e.target.checked, signature })}
+                  disabled={state.busy}
+                />
+                <span>
+                  <strong>Atenție:</strong> reducerea depășește partea Artfest din această vânzare. Artfest suportă un cost suplimentar de{" "}
+                  <strong>{formatLei(preview.artfestCost.cents)}</strong> (vânzătorii primesc suma integrală). Confirm costul pentru această vânzare.
+                </span>
+              </label>
+            )}
             <div className={styles.payRow}>
               {["CASH", "CARD"].map((method) => (
                 <button

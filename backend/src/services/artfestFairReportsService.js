@@ -22,6 +22,7 @@ import { FairError, ensureFair } from "./artfestFairService.js";
 import { formatFairBarcode } from "./artfestFairInventoryService.js";
 import { ARTFEST_OWNER_NAME } from "../lib/artfestFairOwner.js";
 import { accessoriesText, accessoryItems, artfestShareOf } from "../lib/artfestFairAccessories.js";
+import { manualDiscountSnapshot } from "./artfestFairPosService.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -293,7 +294,12 @@ function serializeVendorLine(line, sale, discount, returnViews = []) {
     vendorBaseUnitPriceCents: line.vendorBaseUnitPriceCents ?? null,
     priceSetManually: Boolean(line.priceSetManually),
     // doar ce privește linia vendorului (fără alte linii / totalul vânzării / date client)
-    discount: discount ? { name: discount.name || null, fundingSource: discount.fundingSource || null } : null,
+    // reducerea automată (regulă salvată) sau reducerea procentuală introdusă la casă (Artfest, vânzătorul neutru)
+    discount: discount
+      ? { name: discount.name || null, fundingSource: discount.fundingSource || null }
+      : manualDiscountSnapshot(line)
+        ? { name: manualDiscountSnapshot(line).name, fundingSource: "ARTFEST", manual: true }
+        : null,
     returnedQty: line.returnedQty || 0,
     returned,
     returns: returnViews,
