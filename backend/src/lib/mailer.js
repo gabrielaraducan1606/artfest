@@ -643,6 +643,36 @@ export async function sendMarketingEmail({ to, subject, html, preheader, userId 
 }
 
 /* ============================================================
+   TÂRG - REZERVARE ONLINE NOUĂ (doar către adresa Admin configurată)
+   Fără datele personale ale clientului: doar numărul, totalul și linkul către Admin.
+============================================================ */
+export async function sendFairReservationAdminEmail({ to, reference, itemCount, totalLabel, pickupLabel, paymentLabel, link, idempotencyKey = null }) {
+  if (!to || !reference || !link) return;
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[m]);
+  const subject = `Rezervare online nouă ${reference} – Târgul Artfest`;
+  const html = `
+<div style="font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:560px;margin:auto;padding:20px;background:#f9fafb;border-radius:12px">
+  <div style="background:#ffffff;border-radius:12px;padding:18px 16px;border:1px solid #e5e7eb;">
+    <h2 style="margin:0 0 12px;font-size:18px;color:#111827">Rezervare online nouă: ${esc(reference)}</h2>
+    <p style="margin:0 0 6px;color:#374151">Produse: <strong>${esc(itemCount)}</strong></p>
+    <p style="margin:0 0 6px;color:#374151">Total estimat: <strong>${esc(totalLabel)}</strong> (${esc(paymentLabel)})</p>
+    <p style="margin:0 0 16px;color:#374151">Data preferată de ridicare: <strong>${esc(pickupLabel)}</strong></p>
+    <a href="${esc(link)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:8px">Deschide rezervarea în Admin</a>
+    <p style="margin:16px 0 0;color:#6b7280;font-size:12px">Solicitarea nu este confirmată automat: verifică disponibilitatea și contactează clientul din Admin.</p>
+  </div>
+</div>`.trim();
+  const text = [`Rezervare online nouă: ${reference}`, `Produse: ${itemCount}`, `Total estimat: ${totalLabel} (${paymentLabel})`, `Ridicare: ${pickupLabel}`, `Admin: ${link}`].join("\n");
+  return sendMailLogged({
+    senderKey: "noreply",
+    to,
+    subject,
+    template: "fair_reservation_admin",
+    idempotencyKey,
+    mailOptions: { ...senderEnvelope("noreply"), to, subject, html, text, headers: { ...AUTO_HEADERS } },
+  });
+}
+
+/* ============================================================
    INACTIVE ACCOUNT (sender: no-reply@)
 ============================================================ */
 export async function sendInactiveAccountWarningEmail({ to, deleteAt, userId = null }) {

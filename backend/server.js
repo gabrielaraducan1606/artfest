@@ -119,6 +119,10 @@ import adminInfluencerResourcesRoutes from "./src/routes/adminInfluencerResource
 import adminVendorDiscountCodesRoutes from "./src/routes/adminVendorDiscountCodesRoutes.js";
 import adminVendorCampaignsRoutes from "./src/routes/adminVendorCampaignsRoutes.js";
 import adminArtfestFairRoutes from "./src/routes/adminArtfestFairRoutes.js";
+// catalogul public al târgului (artfest.ro/cadou) + rezervări online
+import publicFairCatalogRoutes from "./src/routes/publicFairCatalogRoutes.js";
+import adminFairCatalogRoutes from "./src/routes/adminFairCatalogRoutes.js";
+import fairCatalogShareRoutes from "./src/routes/fairCatalogShareRoutes.js";
 import vendorArtfestFairRoutes from "./src/routes/vendorArtfestFairRoutes.js";
 import vendorArtfestFairInventoryRoutes from "./src/routes/vendorArtfestFairInventoryRoutes.js";
 import vendorArtfestFairDeliveryNoteRoutes from "./src/routes/vendorArtfestFairDeliveryNoteRoutes.js";
@@ -447,6 +451,7 @@ app.use(
 );
 // Târgul de Crăciun Artfest: înscrieri + invitație (doar manual, din Admin)
 app.use("/api/admin/artfest-fair", adminArtfestFairRoutes);
+app.use("/api/admin/fair-catalog", adminFairCatalogRoutes);
 app.use("/api/admin/secret-santa", secretSantaAdminRoutes);
 app.use(
   "/api/admin/influencer-payouts",
@@ -488,6 +493,7 @@ app.use("/api/admin", userConsentsRoutes);
 app.use("/api/admin", adminVendorAcceptancesRoutes);
 app.use("/api/admin", adminCitiesRouter);
 app.use("/api/admin/monitor", adminIncidentsRoutes);
+app.use("/api/public/cadou", publicFairCatalogRoutes);
 app.use("/api/public", digitalWaitlistRoutes);
 app.use("/api/admin", adminDigitalWaitlistRoutes);
 app.use("/api", marketplaceWaitlistRouter);
@@ -708,6 +714,8 @@ app.use("/api/vendors/stripe/connect", vendorsStripeConnectRoutes);
 // 👇 aici folosim authRequired din ./src/api/auth.js
 app.use("/api", accountDeleteRoutes);
 
+// Open Graph pentru crawlerele care deschid linkurile /cadou (rescriere Vercel după user-agent)
+app.use("/og", fairCatalogShareRoutes);
 app.use("/share", shareRoutes);
 
 // fix redirect string

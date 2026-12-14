@@ -5594,6 +5594,15 @@ model ArtfestFair {
   deliveryAddress String?                   @db.VarChar(500)
   deliveryNotes   ArtfestFairDeliveryNote[]
 
+  // catalogul public (artfest.ro/cadou) + rezervări online: tabele separate, citesc doar inventarul
+  catalogSettings      ArtfestFairCatalogSettings?
+  catalogCategories    ArtfestFairCatalogCategory[]
+  catalogItems         ArtfestFairCatalogItem[]
+  catalogAiSuggestions ArtfestFairCatalogAiSuggestion[]
+  catalogPackaging     ArtfestFairCatalogPackaging[]
+  catalogPromos        ArtfestFairCatalogPromo[]
+  reservations         ArtfestFairReservation[]
+
   @@index([registrationOpen])
   @@index([startsAt, endsAt])
 }
@@ -5918,6 +5927,13 @@ model ArtfestFairInventoryItem {
   returnLines       ArtfestFairReturnLine[]
   deliveryNoteLines ArtfestFairDeliveryNoteLine[]
 
+  // catalogul public: metadate separate (categorii, recomandat / ascuns, ambalaj) + liniile rezervărilor
+  catalogCategories   ArtfestFairCatalogItemCategory[]
+  catalogItem         ArtfestFairCatalogItem?
+  catalogAiSuggestion ArtfestFairCatalogAiSuggestion?
+  catalogPackaging    ArtfestFairCatalogPackaging?
+  reservationLines    ArtfestFairReservationLine[]
+
   @@unique([registrationId, productId, variantKey])
   @@index([fairId, status])
   @@index([fairId, vendorId, status])
@@ -6099,11 +6115,13 @@ model ArtfestFairSale {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  fair      ArtfestFair             @relation(fields: [fairId], references: [id], onDelete: Restrict)
-  createdBy User                    @relation("ArtfestSaleCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  voidedBy  User?                   @relation("ArtfestSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
-  lines     ArtfestFairSaleLine[]
-  returns   ArtfestFairSaleReturn[]
+  fair        ArtfestFair             @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  createdBy   User                    @relation("ArtfestSaleCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy    User?                   @relation("ArtfestSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  lines       ArtfestFairSaleLine[]
+  returns     ArtfestFairSaleReturn[]
+  // rezervarea online finalizată prin această vânzare (cel mult una)
+  reservation ArtfestFairReservation?
 
   @@unique([fairId, saleNumber])
   @@index([fairId, soldAt])
@@ -6970,4 +6988,342 @@ model ProductCreateRequest {
 
   @@unique([vendorId, idempotencyKey])
   @@index([createdAt])
+}
+
+// ==================== Târg Artfest - catalog public (artfest.ro/cadou) + rezervări online ====================
+// Tabele NOI, aditive. Sursa de adevăr pentru produse, prețuri și stoc rămâne ArtfestFairInventoryItem
+// (aceleași reguli de vandabilitate ca POS-ul). Rezervările NU scad stocul și NU sunt vânzări: vânzarea
+// se face doar prin POS (createSale), iar rezervarea păstrează legătura cu vânzarea (saleId).
+
+enum ArtfestCatalogCategoryKind {
+  CATEGORY
+  RECIPIENT
+}
+
+enum ArtfestCatalogPackagingKind {
+  BAG
+  WRAP
+}
+
+enum ArtfestCatalogPromoScope {
+  ALL
+  VENDOR
+  CATEGORY
+  ITEMS
+  ARTFEST_OWN
+}
+
+// ARTFEST = reducerea procentuală la casă (discountBps pe linie, vânzătorul neutru);
+// VENDOR  = prețul efectiv introdus la casă (reducere suportată de vânzător, doar cu acordul înregistrat)
+enum ArtfestCatalogPromoFunding {
+  ARTFEST
+  VENDOR
+}
+
+enum ArtfestCatalogPromoStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+enum ArtfestReservationStatus {
+  PENDING
+  CONFIRMED
+  READY_FOR_PICKUP
+  COMPLETED
+  CANCELED
+  REJECTED
+  EXPIRED
+}
+
+enum ArtfestReservationPaymentMethod {
+  CASH_ON_PICKUP
+  CARD_ON_PICKUP
+  ONLINE_CARD
+}
+
+enum ArtfestReservationPaymentStatus {
+  UNPAID
+  PAID_CASH
+  PAID_CARD
+  ONLINE_PENDING
+  PAID_ONLINE
+  PAYMENT_FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum ArtfestReservationLineKind {
+  PRODUCT
+  PACKAGING
+}
+
+// setările catalogului, per târg; totul OPRIT implicit
+model ArtfestFairCatalogSettings {
+  id                  String    @id @default(cuid())
+  fairId              String    @unique
+  catalogEnabled      Boolean   @default(false)
+  reservationsEnabled Boolean   @default(false)
+  heroTitle           String?   @db.VarChar(160)
+  heroMessage         String?   @db.VarChar(300)
+  bannerImageUrl      String?
+  locationText        String?   @db.VarChar(200)
+  periodText          String?   @db.VarChar(160)
+  directionsUrl       String?
+  // termenul implicit de ridicare după confirmare (ore); limitat de reservationsCloseAt
+  pickupHours         Int       @default(48)
+  // după acest moment: fără solicitări noi; termenele de ridicare nu îl pot depăși (NULL = fair.endsAt)
+  reservationsCloseAt DateTime?
+  pickupSlots         String[]  @default([])
+  // clasificarea AI a catalogului, pornită / oprită din Admin (oprit implicit; folosește OPENAI_API_KEY existentă)
+  aiClassificationEnabled Boolean @default(false)
+  updatedById         String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  fair ArtfestFair @relation(fields: [fairId], references: [id], onDelete: Restrict)
+}
+
+model ArtfestFairCatalogCategory {
+  id        String                     @id @default(cuid())
+  fairId    String
+  kind      ArtfestCatalogCategoryKind @default(CATEGORY)
+  slug      String                     @db.VarChar(80)
+  name      String                     @db.VarChar(80)
+  imageUrl  String?
+  sortOrder Int                        @default(0)
+  isActive  Boolean                    @default(true)
+  createdAt DateTime                   @default(now())
+  updatedAt DateTime                   @updatedAt
+
+  fair  ArtfestFair                      @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  items ArtfestFairCatalogItemCategory[]
+
+  @@unique([fairId, slug])
+  @@index([fairId, kind, isActive, sortOrder])
+}
+
+// produs <-> categorie (mai multe categorii per produs, fără duplicarea produsului / stocului)
+model ArtfestFairCatalogItemCategory {
+  categoryId      String
+  inventoryItemId String
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  category      ArtfestFairCatalogCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  inventoryItem ArtfestFairInventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@id([categoryId, inventoryItemId])
+  @@index([inventoryItemId])
+}
+
+// prezentarea în catalog (recomandat / ascuns); lipsa rândului = vizibil, nerecomandat
+model ArtfestFairCatalogItem {
+  inventoryItemId String   @id
+  fairId          String
+  featured        Boolean  @default(false)
+  hidden          Boolean  @default(false)
+  // fotografie doar pentru prezentarea în catalog (nu modifică inventarul); are prioritate față de cea din inventar
+  imageUrl        String?
+  // prezentare DOAR în catalogul /cadou (editorul Admin); NULL / gol = datele originale din inventar / marketplace
+  titleOverride       String?  @db.VarChar(200)
+  descriptionOverride String?  @db.Text
+  // galeria catalogului, ordonată (prima = principală, max. 12); poate conține și fotografii originale
+  extraImageUrls      String[] @default([])
+  updatedById     String?
+  updatedAt       DateTime @updatedAt
+
+  inventoryItem ArtfestFairInventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  fair          ArtfestFair              @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, featured])
+}
+
+// Sugestia AI (categorii + destinatari) pentru un produs din inventarul târgului: o singură sugestie
+// curentă per produs. NU se publică: se aplică în ArtfestFairCatalogItemCategory doar după acceptarea
+// din Admin (doar adăugări; atribuirile existente nu se modifică). inputHash = amprenta datelor
+// trimise (denumire, descriere, fotografie, preț, categorii permise, model, prompt): aceeași amprentă
+// => fără un nou apel AI. status: PENDING | ACCEPTED | REJECTED | FAILED.
+model ArtfestFairCatalogAiSuggestion {
+  inventoryItemId String    @id
+  fairId          String
+  inputHash       String    @db.VarChar(64)
+  status          String    @default("PENDING") @db.VarChar(16)
+  // id-uri ArtfestFairCatalogCategory (validate la generare și din nou la acceptare)
+  categoryIds     String[]  @default([])
+  // [{ id, confidence }] - pentru afișare; motivul scurt în note
+  details         Json      @default("[]")
+  note            String?   @db.VarChar(300)
+  model           String?   @db.VarChar(40)
+  usedImage       Boolean   @default(false)
+  inputTokens     Int       @default(0)
+  outputTokens    Int       @default(0)
+  costMicroUsd    Int       @default(0)
+  error           String?   @db.VarChar(120)
+  createdById     String?
+  decidedById     String?
+  decidedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  inventoryItem ArtfestFairInventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  fair          ArtfestFair              @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, status])
+}
+
+// pungi de cadou / împachetare alese de client. Se vând prin POS doar ca produse Artfest - stoc propriu din
+// inventar (inventoryItemId): prețul și stocul vin de acolo. displayPriceCents = configurația dorită
+// (referință în Admin); o opțiune nelegată de inventar nu apare public.
+model ArtfestFairCatalogPackaging {
+  id                String                      @id @default(cuid())
+  fairId            String
+  kind              ArtfestCatalogPackagingKind
+  name              String                      @db.VarChar(80)
+  description       String?                     @db.VarChar(300)
+  imageUrl          String?
+  displayPriceCents Int
+  inventoryItemId   String?                     @unique
+  sortOrder         Int                         @default(0)
+  isActive          Boolean                     @default(false)
+  updatedById       String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+
+  fair             ArtfestFair                  @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  inventoryItem    ArtfestFairInventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  reservationLines ArtfestFairReservationLine[]
+
+  @@index([fairId, isActive, sortOrder])
+}
+
+// campanii de reducere ale catalogului; activarea e blocată până la aprobarea mecanismului financiar
+model ArtfestFairCatalogPromo {
+  id             String                     @id @default(cuid())
+  fairId         String
+  name           String                     @db.VarChar(120)
+  percentBps     Int
+  scope          ArtfestCatalogPromoScope
+  vendorId       String?
+  categoryId     String?
+  itemIds        String[]                   @default([])
+  funding        ArtfestCatalogPromoFunding @default(ARTFEST)
+  status         ArtfestCatalogPromoStatus  @default(DRAFT)
+  startsAt       DateTime?
+  endsAt         DateTime?
+  // acordurile vânzătorilor (funding VENDOR): [{ vendorId, recordedAt, recordedById, note }]
+  vendorConsents Json                       @default("[]")
+  createdById    String?
+  activatedAt    DateTime?
+  activatedById  String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  fair ArtfestFair @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, status])
+}
+
+// solicitarea / rezervarea online. Totalurile = cotația serverului (bani întregi), la trimitere sau după
+// ultima modificare Admin (revision). Nu e vânzare: încasarea există doar prin saleId (POS).
+model ArtfestFairReservation {
+  id                    String                          @id @default(cuid())
+  fairId                String
+  number                Int
+  reference             String                          @unique @db.VarChar(20)
+  status                ArtfestReservationStatus        @default(PENDING)
+  paymentMethod         ArtfestReservationPaymentMethod
+  paymentStatus         ArtfestReservationPaymentStatus @default(UNPAID)
+  // date personale: doar Admin; NULL după anonimizare
+  customerName          String?                         @db.VarChar(120)
+  customerPhone         String?                         @db.VarChar(20)
+  phoneHash             String?                         @db.VarChar(64)
+  pickupDate            DateTime                        @db.Date
+  pickupSlot            String?                         @db.VarChar(40)
+  customerNotes         String?                         @db.Text
+  wrapNotes             String?                         @db.Text
+  adminNotes            String?                         @db.Text
+  pickupDeadlineAt      DateTime?
+  productsListCents     Int
+  productsDiscountCents Int                             @default(0)
+  bagsCents             Int                             @default(0)
+  wrapCents             Int                             @default(0)
+  totalCents            Int
+  revision              Int                             @default(1)
+  // modificare Admin încă necomunicată clientului (preț / conținut)
+  changeNoticePending   Boolean                         @default(false)
+  setAsideConfirmed     Boolean                         @default(false)
+  // prima deschidere în Admin (NULL = nouă, necitită)
+  viewedAt              DateTime?
+  idempotencyKey        String                          @unique @db.VarChar(100)
+  requestHash           String                          @db.VarChar(64)
+  contentHash           String                          @db.VarChar(64)
+  saleId                String?                         @unique
+  completedPartially    Boolean                         @default(false)
+  confirmedAt           DateTime?
+  confirmedById         String?
+  readyAt               DateTime?
+  completedAt           DateTime?
+  completedById         String?
+  canceledAt            DateTime?
+  rejectedAt            DateTime?
+  expiredAt             DateTime?
+  closedReason          String?                         @db.VarChar(300)
+  anonymizedAt          DateTime?
+  createdAt             DateTime                        @default(now())
+  updatedAt             DateTime                        @updatedAt
+
+  fair   ArtfestFair                   @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  sale   ArtfestFairSale?              @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  lines  ArtfestFairReservationLine[]
+  events ArtfestFairReservationEvent[]
+
+  @@unique([fairId, number])
+  @@index([fairId, status, createdAt])
+  @@index([phoneHash, createdAt])
+  @@index([status, pickupDeadlineAt])
+}
+
+model ArtfestFairReservationLine {
+  id                String                      @id @default(cuid())
+  reservationId     String
+  kind              ArtfestReservationLineKind  @default(PRODUCT)
+  inventoryItemId   String?
+  packagingId       String?
+  titleSnapshot     String                      @db.VarChar(200)
+  creatorSnapshot   String?                     @db.VarChar(160)
+  imageUrlSnapshot  String?
+  quantity          Int
+  unitListCents     Int
+  lineListCents     Int
+  lineDiscountCents Int                         @default(0)
+  lineTotalCents    Int
+  promoId           String?
+  promoBps          Int?
+  promoFunding      ArtfestCatalogPromoFunding?
+  completedQty      Int                         @default(0)
+  createdAt         DateTime                    @default(now())
+
+  reservation   ArtfestFairReservation       @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  inventoryItem ArtfestFairInventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  packaging     ArtfestFairCatalogPackaging? @relation(fields: [packagingId], references: [id], onDelete: SetNull)
+
+  @@unique([reservationId, inventoryItemId])
+  @@index([inventoryItemId])
+  @@index([packagingId])
+}
+
+model ArtfestFairReservationEvent {
+  id            String   @id @default(cuid())
+  reservationId String
+  type          String   @db.VarChar(40)
+  fromStatus    String?  @db.VarChar(30)
+  toStatus      String?  @db.VarChar(30)
+  actorUserId   String?
+  data          Json?
+  createdAt     DateTime @default(now())
+
+  reservation ArtfestFairReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@index([reservationId, createdAt])
 }

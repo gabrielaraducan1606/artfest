@@ -41,6 +41,28 @@
       "destination": "https://artfest.onrender.com/google-shopping-feed.xml"
     },
     {
+      "source": "/cadou",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|linkedinbot|slackbot|discordbot|pinterestbot|skypeuripreview|bytespider).*"
+        }
+      ],
+      "destination": "https://artfest.onrender.com/og/cadou"
+    },
+    {
+      "source": "/cadou/p/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|linkedinbot|slackbot|discordbot|pinterestbot|skypeuripreview|bytespider).*"
+        }
+      ],
+      "destination": "https://artfest.onrender.com/og/cadou/p/:id"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://artfest.onrender.com/api/:path*"
     },
@@ -370,6 +392,14 @@
     },
     {
       "source": "/wishlist",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cadou",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cadou/p/:id",
       "destination": "/index.html"
     },
     {

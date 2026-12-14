@@ -128,6 +128,8 @@ const SmartListingModal = SMART_LISTING_ENABLED
   : null;
 const FairRulesDraftPage = lazy(() => import("./pages/Vendor/Fair/FairRulesDraftPage.jsx"));
 const SecretSantaPage = lazy(() => import("./pages/SecretSanta/SecretSantaPage.jsx"));
+// catalogul public al târgului (artfest.ro/cadou) - pagină independentă, fără bara marketplace
+const CadouPage = lazy(() => import("./pages/Cadou/CadouPage.jsx"));
 const StoreDesignPage = lazy(() => import("./pages/Vendor/StoreDesign/StoreDesignPage.jsx"));
 import ProductsPage from "./pages/Products/Products";
 import StoresPage from "./pages/Stores/StoresPage";
@@ -739,6 +741,10 @@ export default function App() {
       >
         <Suspense fallback={null}>
         <Routes>
+          {/* Catalogul de cadouri al târgului: fără AppLayout (meniu și design propriu) */}
+          <Route path="/cadou" element={<CadouPage />} />
+          <Route path="/cadou/p/:id" element={<CadouPage />} />
+
           {/* ================= PUBLIC / USER / VENDOR ================= */}
 
           <Route
