@@ -158,6 +158,33 @@ export const ACTIONS_BY_STATUS = {
   EXPIRED: [],
 };
 
+/** Istoricul rezervării: tipul evenimentului în limbaj clar (+ motivul, unde există). */
+export const RES_EVENT_LABEL = {
+  SUBMITTED: "Solicitare primită",
+  CONFIRMED: "Confirmată",
+  REJECTED: "Respinsă",
+  CANCELED: "Anulată",
+  READY_FOR_PICKUP: "Pregătită de ridicare",
+  EXPIRED: "Expirată",
+  COMPLETED: "Finalizată la casă",
+  RECONCILED: "Reconciliată cu vânzarea POS",
+  DEADLINE_CHANGED: "Termen schimbat",
+  UPDATED: "Modificată",
+  CUSTOMER_NOTIFIED: "Client anunțat",
+  RELEASED_AT_POS: "Produs eliberat la casă",
+};
+
+export function resEventText(e) {
+  const label = RES_EVENT_LABEL[e?.type] || e?.type || "";
+  const d = e?.data || {};
+  if (e?.type === "RELEASED_AT_POS") {
+    return `${label}: „${d.title || "produs"}” (${d.quantity || "?"} buc.)${d.reason ? ` - motiv: ${d.reason}` : ""}${d.canceled ? " - rezervarea a fost anulată" : ""}`;
+  }
+  if (e?.type === "DEADLINE_CHANGED" && d.reactivated) return `${label} (rezervare reactivată)`;
+  if ((e?.type === "CANCELED" || e?.type === "REJECTED") && d.reason) return `${label} - motiv: ${d.reason}`;
+  return label;
+}
+
 export function errorText(err, fallback = "A apărut o eroare.") {
   const d = err?.data || {};
   if (d.fields && typeof d.fields === "object") {

@@ -70,3 +70,14 @@ test("sugestii AI: loturi mici, sumar, texte", () => {
   assert.equal(availabilityTone("sold_out"), "off");
 });
 
+
+test("istoric rezervare: eliberarea la casă afișează produsul, cantitatea și motivul", async () => {
+  const { resEventText } = await import("./adminFairCatalog.js");
+  assert.equal(
+    resEventText({ type: "RELEASED_AT_POS", data: { title: "Cană", quantity: 1, reason: "vândut altui client", canceled: true } }),
+    "Produs eliberat la casă: „Cană” (1 buc.) - motiv: vândut altui client - rezervarea a fost anulată"
+  );
+  assert.equal(resEventText({ type: "DEADLINE_CHANGED", data: { reactivated: true } }), "Termen schimbat (rezervare reactivată)");
+  assert.equal(resEventText({ type: "CANCELED", data: { reason: "x y" } }), "Anulată - motiv: x y");
+  assert.equal(resEventText({ type: "NECUNOSCUT" }), "NECUNOSCUT");
+});

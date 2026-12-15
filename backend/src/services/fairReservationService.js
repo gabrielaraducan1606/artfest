@@ -1,14 +1,17 @@
 // backend/src/services/fairReservationService.js
 //
-// Rezervări online din catalogul târgului (artfest.ro/cadou). Gestionare MANUALĂ, etapa 1:
-//  - solicitarea (PENDING) NU blochează stocul și NU e o vânzare;
-//  - confirmarea verifică disponibilitatea sub lock-ul POS al târgului (aceeași cheie ca vânzările:
-//    confirmările și vânzările sunt serializate) și cere confirmarea explicită că produsele au fost
-//    puse fizic deoparte. Rezervările confirmate se scad DOAR din disponibilul public al catalogului:
-//    POS-ul NU protejează automat cantitățile rezervate (motorul POS nu e modificat);
+// Rezervări online din catalogul târgului (artfest.ro/cadou). Rezervarea NU e o vânzare: nu scade
+// stocul fizic și nu generează deconturi; scade doar disponibilul pentru vânzare (catalog + POS):
+//  - solicitarea (PENDING) ține stocul cel mult 12 h; confirmarea (CONFIRMED / READY_FOR_PICKUP) îl
+//    ține până la termenul de ridicare (implicit 24 h, prelungibil din Admin). Expirarea se calculează
+//    la citire (lib/fairReservationHolds.js); anularea / respingerea eliberează imediat;
+//  - trimiterea, confirmarea, modificarea, anularea, eliberarea și finalizarea rulează sub lock-ul POS
+//    al târgului (aceeași cheie ca vânzările), deci sunt serializate cu vânzările de la casă;
+//  - POS-ul nu vinde direct bucățile rezervate pentru alt client; ele se eliberează explicit (cu motiv,
+//    în istoricul rezervării), iar rezervarea afectată e modificată / anulată, nu lăsată aparent validă;
 //  - finalizarea se face prin createSale (POS), cu cheie de idempotență stabilă, generată pe server
-//    (fair-res:<id>:r<revizie>): stocul se scade o singură dată, reducerea și ambalajele se încasează
-//    o singură dată, iar o reîncercare nu creează o a doua vânzare (reconciliere după cheie);
+//    (fair-res:<id>:r<revizie>); verificarea stării și legarea vânzării de rezervare rulează în ACEEAȘI
+//    tranzacție cu vânzarea: stocul se scade o singură dată, iar o reîncercare nu creează a doua vânzare;
 //  - statusul plății e separat de statusul rezervării; „card la ridicare” NU înseamnă achitat.
 
 import { prisma } from "../db.js";
@@ -33,7 +36,7 @@ import {
   reservationsOpen,
   totalsOf,
 } from "./fairCatalogService.js";
-import { createSale, previewSale } from "./artfestFairPosService.js";
+import { createSale, percentOfCents, previewSale } from "./artfestFairPosService.js";
 import {
   bucharestDate,
   cleanText,
@@ -46,6 +49,7 @@ import {
   validCustomerName,
 } from "../lib/fairCatalogFormat.js";
 import { emailAdminAboutReservation, notifyAdminsAboutReservation } from "./fairReservationNotifications.js";
+import { holdUntil, holdingReservationWhere } from "../lib/fairReservationHolds.js";
 
 export class CatalogError extends Error {
   constructor(status, code, message, payload = {}) {
@@ -212,30 +216,40 @@ export async function submitReservation({ body = {}, idempotencyKey, db = prisma
     return { replayed: true, reservation: publicSummary(existingByKey, existingByKey.lines) };
   }
 
+  const phoneHash = phoneHashOf(customer.phone);
+  const contentHash = sha256(JSON.stringify({ phoneHash, pickupDate: customer.pickupDate, cart: canonCart(cart) }));
+
+  // aceeași solicitare trimisă din nou (alt tab / altă cheie) => aceeași rezervare; plafoanele per telefon / globale.
+  // ÎNAINTEA cotației: prima solicitare ține deja stocul, deci repetarea ei nu trebuie să pară „indisponibil”.
+  // Verificare rapidă aici, apoi din nou SUB LOCK (autoritar), ca cererile simultane să nu poată depăși plafoanele.
+  const admission = (client) => admitReservation(client, { fairId: fair.id, contentHash, phoneHash, now });
+  const dup = await admission(db);
+  if (dup) return { replayed: true, duplicate: true, reservation: publicSummary(dup, dup.lines) };
+
   // prețuri + disponibilitate verificate acum, în DB; clientul trebuie să fi văzut exact această cotație
+  // (verificare rapidă; cea autoritară se repetă sub lock, la creare)
   const quote = await quoteCart({ db, now, cart });
   if (!quote.ok) throw new CatalogError(409, "cart_changed", "Disponibilitatea unor produse s-a modificat. Verifică coșul actualizat.", { quote: publicQuote(quote) });
   if (String(body.quoteHash || "") !== quote.quoteHash) {
     throw new CatalogError(409, "quote_changed", "Prețurile sau cantitățile s-au actualizat. Verifică și confirmă coșul actualizat.", { quote: publicQuote(quote) });
   }
 
-  const phoneHash = phoneHashOf(customer.phone);
-  const contentHash = sha256(JSON.stringify({ phoneHash, pickupDate: customer.pickupDate, cart: canonCart(cart) }));
-
-  // aceeași solicitare trimisă din nou (alt tab / altă cheie) => aceeași rezervare; plafoanele per telefon / globale.
-  // Verificare rapidă aici, apoi din nou SUB LOCK (autoritar), ca cererile simultane să nu poată depăși plafoanele.
-  const admission = (client) => admitReservation(client, { fairId: fair.id, contentHash, phoneHash, now });
-  const dup = await admission(db);
-  if (dup) return { replayed: true, duplicate: true, reservation: publicSummary(dup, dup.lines) };
-
   let created;
   try {
     created = await db.$transaction(async (tx) => {
+      // lock POS + rezervări (aceeași ordine ca la confirmare): două solicitări simultane pentru ultimul
+      // exemplar și o vânzare la casă simultană sunt serializate; disponibilitatea se reverifică sub lock
+      await lockFairPos(tx, fair.id);
       await lockReservations(tx, fair.id);
       const again = await tx.artfestFairReservation.findUnique({ where: { idempotencyKey: key }, include: { lines: true } });
       if (again) return { replay: again };
       const dupLocked = await admission(tx);
       if (dupLocked) return { replay: dupLocked };
+      const locked = await quoteCart({ db: tx, now, cart });
+      if (!locked.ok) throw new CatalogError(409, "cart_changed", "Disponibilitatea unor produse s-a modificat. Verifică coșul actualizat.", { quote: publicQuote(locked) });
+      if (locked.quoteHash !== quote.quoteHash) {
+        throw new CatalogError(409, "quote_changed", "Prețurile sau cantitățile s-au actualizat. Verifică și confirmă coșul actualizat.", { quote: publicQuote(locked) });
+      }
       const number = await nextNumber(tx, fair.id);
       const reservation = await tx.artfestFairReservation.create({
         data: {
@@ -329,8 +343,13 @@ function adminLineView(l, current = null) {
   };
 }
 
-function adminView(r, { lines = r.lines || [], currentByItem = null, sale = null } = {}) {
+function adminView(r, { lines = r.lines || [], currentByItem = null, sale = null, now = new Date() } = {}) {
+  const until = holdUntil(r, now);
   return {
+    // ține stocul acum? (PENDING: max. 12 h de la trimitere; confirmată: până la termenul de ridicare)
+    holdsStock: Boolean(until),
+    holdUntil: until,
+    holdLapsed: !until && (r.status === "PENDING" || r.status === "CONFIRMED" || r.status === "READY_FOR_PICKUP"),
     id: r.id,
     reference: r.reference,
     status: r.status,
@@ -473,13 +492,18 @@ export async function runReservationMaintenance({ db = prisma, now = new Date(),
   return { expired, dueSoon: dueSoon.length, conflicts };
 }
 
-/** Rezervări confirmate / pregătite al căror total nu mai încape în stocul real (vânzări POS, retururi). */
+/**
+ * Rezervările care țin stocul ACUM, al căror total nu mai încape în stocul real (vânzări POS, retururi,
+ * rezervări existente dinaintea protecției POS). Doar SEMNALATE: nicio rezervare nu se anulează automat.
+ * Prioritate: întâi cele confirmate (în ordinea confirmării), apoi solicitările neconfirmate.
+ */
 export async function detectConflicts({ db = prisma, now = new Date(), fairId }) {
-  const open = await db.artfestFairReservation.findMany({
-    where: { fairId, status: { in: [...RESERVATION_HOLD_STATUSES] } },
-    select: { id: true, reference: true, createdAt: true, confirmedAt: true, lines: { select: { inventoryItemId: true, quantity: true } } },
+  const rows = await db.artfestFairReservation.findMany({
+    where: holdingReservationWhere({ fairId, now }),
+    select: { id: true, reference: true, status: true, createdAt: true, confirmedAt: true, lines: { select: { inventoryItemId: true, quantity: true } } },
     orderBy: [{ confirmedAt: "asc" }, { createdAt: "asc" }],
   });
+  const open = [...rows].sort((a, b) => (a.status === "PENDING") - (b.status === "PENDING"));
   if (!open.length) return [];
   const itemIds = [...new Set(open.flatMap((r) => r.lines.map((l) => l.inventoryItemId)).filter(Boolean))];
   const [items, held] = await Promise.all([
@@ -498,9 +522,8 @@ export async function detectConflicts({ db = prisma, now = new Date(), fairId })
       if (have < l.quantity) short.push({ inventoryItemId: l.inventoryItemId, quantity: l.quantity, available: Math.max(0, have) });
       left.set(l.inventoryItemId, have - l.quantity);
     }
-    if (short.length) out.push({ id: r.id, reference: r.reference, short, signature: sha256(JSON.stringify(short)).slice(0, 16) });
+    if (short.length) out.push({ id: r.id, reference: r.reference, status: r.status, short, signature: sha256(JSON.stringify(short)).slice(0, 16) });
   }
-  void now;
   return out;
 }
 
@@ -529,11 +552,11 @@ export async function listReservations({ db = prisma, now = new Date(), filter =
   counts.NEW = newCount;
   const conflictIds = new Set(conflicts.map((c) => c.id));
   return {
-    reservations: rows.map((r) => ({ ...adminView(r), conflict: conflictIds.has(r.id) })),
+    reservations: rows.map((r) => ({ ...adminView(r, { now }), conflict: conflictIds.has(r.id) })),
     counts,
     stats,
     maintenance: { expired: maintenance.expired, dueSoon: maintenance.dueSoon, conflicts: conflicts.map((c) => ({ id: c.id, reference: c.reference, short: c.short })) },
-    posProtectsReservations: false,
+    posProtectsReservations: true,
   };
 }
 
@@ -579,13 +602,20 @@ async function currentAvailability(db, r, now) {
 export async function getReservation({ id, db = prisma, now = new Date() }) {
   const r = await loadReservation(db, id);
   if (!r.viewedAt) await db.artfestFairReservation.updateMany({ where: { id: r.id, viewedAt: null }, data: { viewedAt: now } });
-  const [currentByItem, sale] = await Promise.all([currentAvailability(db, r, now), saleSummary(db, r.saleId)]);
+  const [currentByItem, sale, conflicts] = await Promise.all([
+    currentAvailability(db, r, now),
+    saleSummary(db, r.saleId),
+    detectConflicts({ db, now, fairId: r.fairId }),
+  ]);
+  const conflict = conflicts.find((c) => c.id === r.id) || null;
   return {
     reservation: {
-      ...adminView(r, { currentByItem, sale }),
+      ...adminView(r, { currentByItem, sale, now }),
+      conflict: Boolean(conflict),
+      conflictShort: conflict ? conflict.short : [],
       events: r.events.map((e) => ({ id: e.id, type: e.type, fromStatus: e.fromStatus, toStatus: e.toStatus, actorUserId: e.actorUserId, data: e.data, createdAt: e.createdAt })),
     },
-    posProtectsReservations: false,
+    posProtectsReservations: true,
   };
 }
 
@@ -668,19 +698,198 @@ async function requoteReservation(db, r, now, cart = null) {
   return quote;
 }
 
+/**
+ * S-a schimbat ce i s-a promis clientului? Liniile cu reducere de CAMPANIE salvată păstrează prețul promis
+ * chiar dacă între timp campania s-a încheiat / a fost oprită / aprobarea a fost retrasă (POS-ul aplică
+ * reducerea salvată, nu campania curentă): contează doar prețul de listă și cantitatea. Celelalte linii
+ * (fără campanie): totalul liniei trebuie să fie identic (ex. reducerea automată POS s-a încheiat).
+ */
 function pricesChanged(r, quote) {
   const saved = new Map(r.lines.map((l) => [`${l.kind}:${l.kind === "PACKAGING" ? l.packagingId : l.inventoryItemId}`, l]));
   if (quote.lines.length !== r.lines.length) return true;
+  let promised = false;
   for (const l of quote.lines) {
     const s = saved.get(`${l.kind}:${l.id}`);
-    if (!s || s.quantity !== l.quantity || s.lineTotalCents !== l.lineTotalCents || s.lineDiscountCents !== l.lineDiscountCents) return true;
+    if (!s || s.quantity !== l.quantity) return true;
+    if (s.promoBps) {
+      promised = true;
+      if (s.unitListCents !== l.unitListCents) return true;
+      continue;
+    }
+    if (s.lineTotalCents !== l.lineTotalCents || s.lineDiscountCents !== l.lineDiscountCents) return true;
   }
-  return quote.totals.totalCents !== r.totalCents;
+  return promised ? false : quote.totals.totalCents !== r.totalCents;
+}
+
+/* ===================== modificare: prețurile promise se păstrează ===================== */
+
+const lineKey = (kind, id) => `${kind}:${id}`;
+const savedLineKey = (l) => lineKey(l.kind, l.kind === "PACKAGING" ? l.packagingId : l.inventoryItemId);
+
+/**
+ * Prețul SALVAT al unei linii (promis clientului), aplicat unei cantități. Campania salvată se aplică
+ * cu aceeași formulă ca la rezervare / POS (ARTFEST: % din valoarea liniei; VENDOR: % pe bucată).
+ * null = linia avea o reducere automată POS, care nu se poate scala exact la altă cantitate.
+ */
+export function keptLinePricing(s, quantity) {
+  const unit = s.unitListCents;
+  const lineList = unit * quantity;
+  let discount;
+  if (quantity === s.quantity) discount = s.lineDiscountCents || 0;
+  else if (s.promoBps && s.promoFunding === "ARTFEST") discount = percentOfCents(lineList, s.promoBps);
+  else if (s.promoBps && s.promoFunding === "VENDOR") discount = percentOfCents(unit, s.promoBps) * quantity;
+  else if (!s.lineDiscountCents) discount = 0;
+  else return null;
+  return {
+    unitListCents: unit,
+    lineListCents: lineList,
+    lineDiscountCents: discount,
+    lineTotalCents: lineList - discount,
+    promoId: s.promoId || null,
+    promoBps: s.promoBps || null,
+    promoFunding: s.promoFunding || null,
+  };
+}
+
+/**
+ * Compoziția nouă a rezervării, cu prețurile promise păstrate:
+ *  - cantitățile deja rezervate (aceeași sau mai mică) păstrează prețul și reducerea salvate, chiar dacă
+ *    între timp campania s-a încheiat / a fost oprită;
+ *  - produsele noi (inclusiv pungi, scrisori, felicitări) primesc prețul și regulile curente;
+ *  - o cantitate MĂRITĂ e permisă doar dacă prețul curent pe bucată e identic cu cel promis (o linie nu
+ *    poate amesteca prețuri, iar POS-ul încasează o singură regulă pe linie) - altfel e semnalată (blocked).
+ * Nu modifică nimic (funcție pură); sumele vânzătorilor nu se recalculează retroactiv (POS-ul folosește
+ * la finalizare prețul salvat al fiecărei linii).
+ */
+export function mergeReservationLines(r, quote) {
+  const saved = new Map(r.lines.map((l) => [savedLineKey(l), l]));
+  const seen = new Set();
+  const lines = [];
+  const blocked = [];
+  for (const q of quote.lines) {
+    const key = lineKey(q.kind, q.id);
+    seen.add(key);
+    const s = saved.get(key);
+    const current = {
+      unitListCents: q.unitListCents,
+      lineListCents: q.lineListCents,
+      lineDiscountCents: q.lineDiscountCents,
+      lineTotalCents: q.lineTotalCents,
+      promoId: q.promoId || null,
+      promoBps: q.promoBps || null,
+      promoFunding: q.promoFunding || null,
+    };
+    let pricing = current;
+    let status = "new";
+    if (s) {
+      const kept = keptLinePricing(s, q.quantity);
+      if (q.quantity > s.quantity) {
+        const same = kept && kept.lineTotalCents === current.lineTotalCents && (kept.promoBps || null) === current.promoBps;
+        if (!same) {
+          blocked.push({
+            kind: q.kind,
+            id: q.id,
+            title: q.title,
+            savedQuantity: s.quantity,
+            requested: q.quantity,
+            savedUnitCents: Math.round(s.lineTotalCents / s.quantity),
+            savedPromoBps: s.promoBps || null,
+            currentUnitCents: Math.round(current.lineTotalCents / q.quantity),
+            currentPromoBps: current.promoBps,
+          });
+        }
+        pricing = kept || current;
+        status = "increased";
+      } else if (kept) {
+        pricing = kept;
+        status = q.quantity === s.quantity ? "kept" : "reduced";
+      } else {
+        status = "repriced";
+      }
+    }
+    // la casă: liniile Artfest (ambalaje / accesorii) se încasează la prețul salvat; produsele vânzătorilor
+    // folosesc prețul curent din POS (+ campania salvată) - diferența e semnalată înainte de salvare
+    const posPriceDiffers =
+      q.kind === "PRODUCT" && (pricing.promoBps ? q.unitListCents !== pricing.unitListCents : pricing.lineTotalCents !== current.lineTotalCents);
+    lines.push({
+      ...q,
+      ...pricing,
+      quantity: q.quantity,
+      status,
+      savedQuantity: s?.quantity || 0,
+      savedLineTotalCents: s?.lineTotalCents ?? null,
+      currentLineTotalCents: current.lineTotalCents,
+      currentPromoBps: current.promoBps,
+      keptPromise: Boolean(s && pricing !== current && (pricing.lineTotalCents !== current.lineTotalCents || pricing.promoBps !== current.promoBps)),
+      posPriceDiffers,
+    });
+  }
+  const removed = r.lines.filter((l) => !seen.has(savedLineKey(l))).map((l) => ({ kind: l.kind, title: l.titleSnapshot, quantity: l.quantity, lineTotalCents: l.lineTotalCents }));
+  const totals = totalsOf(lines);
+  const changed =
+    removed.length > 0 ||
+    lines.some((l) => {
+      const s = saved.get(lineKey(l.kind, l.id));
+      return !s || s.quantity !== l.quantity || s.lineTotalCents !== l.lineTotalCents || (s.lineDiscountCents || 0) !== l.lineDiscountCents;
+    });
+  return { lines, removed, blocked, totals, changed };
+}
+
+function mergeView(r, quote, merged) {
+  return {
+    ok: quote.ok && !merged.blocked.length,
+    problems: quote.problems,
+    blocked: merged.blocked,
+    changed: merged.changed,
+    removed: merged.removed,
+    lines: merged.lines.map((l) => ({
+      kind: l.kind,
+      id: l.id,
+      packagingKind: l.packagingKind || null,
+      title: l.title,
+      quantity: l.quantity,
+      savedQuantity: l.savedQuantity,
+      status: l.status,
+      unitListCents: l.unitListCents,
+      lineDiscountCents: l.lineDiscountCents,
+      lineTotalCents: l.lineTotalCents,
+      promoBps: l.promoBps,
+      savedLineTotalCents: l.savedLineTotalCents,
+      currentLineTotalCents: l.currentLineTotalCents,
+      currentPromoBps: l.currentPromoBps,
+      keptPromise: l.keptPromise,
+      posPriceDiffers: l.posPriceDiffers,
+    })),
+    before: totalsColumns(r),
+    totals: totalsColumns(merged.totals),
+  };
+}
+
+function parseUpdateCart(body) {
+  if (body.items === undefined && body.packaging === undefined) return null;
+  let cart;
+  try {
+    cart = parseCartInput({ items: body.items || [], packaging: body.packaging || [] });
+  } catch (e) {
+    throw new CatalogError(400, e.code || "invalid_cart", "Compoziție invalidă.");
+  }
+  if (!cart.items.length) throw new CatalogError(400, "cart_empty", "Rezervarea trebuie să conțină cel puțin un produs. Pentru renunțare totală, anulează rezervarea.");
+  return cart;
+}
+
+/** Previzualizarea modificării (fără scrieri): ce se păstrează, ce e nou, ce diferă, totalul nou. */
+export async function previewReservationUpdate({ id, body = {}, db = prisma, now = new Date() }) {
+  const r = await loadReservation(db, id);
+  assertTransition(r, "update");
+  const cart = parseUpdateCart(body);
+  if (!cart) throw new CatalogError(400, "invalid_cart", "Trimite compoziția dorită.");
+  const quote = await requoteReservation(db, r, now, cart);
+  return mergeView(r, quote, mergeReservationLines(r, quote));
 }
 
 export async function confirmReservation({ id, body = {}, adminId, db = prisma, now = new Date() }) {
   if (body.setAsideConfirmed !== true) {
-    throw new CatalogError(400, "set_aside_required", "Confirmă că ai pus fizic deoparte produsele. POS-ul nu le protejează automat.", {
+    throw new CatalogError(400, "set_aside_required", "Confirmă că ai pus fizic deoparte produsele (POS-ul nu le mai vinde direct, dar ele trebuie să fie la căsuță).", {
       fields: { setAsideConfirmed: "Bifează după ce ai pus produsele deoparte." },
     });
   }
@@ -716,13 +925,21 @@ export async function confirmReservation({ id, body = {}, adminId, db = prisma, 
 }
 
 async function simpleTransition({ id, action, toStatus, adminId, db, now, data = {}, eventData = null, notifyKind = null, notify = notifyAdminsAboutReservation }) {
-  const r = await loadReservation(db, id);
-  assertTransition(r, action);
-  // o vânzare POS deja creată (legătura eșuată) nu se poate „anula” din rezervare
-  if (action === "cancel" || action === "reject") await assertNoLinkedSale(db, r);
-  const upd = await db.artfestFairReservation.updateMany({ where: { id: r.id, status: r.status }, data: { status: toStatus, ...data } });
-  if (!upd.count) throw new CatalogError(409, "invalid_status", "Rezervarea a fost modificată între timp. Reîncarcă.");
-  await writeEvent(db, r.id, toStatus, { fromStatus: r.status, toStatus, actorUserId: adminId, data: eventData });
+  const pre = await loadReservation(db, id);
+  assertTransition(pre, action);
+  // sub lock-ul POS: anularea / respingerea nu se pot intercala cu finalizarea prin POS (vânzarea și
+  // legarea ei de rezervare sunt în aceeași tranzacție, sub același lock)
+  const r = await db.$transaction(async (tx) => {
+    await lockFairPos(tx, pre.fairId);
+    const cur = await loadReservation(tx, id);
+    assertTransition(cur, action);
+    // o vânzare POS deja creată (legătura eșuată) nu se poate „anula” din rezervare
+    if (action === "cancel" || action === "reject") await assertNoLinkedSale(tx, cur);
+    const upd = await tx.artfestFairReservation.updateMany({ where: { id: cur.id, status: cur.status }, data: { status: toStatus, ...data } });
+    if (!upd.count) throw new CatalogError(409, "invalid_status", "Rezervarea a fost modificată între timp. Reîncarcă.");
+    await writeEvent(tx, cur.id, toStatus, { fromStatus: cur.status, toStatus, actorUserId: adminId, data: eventData });
+    return cur;
+  }, FAIR_TX_OPTIONS);
   invalidateCatalogCache();
   if (notifyKind) await notify({ db, kind: notifyKind, reservation: r });
   return getReservation({ id: r.id, db, now });
@@ -750,14 +967,42 @@ export async function markReady({ id, adminId, db = prisma, now = new Date() }) 
   return simpleTransition({ id, action: "ready", toStatus: "READY_FOR_PICKUP", adminId, db, now, data: { readyAt: now } });
 }
 
+/**
+ * Termenul de ridicare (prelungire / scurtare din Admin). Dacă termenul trecuse (stocul nu mai era ținut)
+ * sau rezervarea confirmată a expirat deja, prelungirea o REACTIVEAZĂ doar dacă produsele sunt încă
+ * disponibile (verificat sub lock-ul POS: între timp ele s-ar fi putut vinde / rezerva de alții).
+ */
 export async function setDeadline({ id, body = {}, adminId, db = prisma, now = new Date() }) {
   const { fair, settings } = await catalogContext(db);
-  const r = await loadReservation(db, id);
-  assertTransition(r, "deadline");
   const deadline = parseDeadline(body.pickupDeadlineAt, { settings, fair, now });
-  await db.artfestFairReservation.update({ where: { id: r.id }, data: { pickupDeadlineAt: deadline } });
-  await writeEvent(db, r.id, "DEADLINE_CHANGED", { actorUserId: adminId, data: { from: r.pickupDeadlineAt, to: deadline } });
-  return getReservation({ id: r.id, db, now });
+  const result = await db.$transaction(async (tx) => {
+    await lockFairPos(tx, fair.id);
+    await lockReservations(tx, fair.id);
+    const r = await loadReservation(tx, id);
+    const reactivate = r.status === "EXPIRED" && Boolean(r.confirmedAt) && !r.saleId;
+    if (!reactivate) assertTransition(r, "deadline");
+    if (reactivate) await assertNoLinkedSale(tx, r);
+    const lapsed = reactivate || !holdUntil(r, now);
+    if (lapsed) {
+      const problems = await availabilityProblems(tx, r, now);
+      if (problems.length) {
+        throw new CatalogError(409, "availability_conflict", "Termenul trecuse și unele produse nu mai sunt disponibile în cantitatea rezervată.", { problems });
+      }
+    }
+    const upd = await tx.artfestFairReservation.updateMany({
+      where: { id: r.id, status: r.status },
+      data: { pickupDeadlineAt: deadline, ...(reactivate ? { status: "CONFIRMED", expiredAt: null, closedReason: null } : {}) },
+    });
+    if (!upd.count) throw new CatalogError(409, "invalid_status", "Rezervarea a fost modificată între timp. Reîncarcă.");
+    await writeEvent(tx, r.id, "DEADLINE_CHANGED", {
+      actorUserId: adminId,
+      ...(reactivate ? { fromStatus: "EXPIRED", toStatus: "CONFIRMED" } : {}),
+      data: { from: r.pickupDeadlineAt, to: deadline, reactivated: reactivate, lapsed },
+    });
+    return r.id;
+  }, FAIR_TX_OPTIONS);
+  invalidateCatalogCache();
+  return getReservation({ id: result, db, now });
 }
 
 export async function markCustomerNotified({ id, adminId, db = prisma, now = new Date() }) {
@@ -785,15 +1030,7 @@ export async function setAdminNotes({ id, body = {}, adminId, db = prisma, now =
  */
 export async function updateReservation({ id, body = {}, adminId, db = prisma, now = new Date() }) {
   const { fair, settings } = await catalogContext(db);
-  let cart = null;
-  if (body.items !== undefined || body.packaging !== undefined) {
-    try {
-      cart = parseCartInput({ items: body.items || [], packaging: body.packaging || [] });
-    } catch (e) {
-      throw new CatalogError(400, e.code || "invalid_cart", "Compoziție invalidă.");
-    }
-    if (!cart.items.length) throw new CatalogError(400, "cart_empty", "Rezervarea trebuie să conțină cel puțin un produs. Pentru renunțare totală, anulează rezervarea.");
-  }
+  const cart = parseUpdateCart(body);
   const result = await db.$transaction(async (tx) => {
     await lockFairPos(tx, fair.id);
     await lockReservations(tx, fair.id);
@@ -825,12 +1062,21 @@ export async function updateReservation({ id, body = {}, adminId, db = prisma, n
     if (cart) {
       const quote = await requoteReservation(tx, r, now, cart);
       if (!quote.ok) throw new CatalogError(409, "availability_conflict", "Unele produse nu sunt disponibile în cantitatea cerută.", { problems: quote.problems, quote: publicQuote(quote) });
-      if (pricesChanged(r, quote)) {
+      // prețurile promise (inclusiv reducerile campaniilor încheiate între timp) se păstrează pentru
+      // cantitățile deja rezervate; produsele / cantitățile noi primesc prețul curent
+      const merged = mergeReservationLines(r, quote);
+      if (merged.blocked.length) {
+        throw new CatalogError(409, "price_mix_conflict", "Cantitatea mărită ar amesteca prețul promis cu prețul curent. Verifică previzualizarea.", {
+          preview: mergeView(r, quote, merged),
+        });
+      }
+      if (merged.changed) {
         contentChanged = true;
         await tx.artfestFairReservationLine.deleteMany({ where: { reservationId: r.id } });
-        await tx.artfestFairReservationLine.createMany({ data: lineRowsFromQuote(quote).map((l) => ({ ...l, reservationId: r.id })) });
-        Object.assign(data, totalsColumns(quote.totals));
-        changes.totalCents = { from: r.totalCents, to: quote.totals.totalCents };
+        await tx.artfestFairReservationLine.createMany({ data: lineRowsFromQuote({ lines: merged.lines }).map((l) => ({ ...l, reservationId: r.id })) });
+        Object.assign(data, totalsColumns(merged.totals));
+        changes.totalCents = { from: r.totalCents, to: merged.totals.totalCents };
+        changes.keptPromises = merged.lines.filter((l) => l.keptPromise).map((l) => l.title);
       }
     }
     if (!Object.keys(data).length) return r.id;
@@ -885,9 +1131,20 @@ function chosenLines(r, rawLines) {
  * preț efectiv VENDOR); ambalajele = produse Artfest - stoc propriu. Același conținut => același
  * hash POS => o reîncercare întoarce aceeași vânzare.
  */
-export function posLinesFor(chosen) {
+export function posLinesFor(chosen, currentUnitByLine = null) {
   return chosen.map(({ line: l, quantity }) => {
     const input = { inventoryItemId: l.inventoryItemId, quantity };
+    // ambalaje / accesorii (produse Artfest, 100% Artfest): clientul plătește prețul confirmat în rezervare,
+    // chiar dacă prețul din inventar s-a schimbat între timp (fără efect asupra vânzătorilor)
+    if (l.kind === "PACKAGING" && currentUnitByLine) {
+      const savedUnit = Math.round(l.lineTotalCents / l.quantity);
+      const currentUnit = currentUnitByLine.get(l.id);
+      if (Number.isInteger(currentUnit) && currentUnit !== savedUnit) {
+        input.effectiveUnitPriceCents = savedUnit;
+        if (savedUnit > currentUnit) input.aboveLabelConfirmed = true;
+      }
+      return input;
+    }
     if (l.promoBps && l.promoFunding === "ARTFEST") input.discountBps = l.promoBps;
     else if (l.promoBps && l.promoFunding === "VENDOR") input.effectiveUnitPriceCents = l.unitListCents - Math.round((l.lineDiscountCents || 0) / l.quantity);
     return input;
@@ -905,7 +1162,14 @@ async function buildPosBody(db, r, chosen, now) {
   };
   const quote = await quoteCart({ db, now, cart, excludeReservationId: r.id });
   const partial = chosen.length < r.lines.length || chosen.some((x) => x.quantity < x.line.quantity);
-  return { quote, posLines: posLinesFor(chosen), partial };
+  // prețul curent pe bucată al ambalajelor / accesoriilor (pentru a încasa prețul confirmat)
+  const currentUnitByLine = new Map();
+  for (const x of chosen) {
+    if (x.line.kind !== "PACKAGING") continue;
+    const q = quote.lines.find((l) => l.kind === "PACKAGING" && l.id === x.line.packagingId);
+    if (q && q.quantity > 0) currentUnitByLine.set(x.line.id, Math.round(q.lineTotalCents / q.quantity));
+  }
+  return { quote, posLines: posLinesFor(chosen, currentUnitByLine), partial };
 }
 
 /** Previzualizarea vânzării POS a rezervării (calculul POS real, fără scrieri). */
@@ -915,7 +1179,7 @@ export async function previewCheckout({ id, body = {}, db = prisma, now = new Da
   const linked = await findLinkedSaleByKey(db, r);
   const chosen = chosenLines(r, body.lines);
   const built = await buildPosBody(db, r, chosen, now);
-  const preview = await previewSale({ body: { lines: built.posLines }, db, now });
+  const preview = await previewSale({ body: { lines: built.posLines }, db, now, excludeReservationId: r.id });
   const quoteTotal = built.quote.totals.totalCents;
   const savedFull = !built.partial ? r.totalCents : null;
   return {
@@ -975,7 +1239,7 @@ export async function checkoutReservation({ id, body = {}, adminId, db = prisma,
     ...(body.artfestCostConfirmed === true ? { artfestCostConfirmed: true } : {}),
   };
   if (!built.partial) {
-    const preview = await previewSale({ body: { lines: built.posLines }, db, now });
+    const preview = await previewSale({ body: { lines: built.posLines }, db, now, excludeReservationId: r.id });
     const posTotal = preview.totals?.totalPaidCents;
     if (posTotal !== r.totalCents && body.acceptPriceDifference !== true) {
       throw new CatalogError(409, "price_difference", "Totalul POS diferă de totalul comunicat clientului. Verifică și confirmă explicit.", {
@@ -985,10 +1249,37 @@ export async function checkoutReservation({ id, body = {}, adminId, db = prisma,
     }
   }
 
-  // POS: garda, calculul, scăderea stocului și idempotența (motorul POS, nemodificat)
+  // POS: garda, calculul, scăderea stocului și idempotența. Starea rezervării se reverifică și vânzarea se
+  // leagă de rezervare în ACEEAȘI tranzacție, sub lock-ul POS (atomic față de anulare / expirare / altă
+  // finalizare); bucățile proprii ale rezervării nu sunt blocate de protecția POS.
   let result;
   try {
-    result = await createSale({ body: posBody, idempotencyKey: key, adminId, db, now });
+    result = await createSale({
+      body: posBody,
+      idempotencyKey: key,
+      adminId,
+      db,
+      now,
+      reservation: {
+        id: r.id,
+        beforeSale: async (tx) => {
+          // rândul rezervării blocat până la commit: expirarea „leneșă” (care nu ia lock-ul POS) așteaptă,
+          // apoi nu mai găsește starea CONFIRMED => nu poate exista „vândut + expirat”
+          if (typeof tx.$queryRaw === "function") await tx.$queryRaw`SELECT 1 FROM "ArtfestFairReservation" WHERE "id" = ${r.id} FOR UPDATE`;
+          const cur = await tx.artfestFairReservation.findUnique({
+            where: { id: r.id },
+            select: { status: true, saleId: true, revision: true, changeNoticePending: true },
+          });
+          if (!cur || !TRANSITIONS.checkout.includes(cur.status) || cur.saleId) {
+            throw new CatalogError(409, "invalid_status", "Rezervarea a fost modificată între timp (anulată, expirată sau finalizată). Reîncarcă.");
+          }
+          if (cur.revision !== r.revision || cur.changeNoticePending) {
+            throw new CatalogError(409, "reservation_changed", "Rezervarea a fost modificată între timp. Reîncarcă și verifică.");
+          }
+        },
+        afterSale: (tx, saleId) => linkSaleTx(tx, { r, saleId, paymentMethod, chosen, adminId, now, partial: built.partial }),
+      },
+    });
   } catch (error) {
     // cursă: altă cerere a creat între timp vânzarea cu aceeași cheie => reconciliere, nu a doua încasare
     if (error?.code === "idempotency_conflict" && (await findLinkedSaleByKey(db, r))) {
@@ -998,37 +1289,107 @@ export async function checkoutReservation({ id, body = {}, adminId, db = prisma,
     throw error;
   }
   const sale = result.sale;
-  await linkSale({ db, r, saleId: sale.id, paymentMethod: sale.paymentMethod || paymentMethod, chosen, adminId, now, partial: built.partial, replayed: result.replayed });
+  // reîncercare (vânzarea exista deja cu aceeași cheie): legarea se face doar dacă lipsește
+  if (result.replayed) await linkSale({ db, r, saleId: sale.id, paymentMethod: sale.paymentMethod || paymentMethod, chosen, adminId, now, partial: built.partial, replayed: true });
   invalidateCatalogCache();
   return { ...(await getReservation({ id: r.id, db, now })), saleReplayed: Boolean(result.replayed), saleId: sale.id };
 }
 
-async function linkSale({ db, r, saleId, paymentMethod, chosen, adminId, now, partial, replayed = false, reconciled = false }) {
+/** Legarea vânzării de rezervare, în tranzacția primită (idempotentă: doar dacă nu e deja legată). */
+async function linkSaleTx(tx, { r, saleId, paymentMethod, chosen, adminId, now, partial, replayed = false, reconciled = false }) {
   const qtyByLine = new Map((chosen || []).map((x) => [x.line.id, x.quantity]));
-  await db.$transaction(async (tx) => {
-    const upd = await tx.artfestFairReservation.updateMany({
-      where: { id: r.id, saleId: null },
-      data: {
-        status: "COMPLETED",
-        saleId,
-        paymentStatus: paymentMethod === "CARD" ? "PAID_CARD" : "PAID_CASH",
-        completedAt: now,
-        completedById: adminId || null,
-        completedPartially: Boolean(partial),
-      },
-    });
-    if (!upd.count) return;
-    for (const l of r.lines) {
-      const q = qtyByLine.has(l.id) ? qtyByLine.get(l.id) : chosen ? 0 : l.quantity;
-      if (q) await tx.artfestFairReservationLine.update({ where: { id: l.id }, data: { completedQty: q } });
+  const upd = await tx.artfestFairReservation.updateMany({
+    where: { id: r.id, saleId: null },
+    data: {
+      status: "COMPLETED",
+      saleId,
+      paymentStatus: paymentMethod === "CARD" ? "PAID_CARD" : "PAID_CASH",
+      completedAt: now,
+      completedById: adminId || null,
+      completedPartially: Boolean(partial),
+    },
+  });
+  if (!upd.count) return;
+  for (const l of r.lines) {
+    const q = qtyByLine.has(l.id) ? qtyByLine.get(l.id) : chosen ? 0 : l.quantity;
+    if (q) await tx.artfestFairReservationLine.update({ where: { id: l.id }, data: { completedQty: q } });
+  }
+  await writeEvent(tx, r.id, reconciled ? "RECONCILED" : "COMPLETED", {
+    fromStatus: r.status,
+    toStatus: "COMPLETED",
+    actorUserId: adminId,
+    data: { saleId, paymentMethod, partial: Boolean(partial), replayed },
+  });
+}
+
+async function linkSale({ db, ...args }) {
+  await db.$transaction((tx) => linkSaleTx(tx, args), FAIR_TX_OPTIONS);
+}
+
+/* ===================== eliberarea explicită din POS ===================== */
+
+/**
+ * Casierul vrea să vândă altcuiva bucăți rezervate online: eliberează EXPLICIT produsul din rezervarea
+ * afectată (cu motiv, în istoricul rezervării). Linia produsului se scoate din rezervare; rezervarea
+ * rămasă devine „modificată - de comunicat clientului” (nu poate fi finalizată până nu e anunțat
+ * clientul). Dacă nu mai rămâne niciun cadou, rezervarea se ANULEAZĂ. Fără scrieri în inventar / vânzări.
+ */
+export async function releaseReservationItem({ id, body = {}, adminId, db = prisma, now = new Date(), notify = notifyAdminsAboutReservation }) {
+  const reason = cleanText(body?.reason, 300);
+  if (reason.length < 3) {
+    throw new CatalogError(400, "reason_required", "Scrie motivul eliberării (apare în istoricul rezervării).", { fields: { reason: "Motivul este obligatoriu." } });
+  }
+  const inventoryItemId = String(body?.inventoryItemId || "");
+  if (!inventoryItemId) throw new CatalogError(400, "invalid_fields", "Alege produsul de eliberat.", { fields: { inventoryItemId: "Obligatoriu." } });
+  const pre = await loadReservation(db, id);
+  const out = await db.$transaction(async (tx) => {
+    await lockFairPos(tx, pre.fairId);
+    await lockReservations(tx, pre.fairId);
+    const r = await loadReservation(tx, id);
+    if (!RESERVATION_OPEN_STATUSES.includes(r.status)) {
+      throw new CatalogError(409, "invalid_status", "Rezervarea nu mai este activă (nu mai ține produsul).", { currentStatus: r.status });
     }
-    await writeEvent(tx, r.id, reconciled ? "RECONCILED" : "COMPLETED", {
-      fromStatus: r.status,
-      toStatus: "COMPLETED",
-      actorUserId: adminId,
-      data: { saleId, paymentMethod, partial: Boolean(partial), replayed },
+    await assertNoLinkedSale(tx, r);
+    const line = r.lines.find((l) => l.inventoryItemId === inventoryItemId);
+    if (!line) throw new CatalogError(404, "line_not_found", "Produsul nu face parte din această rezervare.");
+    const rest = r.lines.filter((l) => l.id !== line.id);
+    const cancel = !rest.some((l) => l.kind === "PRODUCT");
+    const eventData = { inventoryItemId, lineId: line.id, title: line.titleSnapshot, quantity: line.quantity, reason, canceled: cancel };
+    if (cancel) {
+      const upd = await tx.artfestFairReservation.updateMany({
+        where: { id: r.id, status: r.status },
+        data: { status: "CANCELED", canceledAt: now, closedReason: `Produs eliberat la casă: ${reason}`.slice(0, 300) },
+      });
+      if (!upd.count) throw new CatalogError(409, "invalid_status", "Rezervarea a fost modificată între timp. Reîncarcă.");
+      await writeEvent(tx, r.id, "RELEASED_AT_POS", { fromStatus: r.status, toStatus: "CANCELED", actorUserId: adminId, data: eventData });
+      return { r, canceled: true };
+    }
+    // totalurile din liniile rămase, cu prețurile deja comunicate clientului (fără recalculare)
+    const packagingIds = rest.filter((l) => l.kind === "PACKAGING" && l.packagingId).map((l) => l.packagingId);
+    const kinds = new Map(
+      packagingIds.length ? (await tx.artfestFairCatalogPackaging.findMany({ where: { id: { in: packagingIds } }, select: { id: true, kind: true } })).map((p) => [p.id, p.kind]) : []
+    );
+    const totals = totalsOf(
+      rest.map((l) => ({
+        kind: l.kind,
+        packagingKind: l.kind === "PACKAGING" ? kinds.get(l.packagingId) || "BAG" : null,
+        quantity: l.quantity,
+        lineListCents: l.lineListCents,
+        lineDiscountCents: l.lineDiscountCents,
+        lineTotalCents: l.lineTotalCents,
+      }))
+    );
+    await tx.artfestFairReservationLine.delete({ where: { id: line.id } });
+    await tx.artfestFairReservation.update({
+      where: { id: r.id },
+      data: { ...totalsColumns(totals), revision: { increment: 1 }, changeNoticePending: true },
     });
+    await writeEvent(tx, r.id, "RELEASED_AT_POS", { actorUserId: adminId, data: { ...eventData, totalCents: { from: r.totalCents, to: totals.totalCents } } });
+    return { r, canceled: false };
   }, FAIR_TX_OPTIONS);
+  invalidateCatalogCache();
+  if (out.canceled) await notify({ db, kind: "canceled", reservation: out.r });
+  return { ...(await getReservation({ id: out.r.id, db, now })), released: true, canceled: out.canceled };
 }
 
 /** Reconcilierea: vânzarea POS există (după cheie), dar rezervarea nu a fost actualizată. */

@@ -4,8 +4,9 @@
 //  - sursa unică: ArtfestFairInventoryItem (aceleași reguli de vandabilitate ca POS: saleBlockReasons),
 //    fără „vânzări închise” (catalogul rămâne disponibil și când POS-ul e închis);
 //  - prețul = calculul POS (fairCatalogPricing), cu reducerea automată POS dacă există;
-//  - disponibil public = availableQty − retururi în pregătire − rezervări confirmate (doar în catalog;
-//    POS-ul NU protejează automat cantitățile rezervate);
+//  - stoc fizic (availableQty) / rezervat (rezervări care țin stocul, lib/fairReservationHolds.js) /
+//    disponibil = fizic − retururi în pregătire − rezervat. Aceeași regulă e aplicată și de POS;
+//  - produs rezervat integral = vizibil, „Rezervat temporar”, fără posibilitate de rezervare;
 //  - endpointul public întoarce DOAR câmpurile de catalog (fără prețul declarat al vânzătorului,
 //    comisioane, accesorii ca sume, note interne, coduri interne, date de contact).
 //  - cache în memorie, maximum 60 s, cu o singură reconstruire simultană (single-flight).
@@ -16,7 +17,6 @@ import {
   CATALOG_CACHE_TTL_MS,
   DEFAULT_CATALOG_TEXTS,
   PUBLIC_PAYMENT_METHODS,
-  RESERVATION_HOLD_STATUSES,
   RESERVATION_LIMITS,
   promoActivationApproved,
 } from "../config/artfestFairCatalog.js";
@@ -24,6 +24,7 @@ import { foldSearchText, saleBlockReasons } from "./artfestFairPosService.js";
 import { isArtfestOwned, distinctIds } from "../lib/artfestFairOwner.js";
 import { applyPromoToLine, customerQuote, pickPromo, posLine } from "./fairCatalogPricing.js";
 import { bucharestDate, plainDescription, sha256 } from "../lib/fairCatalogFormat.js";
+import { holdQtyMap, loadReservationHolds } from "../lib/fairReservationHolds.js";
 
 // motive POS care NU exclud produsul din catalog: prețul de vânzare din sistem e cunoscut, doar
 // eticheta fizică e veche / fără preț (la casă prețul se introduce după sistem)
@@ -91,26 +92,11 @@ export async function heldInPreparingReturns(db, fairId) {
 }
 
 /**
- * Cantitățile din rezervările confirmate / pregătite (excluse din disponibilul public).
- * O rezervare cu termenul de ridicare depășit NU mai ține stocul, chiar dacă trecerea ei în EXPIRED
- * (făcută la deschiderea listei din Admin) nu a rulat încă.
+ * Cantitățile rezervate (confirmate până la termen + neconfirmate cel mult 12 h), excluse din
+ * disponibilul pentru vânzare. Expirarea se calculează la citire (vezi lib/fairReservationHolds.js).
  */
 export async function reservedQtyByItem(db, fairId, { excludeReservationId = null, itemIds = null, now = new Date() } = {}) {
-  const lines = await db.artfestFairReservationLine.findMany({
-    where: {
-      inventoryItemId: itemIds ? { in: itemIds } : { not: null },
-      reservation: {
-        fairId,
-        status: { in: [...RESERVATION_HOLD_STATUSES] },
-        OR: [{ pickupDeadlineAt: null }, { pickupDeadlineAt: { gte: now } }],
-        ...(excludeReservationId ? { id: { not: excludeReservationId } } : {}),
-      },
-    },
-    select: { inventoryItemId: true, quantity: true },
-  });
-  const map = new Map();
-  for (const l of lines) map.set(l.inventoryItemId, (map.get(l.inventoryItemId) || 0) + l.quantity);
-  return map;
+  return holdQtyMap(await loadReservationHolds(db, { fairId, itemIds, now, excludeReservationId }));
 }
 
 // participare încheiată (retragere / anulare / respingere): produsele nu se mai vând în numele vânzătorului
@@ -266,7 +252,9 @@ export async function loadCatalogData({ db = prisma, now = new Date(), scope = "
     let catalogReason = reasons[0] || null;
     if (!catalogReason && catalogItem?.hidden) catalogReason = "hidden";
     if (!catalogReason && isPackaging) catalogReason = "packaging";
-    if (!catalogReason && publicAvailable <= 0) catalogReason = reservedQty > 0 ? "reserved" : "insufficient_stock";
+    // rezervat integral: rămâne VIZIBIL („Rezervat temporar”), dar nu se mai poate rezerva
+    const reservedOut = !catalogReason && publicAvailable <= 0 && reservedQty > 0;
+    if (!catalogReason && publicAvailable <= 0 && !reservedOut) catalogReason = "insufficient_stock";
     const availability = availabilityStatus({ item, registration: reg, reasons, heldQty });
     return {
       item,
@@ -278,6 +266,7 @@ export async function loadCatalogData({ db = prisma, now = new Date(), scope = "
       heldQty,
       reservedQty,
       publicAvailable,
+      reservedOut,
       reasons,
       base: base?.ok ? base : null,
       sellable: reasons.length === 0,
@@ -304,7 +293,7 @@ export function pricedEntry(data, entry, quantity = 1, { env = process.env } = {
   if (!base?.ok) return null;
   const promo = entry.isPackaging
     ? null
-    : pickPromo(promos, { line: entry.item, categoryIds: entry.categoryIds, now, activationApproved: promoActivationApproved(env) });
+    : pickPromo(promos, { line: entry.item, categoryIds: entry.categoryIds, now, activationApproved: promoActivationApproved({ settings: data.settings, env }) });
   return applyPromoToLine({ base, promo, line: entry.item, fair, quantity, discounts, now });
 }
 
@@ -336,8 +325,10 @@ function publicItem(data, entry, { detail = false } = {}) {
     listPriceCents: priced.promo ? q.unitListCents : null,
     discountPercent: priced.promo ? priced.promo.percentBps / 100 : null,
     onOffer: Boolean(priced.promo),
-    availability: entry.publicAvailable <= 2 ? "low" : "available",
-    maxQty: Math.min(entry.publicAvailable, RESERVATION_LIMITS.maxQtyPerProduct),
+    availability: entry.reservedOut ? "reserved" : entry.publicAvailable <= 2 ? "low" : "available",
+    // „Rezervat temporar”: vizibil, fără adăugare în coș
+    reserved: Boolean(entry.reservedOut),
+    maxQty: entry.reservedOut ? 0 : Math.min(entry.publicAvailable, RESERVATION_LIMITS.maxQtyPerProduct),
     categories: cats,
     featured: Boolean(entry.catalogItem?.featured),
     addedAt: (entry.item.receivedAt || entry.item.createdAt)?.toISOString?.() || null,
@@ -554,6 +545,10 @@ export async function quoteCart({ db = prisma, now = new Date(), cart, excludeRe
     const e = byItem.get(id);
     if (!e || !e.visible) {
       problems.push({ kind: "item", id, reason: "unavailable", available: 0, title: e?.title || null });
+      continue;
+    }
+    if (e.reservedOut || e.publicAvailable <= 0) {
+      problems.push({ kind: "item", id, reason: "reserved", requested: quantity, available: 0, title: e.title });
       continue;
     }
     const qty = Math.min(quantity, e.publicAvailable);

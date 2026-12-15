@@ -143,17 +143,23 @@ const rejects = async (p, code) => {
 
 test("ultimul produs: confirmat + pus deoparte => dispare din catalog; al doilea client e refuzat clar", { skip }, async () => {
   const a = await submit([{ id: ids.LAST, quantity: 1 }]);
-  // o solicitare NEconfirmată nu blochează stocul
-  assert.equal((await entry(ids.LAST)).publicAvailable, 1);
+  // solicitarea NEconfirmată ține stocul (12 h): produsul rămâne vizibil, marcat „rezervat”
+  const held = await entry(ids.LAST);
+  assert.equal(held.publicAvailable, 0);
+  assert.equal(held.reservedOut, true);
+  // după 12 h fără confirmare, bucata revine (calculat la citire, fără job)
+  assert.equal((await entry(ids.LAST, new Date(Date.now() + 13 * HOUR))).publicAvailable, 1);
   const aid = await idOf(a.reservation.reference);
   await rejects(res.confirmReservation({ id: aid, body: {}, adminId: ids.admin, db: prisma }), "set_aside_required");
   await res.confirmReservation({ id: aid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma });
   const e = await entry(ids.LAST);
   assert.equal(e.publicAvailable, 0);
+  assert.equal(e.reservedOut, true);
   // al doilea client: cotația îl marchează indisponibil, trimiterea e refuzată
   const quote = await cat.quoteCart({ db: prisma, cart: { items: [{ id: ids.LAST, quantity: 1 }], packaging: [] } });
   assert.equal(quote.ok, false);
   assert.equal(quote.problems[0].kind, "item");
+  assert.equal(quote.problems[0].reason, "reserved");
   const second = await prisma.artfestFairReservation.count();
   await rejects(
     res.submitReservation({
@@ -175,20 +181,28 @@ test("ultimul produs: confirmat + pus deoparte => dispare din catalog; al doilea
   ids.lastRes = aid;
 });
 
-test("POS vinde produsul pus deoparte => conflict vizibil în Admin (POS nu protejează rezervările)", { skip }, async () => {
+test("POS: produsul pus deoparte NU se vinde altcuiva; doar după eliberarea explicită (motiv + istoric) => rezervarea anulată, vânzarea trece", { skip }, async () => {
   const a = await submit([{ id: ids.POSCONF, quantity: 1 }]);
   const aid = await idOf(a.reservation.reference);
   await res.confirmReservation({ id: aid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma });
-  // vânzare directă la casă (motorul POS nu știe de rezervare)
-  await pos.createSale({ body: { lines: [{ inventoryItemId: ids.POSCONF, quantity: 1 }], paymentMethod: "CASH" }, idempotencyKey: `pos-direct-${Date.now()}`, adminId: ids.admin, db: prisma });
+  const direct = () => pos.createSale({ body: { lines: [{ inventoryItemId: ids.POSCONF, quantity: 1 }], paymentMethod: "CASH" }, idempotencyKey: `pos-direct-${Math.random()}`, adminId: ids.admin, db: prisma });
+  const e = await rejects(direct(), "cart_not_sellable");
+  assert.ok(e.problems[0].reasons.includes("reserved_online"));
+  assert.equal(e.problems[0].reservations[0].reference, a.reservation.reference);
+  assert.equal((await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.POSCONF } })).availableQty, 1);
+  // eliberarea cere motiv
+  await rejects(res.releaseReservationItem({ id: aid, body: { inventoryItemId: ids.POSCONF }, adminId: ids.admin, db: prisma, notify: noop }), "reason_required");
+  const rel = await res.releaseReservationItem({ id: aid, body: { inventoryItemId: ids.POSCONF, reason: "Clientul nu mai vine, vândut la casă" }, adminId: ids.admin, db: prisma, notify: noop });
+  assert.equal(rel.canceled, true);
+  assert.equal(rel.reservation.status, "CANCELED");
+  const ev = await prisma.artfestFairReservationEvent.findMany({ where: { reservationId: aid, type: "RELEASED_AT_POS" } });
+  assert.equal(ev.length, 1);
+  // rezervarea anulată nu mai poate fi finalizată (nu rămâne „aparent validă”)
+  await rejects(res.checkoutReservation({ id: aid, body: { paymentMethod: "CASH" }, adminId: ids.admin, db: prisma }), "invalid_status");
+  await direct();
+  assert.equal((await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.POSCONF } })).availableQty, 0);
   const list = await res.listReservations({ db: prisma, notify: noop });
-  assert.ok(list.maintenance.conflicts.some((c) => c.id === aid), "conflictul apare în lista Admin");
-  const row = list.reservations.find((r) => r.id === aid);
-  assert.ok(row.conflict || list.maintenance.conflicts.length > 0);
-  // finalizarea nu poate încasa ce nu mai există
-  const preview = await res.previewCheckout({ id: aid, db: prisma });
-  assert.equal(preview.canConfirm, false);
-  await res.cancelReservation({ id: aid, body: { reason: "Vândut la casă din greșeală" }, adminId: ids.admin, db: prisma, notify: noop });
+  assert.ok(!list.maintenance.conflicts.some((c) => c.id === aid));
 });
 
 test("termen depășit: cantitatea revine în catalog imediat, chiar fără deschiderea listei Admin; apoi EXPIRED", { skip }, async () => {
@@ -257,13 +271,18 @@ test("spam simultan: plafonul per telefon nu poate fi depășit prin cereri para
 });
 
 test("ambalaje: mai multe pungi + împachetare, cantități, observații, total, fără reducere, POS precompletat, încasare 100% Artfest", { skip }, async () => {
-  process.env.FAIR_CATALOG_PROMOS_ACTIVATION = "approved";
+  await adminSvc.setPromosApproval({ body: { approved: true, previousPriceRulesReviewed: true, financialRulesReviewed: true, note: "Aprobare de test (bază locală)" }, adminId: ids.admin, db: prisma, env: {} });
   try {
     // campanie Artfest -10% pe TOT catalogul: NU se aplică ambalajelor
     const created = await adminSvc.createPromo({ body: { name: "Test -10%", percentBps: 1000, scope: "ALL", funding: "ARTFEST" }, adminId: ids.admin, db: prisma });
     const promoId = (created.promos || []).find((p) => p.name === "Test -10%").id;
     await rejects(adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE" }, adminId: ids.admin, db: prisma }), "preview_required");
-    await adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true }, adminId: ids.admin, db: prisma });
+    // -10% suportat de Artfest pe tot catalogul => la unele produse Artfest pierde bani: activarea e blocată...
+    const loss = await rejects(adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true }, adminId: ids.admin, db: prisma }), "artfest_loss");
+    assert.ok(loss.payload.artfestLossCents > 0 && loss.payload.rows.length === loss.payload.artfestLossCount);
+    await rejects(adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true, artfestLossAcknowledgedCents: loss.payload.artfestLossCents - 1 }, adminId: ids.admin, db: prisma }), "artfest_loss");
+    // ...și se activează doar cu confirmarea EXACTĂ a pierderii afișate în simulare
+    await adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true, artfestLossAcknowledgedCents: loss.payload.artfestLossCents }, adminId: ids.admin, db: prisma });
 
     // pungile NU apar ca produse în catalog (doar în secțiunea de ambalare)
     const catalog = await cat.loadCatalogData({ db: prisma, scope: "public" });
@@ -329,21 +348,24 @@ test("ambalaje: mai multe pungi + împachetare, cantități, observații, total,
     assert.deepEqual([after[ids.PKG], after[ids.BAG_S], after[ids.BAG_M], after[ids.BAG_L], after[ids.WRAP]], [3, 49, 48, 49, 198]);
     await adminSvc.setPromoStatus({ id: promoId, body: { status: "PAUSED" }, adminId: ids.admin, db: prisma });
   } finally {
-    delete process.env.FAIR_CATALOG_PROMOS_ACTIVATION;
+    await adminSvc.setPromosApproval({ body: { approved: false }, adminId: ids.admin, db: prisma, env: {} });
     cat.invalidateCatalogCache();
   }
 });
 
 test("campanie suportată de vânzător (cu acord): totalul rezervării = vânzarea POS; fără acord nu se aplică", { skip }, async () => {
-  process.env.FAIR_CATALOG_PROMOS_ACTIVATION = "approved";
+  await adminSvc.setPromosApproval({ body: { approved: true, previousPriceRulesReviewed: true, financialRulesReviewed: true, note: "Aprobare de test (bază locală)" }, adminId: ids.admin, db: prisma, env: {} });
   try {
     const created = await adminSvc.createPromo({ body: { name: "Vânzător -5%", percentBps: 500, scope: "VENDOR", vendorId: ids.vendor, funding: "VENDOR" }, adminId: ids.admin, db: prisma });
     const promoId = (created.promos || []).find((p) => p.name === "Vânzător -5%").id;
-    await adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true }, adminId: ids.admin, db: prisma });
+    // fără niciun acord înregistrat, activarea e refuzată (nu s-ar aplica nimănui); prețul rămâne normal
+    await rejects(adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true }, adminId: ids.admin, db: prisma }), "vendor_consent_required");
     cat.invalidateCatalogCache();
     const noConsent = await cat.quoteCart({ db: prisma, cart: { items: [{ id: ids.VEN, quantity: 1 }], packaging: [] } });
     assert.equal(noConsent.lines[0].lineDiscountCents, 0, "fără acordul vânzătorului: preț normal");
     await adminSvc.recordVendorConsent({ id: promoId, body: { vendorId: ids.vendor, note: "Acord email 14.12, ora 10:20" }, adminId: ids.admin, db: prisma });
+    await adminSvc.setPromoStatus({ id: promoId, body: { status: "ACTIVE", previewAcknowledged: true }, adminId: ids.admin, db: prisma });
+    cat.invalidateCatalogCache();
     const quote = await cat.quoteCart({ db: prisma, cart: { items: [{ id: ids.VEN, quantity: 1 }], packaging: [] } });
     assert.equal(quote.lines[0].lineTotalCents, 11400);
     const s = await res.submitReservation({
@@ -362,7 +384,7 @@ test("campanie suportată de vânzător (cu acord): totalul rezervării = vânza
     assert.equal(sale.lines[0].effectiveUnitPriceCents, 11400);
     await adminSvc.setPromoStatus({ id: promoId, body: { status: "PAUSED" }, adminId: ids.admin, db: prisma });
   } finally {
-    delete process.env.FAIR_CATALOG_PROMOS_ACTIVATION;
+    await adminSvc.setPromosApproval({ body: { approved: false }, adminId: ids.admin, db: prisma, env: {} });
     cat.invalidateCatalogCache();
   }
 });

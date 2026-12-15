@@ -251,19 +251,27 @@ test("filtre Admin: disponibile, vândute integral, returnate, nerecepționate, 
   assert.deepEqual(list.vendors.map((v) => v.name), ["Artfest (stoc propriu)", "Atelier Activ", "Atelier Retras"]);
 });
 
-test("rezervare existentă + vânzare la căsuță: conflict semnalat în Admin, rezervarea NU se anulează, stocul nu se modifică", { skip }, async () => {
+test("rezervare existentă: POS-ul nu vinde bucățile rezervate; stoc scăzut în afara POS => conflict semnalat, rezervarea NU se anulează", { skip }, async () => {
   const s = await submit([{ id: ids.RES, quantity: 2 }]);
   const rid = (await prisma.artfestFairReservation.findUnique({ where: { reference: s.reservation.reference } })).id;
   await res.confirmReservation({ id: rid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma });
-  // POS-ul nu protejează automat cantitatea rezervată: vânzarea directă trece
-  await sell(ids.RES, 1);
+  // POS-ul protejează cantitatea rezervată: vânzarea directă e refuzată, stocul neatins
+  await assert.rejects(sell(ids.RES, 1), (e) => e.code === "cart_not_sellable" && e.problems[0].reasons.includes("reserved_online"));
+  assert.equal((await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.RES } })).availableQty, 2);
+  // stoc redus în afara POS (ex. vânzare dinaintea protecției / corecție de inventar) - doar în baza de test
+  await prisma.artfestFairInventoryItem.update({ where: { id: ids.RES }, data: { availableQty: 1, soldQty: 1 } });
+  cat.invalidateCatalogCache();
   const conflicts = await res.detectConflicts({ db: prisma, fairId: ids.fair });
   assert.deepEqual(conflicts.map((c) => c.id), [rid]);
   const r = await prisma.artfestFairReservation.findUnique({ where: { id: rid } });
   assert.equal(r.status, "CONFIRMED", "nu se anulează automat");
   assert.equal((await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.RES } })).availableQty, 1);
-  // disponibilul public: 1 fizic − 2 rezervate => nu mai e public
-  assert.ok(!(await publicIds()).has(ids.RES));
+  // disponibilul public: 1 fizic − 2 rezervate => rămâne vizibil, „rezervat temporar”, fără posibilitate de rezervare
+  cat.invalidateCatalogCache();
+  const shown = (await cat.getPublicCatalog({ db: prisma })).catalog.items.find((i) => i.id === ids.RES);
+  assert.ok(shown);
+  assert.equal(shown.reserved, true);
+  assert.equal(shown.maxQty, 0);
 });
 
 test("vânzătorul își anulează participarea (serviciul real): produsele dispar din listă, căutare, link, coș; Admin le marchează „în custodie”", { skip }, async () => {

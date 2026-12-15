@@ -138,7 +138,10 @@ test("sugestii deterministe din categoria marketplace; activarea campaniilor blo
   assert.deepEqual(suggestedCategorySlugs("cadouri_pentru-parinti"), ["pentru-mama", "pentru-tata"]);
   assert.deepEqual(suggestedCategorySlugs("papetarie_invitatii-nunta"), []);
   assert.deepEqual(suggestedCategorySlugs(null), []);
-  assert.equal(promoActivationApproved({}), false);
-  assert.equal(promoActivationApproved({ FAIR_CATALOG_PROMOS_ACTIVATION: "yes" }), false);
-  assert.equal(promoActivationApproved({ FAIR_CATALOG_PROMOS_ACTIVATION: "approved" }), true);
+  // aprobarea vine DOAR din Admin (setări); variabila de mediu nu mai aprobă, „off” e oprire de urgență
+  assert.equal(promoActivationApproved({ env: {} }), false);
+  assert.equal(promoActivationApproved({ settings: null, env: { FAIR_CATALOG_PROMOS_ACTIVATION: "approved" } }), false);
+  assert.equal(promoActivationApproved({ settings: { promosApprovedAt: null }, env: {} }), false);
+  assert.equal(promoActivationApproved({ settings: { promosApprovedAt: new Date() }, env: {} }), true);
+  assert.equal(promoActivationApproved({ settings: { promosApprovedAt: new Date() }, env: { FAIR_CATALOG_PROMOS_ACTIVATION: "off" } }), false);
 });

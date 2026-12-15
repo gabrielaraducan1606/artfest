@@ -32,21 +32,32 @@ export const RESERVATION_LIMITS = Object.freeze({
 // reminder „expiră curând” pentru rezervările confirmate
 export const RESERVATION_DUE_SOON_MS = 6 * 60 * 60 * 1000;
 
-export const RESERVATION_PICKUP_HOURS = Object.freeze({ min: 1, max: 336, default: 48 });
+// termenul de ridicare de la confirmare (aprobat: 24 h; valoarea efectivă = setarea din Admin)
+export const RESERVATION_PICKUP_HOURS = Object.freeze({ min: 1, max: 336, default: 24 });
+
+// o solicitare neconfirmată (PENDING) ține stocul cel mult 12 h de la trimitere (aprobat). După aceea
+// rămâne în listă fără să blocheze stocul; confirmarea reverifică disponibilitatea.
+export const PENDING_HOLD_MS = 12 * 60 * 60 * 1000;
 
 // procentul unei campanii: 1% - 90%
 export const PROMO_BPS = Object.freeze({ min: 100, max: 9000 });
 
-// Activarea campaniilor financiare e BLOCATĂ până la aprobarea explicită a mecanismului financiar și
-// juridic. Deblocare: FAIR_CATALOG_PROMOS_ACTIVATION=approved (setată doar după aprobare).
-export function promoActivationApproved(env = process.env) {
-  return String(env.FAIR_CATALOG_PROMOS_ACTIVATION || "").trim() === "approved";
+// Campaniile catalogului sunt BLOCATE până la aprobarea explicită din Admin (setări: promosApprovedAt).
+// Variabila FAIR_CATALOG_PROMOS_ACTIVATION NU mai aprobă nimic; valoarea "off" e doar oprire de urgență
+// (opțională, nu trebuie setată în Render). Fără aprobare: nicio campanie nu se aplică și nu se activează.
+export function promoKillSwitchOn(env = process.env) {
+  return String(env?.FAIR_CATALOG_PROMOS_ACTIVATION || "").trim().toLowerCase() === "off";
+}
+export function promoActivationApproved({ settings = null, env = process.env } = {}) {
+  if (promoKillSwitchOn(env)) return false;
+  return Boolean(settings?.promosApprovedAt);
 }
 
 export const PUBLIC_PAYMENT_METHODS = Object.freeze(["CASH_ON_PICKUP", "CARD_ON_PICKUP"]);
 
 export const RESERVATION_OPEN_STATUSES = Object.freeze(["PENDING", "CONFIRMED", "READY_FOR_PICKUP"]);
-// rezervările care scad disponibilitatea publică (produse puse deoparte)
+// rezervările confirmate care țin stocul până la termenul de ridicare (produse puse deoparte);
+// PENDING ține stocul doar PENDING_HOLD_MS (vezi lib/fairReservationHolds.js)
 export const RESERVATION_HOLD_STATUSES = Object.freeze(["CONFIRMED", "READY_FOR_PICKUP"]);
 export const RESERVATION_CLOSED_STATUSES = Object.freeze(["COMPLETED", "CANCELED", "REJECTED", "EXPIRED"]);
 

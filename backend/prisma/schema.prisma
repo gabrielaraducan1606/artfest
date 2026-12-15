@@ -7003,6 +7003,8 @@ enum ArtfestCatalogCategoryKind {
 enum ArtfestCatalogPackagingKind {
   BAG
   WRAP
+  // accesorii propuse înainte de rezervare (scrisori, felicitări, seturi) - produse proprii Artfest din inventar
+  ACCESSORY
 }
 
 enum ArtfestCatalogPromoScope {
@@ -7071,12 +7073,17 @@ model ArtfestFairCatalogSettings {
   periodText          String?   @db.VarChar(160)
   directionsUrl       String?
   // termenul implicit de ridicare după confirmare (ore); limitat de reservationsCloseAt
-  pickupHours         Int       @default(48)
+  pickupHours         Int       @default(24)
   // după acest moment: fără solicitări noi; termenele de ridicare nu îl pot depăși (NULL = fair.endsAt)
   reservationsCloseAt DateTime?
   pickupSlots         String[]  @default([])
   // clasificarea AI a catalogului, pornită / oprită din Admin (oprit implicit; folosește OPENAI_API_KEY existentă)
   aiClassificationEnabled Boolean @default(false)
+  // campaniile de reducere ale catalogului: aprobare explicită din Admin (NULL = blocate). Înlocuiește
+  // variabila de mediu; FAIR_CATALOG_PROMOS_ACTIVATION=off rămâne doar oprire de urgență (opțională).
+  promosApprovedAt    DateTime?
+  promosApprovedById  String?
+  promosApprovalNote  String?   @db.VarChar(300)
   updatedById         String?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt

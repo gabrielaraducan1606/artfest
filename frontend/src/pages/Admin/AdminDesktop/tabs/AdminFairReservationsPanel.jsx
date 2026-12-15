@@ -23,31 +23,44 @@ import {
   errorText,
   fromLocalInput,
   lei,
+  resEventText,
   toLocalInput,
   whatsappLink,
 } from "./adminFairCatalog.js";
+import { UPDATE_STATUS_LABEL, blockedText, updateBody, updateLineNote } from "./reservationUpdatePreview.js";
 
 const R_API = `${CATALOG_API}/reservations`;
+
+/** Liniile rezervării: întâi cadourile, apoi accesoriile / ambalajele (cu titlu de grup). */
+function groupedLines(lines = []) {
+  const gifts = lines.filter((l) => l.kind !== "PACKAGING");
+  const extras = lines.filter((l) => l.kind === "PACKAGING");
+  return [
+    ...(extras.length ? [{ group: `Cadouri (${gifts.length})` }] : []),
+    ...gifts,
+    ...(extras.length ? [{ group: `Accesorii și ambalaje Artfest (${extras.length})` }, ...extras] : []),
+  ];
+}
 
 function Totals({ totals }) {
   return (
     <div className={styles.totalsBox}>
       <div>
-        <span>Produse</span>
+        <span>Cadouri</span>
         <span>{lei(totals.productsListCents)}</span>
       </div>
       {totals.productsDiscountCents ? (
         <div>
-          <span>Reduceri</span>
+          <span>Reducere</span>
           <span>−{lei(totals.productsDiscountCents)}</span>
         </div>
       ) : null}
       <div>
-        <span>Pungi</span>
+        <span>Pungi și accesorii (Artfest)</span>
         <span>{lei(totals.bagsCents)}</span>
       </div>
       <div>
-        <span>Ambalare</span>
+        <span>Împachetare (Artfest)</span>
         <span>{lei(totals.wrapCents)}</span>
       </div>
       <div className={styles.grand}>
@@ -66,6 +79,7 @@ function StatusPills({ r }) {
       {r.isNew ? <span className={styles.pillWarn}>nouă</span> : null}
       {r.changeNoticePending ? <span className={styles.pillWarn}>modificare de comunicat</span> : null}
       {r.conflict ? <span className={styles.pillWarn}>conflict stoc</span> : null}
+      {r.holdLapsed ? <span className={styles.pillWarn}>nu mai ține stocul</span> : null}
     </>
   );
 }
@@ -210,23 +224,51 @@ function CheckoutDialog({ r, onClose, onDone }) {
 
 function EditDialog({ r, onClose, onDone }) {
   const [qty, setQty] = useState(() => Object.fromEntries(r.lines.map((l) => [l.id, l.quantity])));
+  const [added, setAdded] = useState({});
+  const [options, setOptions] = useState([]);
   const [pickupDate, setPickupDate] = useState(r.pickupDate || "");
   const [wrapNotes, setWrapNotes] = useState(r.wrapNotes || "");
+  const [preview, setPreview] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api(`${CATALOG_API}/packaging`)
+      .then((d) => setOptions((d.options || []).filter((o) => o.isActive && o.inventory && o.inventory.sellable)))
+      .catch(() => setOptions([]));
+  }, []);
+  const inReservation = new Set(r.lines.filter((l) => l.kind === "PACKAGING").map((l) => l.packagingId));
+  const addable = options.filter((o) => !inReservation.has(o.id));
+  const body = () => ({ ...updateBody(r.lines, qty, added), pickupDate, wrapNotes });
+  // orice schimbare în formular invalidează previzualizarea (salvarea cere o verificare nouă)
+  const change = (fn) => {
+    setPreview(null);
+    fn();
+  };
+  const check = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const b = body();
+      setPreview(await api(`${R_API}/${r.id}/update/preview`, { method: "POST", body: { items: b.items, packaging: b.packaging } }));
+    } catch (x) {
+      setErr(errorText(x, "Nu am putut verifica modificarea."));
+    } finally {
+      setBusy(false);
+    }
+  };
   const save = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const items = r.lines.filter((l) => l.kind === "PRODUCT" && l.inventoryItemId && qty[l.id] > 0).map((l) => ({ id: l.inventoryItemId, quantity: qty[l.id] }));
-      const packaging = r.lines.filter((l) => l.kind === "PACKAGING" && l.packagingId && qty[l.id] > 0).map((l) => ({ id: l.packagingId, quantity: qty[l.id] }));
-      onDone(await api(`${R_API}/${r.id}`, { method: "PATCH", body: { items, packaging, pickupDate, wrapNotes } }));
+      onDone(await api(`${R_API}/${r.id}`, { method: "PATCH", body: body() }));
     } catch (x) {
+      if (x.data?.preview) setPreview(x.data.preview);
       setErr(errorText(x, "Nu am putut modifica rezervarea."));
     } finally {
       setBusy(false);
     }
   };
+  const problems = preview?.problems || [];
   return (
     <div className={styles.panel}>
       <div className={styles.head}>
@@ -235,7 +277,10 @@ function EditDialog({ r, onClose, onDone }) {
           Renunță
         </button>
       </div>
-      <p className={styles.muted}>Prețurile se recalculează la valorile curente. Orice modificare trebuie comunicată clientului înainte de confirmare / predare.</p>
+      <p className={styles.muted}>
+        Cantitățile deja rezervate păstrează prețul și reducerea confirmate clientului (chiar dacă între timp campania s-a încheiat). Produsele, pungile sau accesoriile
+        adăugate acum primesc prețul curent. Verifică modificarea înainte de salvare; orice schimbare se comunică clientului.
+      </p>
       <table className={styles.lines}>
         <tbody>
           {r.lines.map((l) => (
@@ -248,12 +293,37 @@ function EditDialog({ r, onClose, onDone }) {
                   min={0}
                   max={50}
                   value={qty[l.id]}
-                  onChange={(e) => setQty((q) => ({ ...q, [l.id]: Math.max(0, Number(e.target.value) || 0) }))}
+                  onChange={(e) => change(() => setQty((q) => ({ ...q, [l.id]: Math.max(0, Number(e.target.value) || 0) })))}
                   style={{ width: 80 }}
                   aria-label={`Cantitate ${l.title}`}
                 />
               </td>
               <td className={styles.muted}>{l.current ? `liber pentru rezervare: ${l.current.freeForThis}` : ""}</td>
+            </tr>
+          ))}
+          {addable.length ? (
+            <tr className={styles.groupRow}>
+              <td colSpan={3}>Adaugă pungi / accesorii Artfest (preț curent din inventar)</td>
+            </tr>
+          ) : null}
+          {addable.map((o) => (
+            <tr key={o.id}>
+              <td>
+                {o.name} · {lei(o.inventory.priceCents)}
+              </td>
+              <td>
+                <input
+                  className={styles.input}
+                  type="number"
+                  min={0}
+                  max={Math.min(50, o.inventory.publicAvailable)}
+                  value={added[o.id] || 0}
+                  onChange={(e) => change(() => setAdded((a) => ({ ...a, [o.id]: Math.max(0, Number(e.target.value) || 0) })))}
+                  style={{ width: 80 }}
+                  aria-label={`Adaugă ${o.name}`}
+                />
+              </td>
+              <td className={styles.muted}>disponibil: {o.inventory.publicAvailable}</td>
             </tr>
           ))}
         </tbody>
@@ -268,10 +338,61 @@ function EditDialog({ r, onClose, onDone }) {
           <textarea rows={2} value={wrapNotes} onChange={(e) => setWrapNotes(e.target.value)} />
         </label>
       </div>
+      {preview ? (
+        <div className={styles.notice} role="status" aria-label="Previzualizarea modificării">
+          <strong>Previzualizare</strong>
+          <table className={styles.lines}>
+            <tbody>
+              {preview.lines.map((l) => (
+                <tr key={`${l.kind}:${l.id}`}>
+                  <td>
+                    {l.title}
+                    <div className={styles.muted}>{updateLineNote(l)}</div>
+                  </td>
+                  <td>
+                    {l.savedQuantity && l.savedQuantity !== l.quantity ? `${l.savedQuantity} → ` : ""}
+                    {l.quantity} buc.
+                  </td>
+                  <td>{UPDATE_STATUS_LABEL[l.status] || l.status}</td>
+                  <td>{lei(l.lineTotalCents)}</td>
+                </tr>
+              ))}
+              {preview.removed.map((l) => (
+                <tr key={`rm:${l.title}`}>
+                  <td>{l.title}</td>
+                  <td>{l.quantity} → 0</td>
+                  <td>eliminat</td>
+                  <td>−{lei(l.lineTotalCents)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div>
+            Total la ridicare: {lei(preview.before.totalCents)} → <strong>{lei(preview.totals.totalCents)}</strong>
+            {preview.totals.productsDiscountCents ? ` (reducere ${lei(preview.totals.productsDiscountCents)})` : ""}
+          </div>
+          {!preview.changed ? <div className={styles.muted}>Compoziția și prețurile rămân neschimbate.</div> : null}
+          {preview.blocked.map((b) => (
+            <p key={`${b.kind}:${b.id}`} className={styles.error}>
+              {blockedText(b)}
+            </p>
+          ))}
+          {problems.map((p) => (
+            <p key={`${p.kind}:${p.id}`} className={styles.error}>
+              „{p.title || "Produs"}”: cerut {p.requested ?? "—"}, disponibil {p.available ?? 0}.
+            </p>
+          ))}
+        </div>
+      ) : null}
       {err ? <p className={styles.error}>{err}</p> : null}
-      <button type="button" className={styles.btnPrimary} disabled={busy} onClick={save}>
-        Salvează modificarea
-      </button>
+      <div className={styles.row}>
+        <button type="button" className={styles.btn} disabled={busy} onClick={check}>
+          Verifică modificarea
+        </button>
+        <button type="button" className={styles.btnPrimary} disabled={busy || !preview || !preview.ok} onClick={save}>
+          Salvează modificarea
+        </button>
+      </div>
     </div>
   );
 }
@@ -387,6 +508,18 @@ function ReservationDialog({ id, onClose, onChanged }) {
                   Ridicare: <strong>{dateRo(r.pickupDate)}</strong> {r.pickupSlot ? `(${r.pickupSlot})` : ""}
                 </div>
                 <div>Termen: {r.pickupDeadlineAt ? dateTimeRo(r.pickupDeadlineAt) : "—"}</div>
+                {r.holdsStock ? (
+                  <div>
+                    Stoc ținut până la: <strong>{dateTimeRo(r.holdUntil)}</strong>
+                    {r.status === "PENDING" ? " (solicitare: max. 12 h fără confirmare)" : ""}
+                  </div>
+                ) : r.holdLapsed ? (
+                  <div className={styles.warning}>
+                    {r.status === "PENDING"
+                      ? "Solicitarea are peste 12 h fără confirmare: nu mai ține stocul. La confirmare se reverifică disponibilitatea."
+                      : "Termenul de ridicare a trecut: rezervarea nu mai ține stocul. Prelungește termenul (se reverifică disponibilitatea) sau anuleaz-o."}
+                  </div>
+                ) : null}
                 <div>Plată preferată: {PAYMENT_METHOD_LABEL[r.paymentMethod]}</div>
                 {r.sale ? (
                   <div>
@@ -397,6 +530,15 @@ function ReservationDialog({ id, onClose, onChanged }) {
               </div>
             </div>
 
+            {r.conflict && r.conflictShort?.length ? (
+              <p className={styles.error}>
+                Conflict de stoc (rezervarea nu a fost anulată automat):{" "}
+                {r.conflictShort
+                  .map((c) => `„${(r.lines || []).find((l) => l.inventoryItemId === c.inventoryItemId)?.title || "produs"}”: rezervat ${c.quantity}, disponibil ${c.available}`)
+                  .join("; ")}
+                . Modifică rezervarea și anunță clientul, sau anuleaz-o.
+              </p>
+            ) : null}
             {r.customerNotes ? <p className={styles.notice}>Observații client: {r.customerNotes}</p> : null}
             {r.wrapNotes ? <p className={styles.notice}>Ambalare: {r.wrapNotes}</p> : null}
             {r.closedReason ? <p className={styles.warning}>Motiv: {r.closedReason}</p> : null}
@@ -412,12 +554,17 @@ function ReservationDialog({ id, onClose, onChanged }) {
                 </tr>
               </thead>
               <tbody>
-                {r.lines.map((l) => (
+                {groupedLines(r.lines).map((l) =>
+                  l.group ? (
+                    <tr key={l.group} className={styles.groupRow}>
+                      <td colSpan={5}>{l.group}</td>
+                    </tr>
+                  ) : (
                   <tr key={l.id}>
                     <td>
                       {l.title}
                       <div className={styles.muted}>
-                        {l.kind === "PACKAGING" ? "ambalaj Artfest" : l.creator || ""}
+                        {l.kind === "PACKAGING" ? "accesoriu Artfest (încasare Artfest)" : l.creator || ""}
                         {l.current?.barcode ? ` · ${l.current.barcode}` : ""}
                         {l.current?.includes?.length ? ` · include ${l.current.includes.join(", ")}` : ""}
                       </div>
@@ -443,7 +590,8 @@ function ReservationDialog({ id, onClose, onChanged }) {
                       )}
                     </td>
                   </tr>
-                ))}
+                  )
+                )}
               </tbody>
             </table>
             <Totals totals={r.totals} />
@@ -537,6 +685,15 @@ function ReservationDialog({ id, onClose, onChanged }) {
                       </button>
                     </div>
                   ) : null}
+                  {r.status === "EXPIRED" && r.confirmedAt && !r.saleId ? (
+                    <div className={styles.row}>
+                      <input className={styles.input} type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} aria-label="Termen nou" />
+                      <button type="button" className={styles.btn} disabled={busy || !deadline} onClick={() => act("deadline", { pickupDeadlineAt: fromLocalInput(deadline) })}>
+                        Reactivează cu termen nou
+                      </button>
+                      <span>Doar dacă produsele sunt încă disponibile (se verifică acum).</span>
+                    </div>
+                  ) : null}
                   {actions.includes("reject") || actions.includes("cancel") ? (
                     <div className={styles.row}>
                       <input className={styles.input} placeholder="Motiv (comunicat clientului)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} style={{ flex: 1 }} />
@@ -563,7 +720,7 @@ function ReservationDialog({ id, onClose, onChanged }) {
             <div className={`${styles.events} ${styles.noPrint}`}>
               {(r.events || []).map((e) => (
                 <div key={e.id}>
-                  {dateTimeRo(e.createdAt)} · {e.type}
+                  {dateTimeRo(e.createdAt)} · {resEventText(e)}
                   {e.toStatus && e.fromStatus ? ` (${RES_STATUS_LABEL[e.fromStatus]} → ${RES_STATUS_LABEL[e.toStatus]})` : ""}
                 </div>
               ))}
@@ -656,7 +813,10 @@ export default function AdminFairReservationsPanel() {
             </li>
           </ul>
         ) : null}
-        <p className={styles.warning}>POS-ul nu protejează automat cantitățile rezervate: după confirmare, produsele trebuie puse fizic deoparte.</p>
+        <p className={styles.notice}>
+          Cantitățile rezervate (solicitări: max. 12 h; confirmate: până la termenul de ridicare) sunt protejate în POS: casa nu le vinde altui client
+          decât după eliberarea explicită a rezervării. Puneți totuși produsele confirmate fizic deoparte.
+        </p>
         {data?.maintenance?.conflicts?.length ? (
           <div className={styles.error}>
             Conflicte de stoc (vânzări POS / modificări după confirmare):{" "}

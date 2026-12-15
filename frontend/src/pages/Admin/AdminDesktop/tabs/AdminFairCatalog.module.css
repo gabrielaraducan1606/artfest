@@ -337,6 +337,7 @@
 .totalsBox div {
   display: flex;
   justify-content: space-between;
+  gap: 16px;
 }
 .totalsBox .grand {
   font-weight: 700;
@@ -496,4 +497,27 @@
   .previewCard {
     grid-template-columns: 1fr;
   }
+}
+
+/* selecția produselor pentru o campanie */
+.pickList {
+  max-height: 260px;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border, #ddd);
+  border-radius: 10px;
+}
+
+.inputSmall {
+  width: 84px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border, #ccc);
+  border-radius: 8px;
+  font: inherit;
+}
+.groupRow td {
+  font-weight: 700;
+  background: color-mix(in srgb, var(--color-border, #ddd) 30%, transparent);
 }

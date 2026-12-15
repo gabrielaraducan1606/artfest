@@ -27,6 +27,7 @@ import {
   setItemFlags,
   setItemsVisibility,
   setPromoStatus,
+  setPromosApproval,
   updateCatalogSettings,
   updateCategory,
   updateItemPresentation,
@@ -45,9 +46,11 @@ import {
   previewCheckout,
   reconcileReservation,
   rejectReservation,
+  releaseReservationItem,
   setAdminNotes,
   setDeadline,
   updateReservation,
+  previewReservationUpdate,
 } from "../services/fairReservationService.js";
 import { loadCatalogData, publicItemDetail, buildPublicCatalog } from "../services/fairCatalogService.js";
 import { acceptAiSuggestions, classifyItems, estimateClassification, getAiStatus, rejectAiSuggestions, setAiSwitch } from "../services/fairCatalogAiService.js";
@@ -133,6 +136,7 @@ router.post("/packaging", h(async (req, res) => res.status(201).json(await creat
 router.patch("/packaging/:id", h(async (req, res) => res.json(await updatePackaging({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
 
 router.get("/promos", h(async (_req, res) => res.json(await listPromos({}))));
+router.post("/promos/approval", h(async (req, res) => res.json(await setPromosApproval({ body: req.body || {}, adminId: adminId(req) }))));
 router.post("/promos", h(async (req, res) => res.status(201).json(await createPromo({ body: req.body || {}, adminId: adminId(req) }))));
 router.patch("/promos/:id", h(async (req, res) => res.json(await updatePromo({ id: req.params.id, body: req.body || {} }))));
 router.get("/promos/:id/preview", h(async (req, res) => res.json(await previewPromo({ id: req.params.id }))));
@@ -153,9 +157,12 @@ router.post("/reservations/:id/ready", h(async (req, res) => res.json(await mark
 router.post("/reservations/:id/deadline", h(async (req, res) => res.json(await setDeadline({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
 router.post("/reservations/:id/notified", h(async (req, res) => res.json(await markCustomerNotified({ id: req.params.id, adminId: adminId(req) }))));
 router.post("/reservations/:id/notes", h(async (req, res) => res.json(await setAdminNotes({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
+router.post("/reservations/:id/update/preview", h(async (req, res) => res.json(await previewReservationUpdate({ id: req.params.id, body: req.body || {} }))));
 router.patch("/reservations/:id", h(async (req, res) => res.json(await updateReservation({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
 router.post("/reservations/:id/checkout/preview", h(async (req, res) => res.json(await previewCheckout({ id: req.params.id, body: req.body || {} }))));
 router.post("/reservations/:id/checkout", h(async (req, res) => res.json(await checkoutReservation({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
+// eliberarea explicită (din POS) a unui produs rezervat online, pentru a-l vinde altui client
+router.post("/reservations/:id/release", h(async (req, res) => res.json(await releaseReservationItem({ id: req.params.id, body: req.body || {}, adminId: adminId(req) }))));
 router.post("/reservations/:id/reconcile", h(async (req, res) => res.json(await reconcileReservation({ id: req.params.id, adminId: adminId(req) }))));
 
 export default router;

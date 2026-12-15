@@ -192,9 +192,12 @@ test("trimitere: validări, anti-spam, cotație schimbată, ambalaj separat, ide
   assert.equal(r3.duplicate, true);
   assert.equal(await prisma.artfestFairReservation.count({ where: { phoneHash: { not: null }, reference: r1.reservation.reference } }), 1);
   assert.equal(sentEmails.length, 0, "fără FAIR_RESERVATION_NOTIFY_EMAIL nu se trimite nimic");
-  // o solicitare NU blochează stocul și NU modifică inventarul
+  // solicitarea ține stocul (max. 12 h) DOAR în disponibilul pentru vânzare; inventarul fizic e neatins
   const a = await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.A } });
   assert.equal(a.availableQty, 3);
+  const left = await cat.quoteCart({ db: prisma, cart: { items: [{ id: ids.A, quantity: 2 }], packaging: [] } });
+  assert.equal(left.ok, false);
+  assert.equal(left.problems[0].available, 1);
   ids.res1 = await resId(r1.reservation.reference);
 });
 
@@ -213,39 +216,60 @@ test("notificări: dedupe per admin, fără date personale, eroarea nu blocheaz�
   assert.ok(!JSON.stringify(sent[0]).includes("Ana Popescu"));
 });
 
-test("confirmare: cere punerea deoparte; ultima bucată – două confirmări concurente => una singură reușește", { skip }, async () => {
-  const x = await submit([{ id: ids.L, quantity: 1 }], { phone: "0722222222" });
-  const y = await submit([{ id: ids.L, quantity: 1 }], { phone: "0733333333" });
-  const [xi, yi] = [await resId(x.reservation.reference), await resId(y.reservation.reference)];
-  await rejects(res.confirmReservation({ id: xi, body: {}, adminId: ids.admin, db: prisma }), "set_aside_required");
+test("ultima bucată: două solicitări SIMULTANE => doar una trece; confirmarea cere punerea deoparte; produsul rămâne vizibil „rezervat”", { skip }, async () => {
   const results = await Promise.allSettled([
-    res.confirmReservation({ id: xi, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma }),
-    res.confirmReservation({ id: yi, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma }),
+    submit([{ id: ids.L, quantity: 1 }], { phone: "0722222222" }),
+    submit([{ id: ids.L, quantity: 1 }], { phone: "0733333333" }),
   ]);
   const ok = results.filter((r) => r.status === "fulfilled");
   const failed = results.filter((r) => r.status === "rejected");
-  assert.equal(ok.length, 1);
-  assert.equal(failed[0].reason.code, "availability_conflict");
-  ids.lastConfirmed = ok[0].value.reservation.id;
-  assert.ok(ok[0].value.reservation.pickupDeadlineAt);
-  // public: produsul rezervat dispare din catalog; inventarul real rămâne neatins
+  assert.equal(ok.length, 1, "o singură solicitare pentru ultima bucată");
+  assert.equal(failed[0].reason.code, "cart_changed");
+  assert.equal(failed[0].reason.payload.quote.problems[0].reason, "reserved");
+  const xi = await resId(ok[0].value.reservation.reference);
+  await rejects(res.confirmReservation({ id: xi, body: {}, adminId: ids.admin, db: prisma }), "set_aside_required");
+  const conf = await res.confirmReservation({ id: xi, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma });
+  ids.lastConfirmed = conf.reservation.id;
+  assert.ok(conf.reservation.pickupDeadlineAt);
+  assert.equal(conf.reservation.holdsStock, true);
+  // implicit 24 h de la confirmare
+  const hours = (new Date(conf.reservation.pickupDeadlineAt) - Date.now()) / 3600000;
+  assert.ok(hours > 23 && hours <= 24.01, `termen ${hours} h`);
+  // public: produsul rezervat integral RĂMÂNE vizibil, fără posibilitate de rezervare; inventarul e neatins
   cat.invalidateCatalogCache();
   const snap = await cat.getPublicCatalog({ db: prisma });
-  assert.ok(!snap.catalog.items.some((i) => i.id === ids.L));
+  const shown = snap.catalog.items.find((i) => i.id === ids.L);
+  assert.ok(shown, "produsul rezervat rămâne vizibil");
+  assert.equal(shown.reserved, true);
+  assert.equal(shown.availability, "reserved");
+  assert.equal(shown.maxQty, 0);
+  const q = await cat.quoteCart({ db: prisma, cart: { items: [{ id: ids.L, quantity: 1 }], packaging: [] } });
+  assert.equal(q.ok, false);
+  assert.equal(q.problems[0].reason, "reserved");
   assert.equal((await prisma.artfestFairInventoryItem.findUnique({ where: { id: ids.L } })).availableQty, 1);
 });
 
-test("vânzare POS înainte de confirmare => conflict la confirmare (POS nu protejează solicitările)", { skip }, async () => {
+test("POS: bucățile ținute de o solicitare nu se vând direct; după 12 h fără confirmare se pot vinde => conflict la confirmare", { skip }, async () => {
   const s = await submit([{ id: ids.M, quantity: 4 }], { phone: "0744444444" });
   const sid = await resId(s.reservation.reference);
-  await pos.createSale({ body: { lines: [{ inventoryItemId: ids.M, quantity: 1 }], paymentMethod: "CASH" }, idempotencyKey: "pos-direct-0001", adminId: ids.admin, db: prisma });
-  const e = await rejects(res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma }), "availability_conflict");
+  const salesBefore = await prisma.artfestFairSale.count();
+  const blocked = await rejects(
+    pos.createSale({ body: { lines: [{ inventoryItemId: ids.M, quantity: 1 }], paymentMethod: "CASH" }, idempotencyKey: "pos-direct-0001", adminId: ids.admin, db: prisma }),
+    "cart_not_sellable"
+  );
+  assert.ok(blocked.problems[0].reasons.includes("reserved_online"));
+  assert.ok(blocked.problems[0].messages.join(" ").includes(s.reservation.reference));
+  assert.equal(await prisma.artfestFairSale.count(), salesBefore);
+  // 13 h mai târziu: solicitarea neconfirmată nu mai ține stocul => vânzarea directă merge
+  const later = new Date(Date.now() + 13 * 3600 * 1000);
+  await pos.createSale({ body: { lines: [{ inventoryItemId: ids.M, quantity: 1 }], paymentMethod: "CASH" }, idempotencyKey: "pos-direct-0002", adminId: ids.admin, db: prisma, now: later });
+  const e = await rejects(res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma, now: later }), "availability_conflict");
   assert.equal(e.payload.problems[0].available, 3);
   // Admin modifică cantitatea => „de comunicat clientului”, apoi confirmă
-  await res.updateReservation({ id: sid, body: { items: [{ id: ids.M, quantity: 3 }] }, adminId: ids.admin, db: prisma });
-  await rejects(res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma }), "change_notice_pending");
-  await res.markCustomerNotified({ id: sid, adminId: ids.admin, db: prisma });
-  const c = await res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma });
+  await res.updateReservation({ id: sid, body: { items: [{ id: ids.M, quantity: 3 }] }, adminId: ids.admin, db: prisma, now: later });
+  await rejects(res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma, now: later }), "change_notice_pending");
+  await res.markCustomerNotified({ id: sid, adminId: ids.admin, db: prisma, now: later });
+  const c = await res.confirmReservation({ id: sid, body: { setAsideConfirmed: true }, adminId: ids.admin, db: prisma, now: later });
   assert.equal(c.reservation.status, "CONFIRMED");
   assert.equal(c.reservation.revision, 2);
   ids.resM = sid;
@@ -291,7 +315,14 @@ test("finalizare POS: stoc scăzut o dată, ambalaj încasat o dată, total = re
 
 test("reconciliere: vânzarea există (legătura a eșuat) => reconcile, fără a doua vânzare", { skip }, async () => {
   const r = await prisma.artfestFairReservation.findUnique({ where: { id: ids.resM }, include: { lines: true } });
-  const sale = await pos.createSale({ body: { lines: res.posLinesFor(r.lines.map((l) => ({ line: l, quantity: l.quantity }))), paymentMethod: "CASH", note: "x" }, idempotencyKey: `fair-res:${r.id}:r${r.revision}`, adminId: ids.admin, db: prisma });
+  // simulează o finalizare veche (dinaintea legării atomice): vânzarea rezervării creată, legătura lipsă
+  const sale = await pos.createSale({
+    body: { lines: res.posLinesFor(r.lines.map((l) => ({ line: l, quantity: l.quantity }))), paymentMethod: "CASH", note: "x" },
+    idempotencyKey: `fair-res:${r.id}:r${r.revision}`,
+    adminId: ids.admin,
+    db: prisma,
+    reservation: { id: r.id },
+  });
   const count = await prisma.artfestFairSale.count();
   await rejects(res.cancelReservation({ id: r.id, body: { reason: "test test" }, adminId: ids.admin, db: prisma, notify: stubNotify }), "sale_exists_reconcile");
   const done = await res.checkoutReservation({ id: r.id, body: { paymentMethod: "CASH" }, adminId: ids.admin, db: prisma });

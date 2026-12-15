@@ -12,6 +12,7 @@ import logo from "../../assets/LogoArtfest.png";
 // logo decupat (fără marginea transparentă a originalului 1024 px) și redus la 3x din 56 px: doar pentru bara /cadou
 import headerLogo from "./artfestLogoCadou.png";
 import styles from "./Cadou.module.css";
+import { accessoryOptions, cartTotalsView, wrapOptions } from "./cadouExtras.js";
 
 // plata se face DOAR la căsuța Artfest (fără plată online, fără date de card)
 const PAY_AT_PICKUP_TEXT = "Rezervă cadourile online și achită la ridicare, la căsuța Artfest, numerar sau cu cardul.";
@@ -136,7 +137,11 @@ function ProductCard({ item, inCart, onOpen, onReserve }) {
         {item.image ? <img src={item.image} alt="" aria-hidden="true" className={styles.cardBackdrop} loading="lazy" decoding="async" /> : null}
         <Photo src={item.image} alt={item.title} />
         {item.onOffer ? <span className={styles.cardOffer}>−{item.discountPercent}%</span> : null}
-        {item.availability === "low" ? <span className={styles.cardLow}>Ultimele bucăți</span> : null}
+        {item.reserved ? (
+          <span className={styles.cardReserved}>Rezervat temporar</span>
+        ) : item.availability === "low" ? (
+          <span className={styles.cardLow}>Ultimele bucăți</span>
+        ) : null}
       </button>
       <div className={styles.cardBody}>
         <button type="button" className={styles.cardTitle} onClick={() => onOpen(item.id)}>
@@ -144,8 +149,10 @@ function ProductCard({ item, inCart, onOpen, onReserve }) {
         </button>
         <Price item={item} />
         <div className={styles.cardActions}>
-          <button type="button" className={styles.reserveBtn} onClick={() => onReserve(item)}>
-            {inCart ? (
+          <button type="button" className={styles.reserveBtn} onClick={() => onReserve(item)} disabled={Boolean(item.reserved) && !inCart}>
+            {item.reserved && !inCart ? (
+              "Rezervat temporar"
+            ) : inCart ? (
               <>
                 <Check size={16} /> În coș ({inCart})
               </>
@@ -264,10 +271,22 @@ function ProductSheet({ id, fallback, inCart, onClose, onAdd, onToast }) {
               <h2>{item.title}</h2>
               <Price item={item} large />
               {state.error ? <p className={styles.warn}>{state.error}</p> : null}
-              {item.availability === "low" ? <p className={styles.low}>Ultimele bucăți disponibile</p> : null}
+              {item.reserved ? (
+                <p className={styles.reservedNote}>
+                  Rezervat temporar de un alt client. Dacă rezervarea nu este ridicată, produsul redevine disponibil aici.
+                </p>
+              ) : item.availability === "low" ? (
+                <p className={styles.low}>Ultimele bucăți disponibile</p>
+              ) : null}
               {item.includes?.length ? <p className={styles.includes}>Include: {item.includes.join(", ")}</p> : null}
               {item.description ? <p className={styles.description}>{item.description}</p> : null}
-              {!state.error ? (
+              {!state.error && item.reserved ? (
+                <div className={styles.sheetActions}>
+                  <button type="button" className={`${styles.primaryBtn} ${styles.reservedBtn}`} disabled>
+                    Rezervat temporar
+                  </button>
+                </div>
+              ) : !state.error ? (
                 <div className={styles.sheetActions}>
                   <Qty value={Math.min(qty, max)} max={max} onChange={setQty} />
                   <button type="button" className={styles.primaryBtn} onClick={() => onAdd(item, Math.min(qty, max))} disabled={(inCart || 0) >= (item.maxQty || 1)}>
@@ -295,49 +314,84 @@ function ProductSheet({ id, fallback, inCart, onClose, onAdd, onToast }) {
 const PROBLEM_TEXT = {
   unavailable: "nu mai este disponibil",
   insufficient_stock: "disponibil doar în cantitate mai mică",
+  reserved: "este rezervat temporar de alt client",
 };
 
 function Totals({ totals }) {
   if (!totals) return null;
+  const t = cartTotalsView(totals);
   return (
     <dl className={styles.totals}>
       <div>
-        <dt>Produse</dt>
-        <dd>{formatLei(totals.productsListCents)}</dd>
+        <dt>Subtotal cadouri</dt>
+        <dd>{formatLei(t.giftsCents)}</dd>
       </div>
-      {totals.productsDiscountCents > 0 ? (
-        <div className={styles.savings}>
-          <dt>Reduceri</dt>
-          <dd>−{formatLei(totals.productsDiscountCents)}</dd>
-        </div>
-      ) : null}
-      {totals.bagsCents > 0 ? (
+      {t.extrasCents > 0 ? (
         <div>
-          <dt>Pungi de cadou</dt>
-          <dd>{formatLei(totals.bagsCents)}</dd>
+          <dt>Subtotal accesorii</dt>
+          <dd>{formatLei(t.extrasCents)}</dd>
         </div>
       ) : null}
-      {totals.wrapCents > 0 ? (
-        <div>
-          <dt>Ambalare cadou</dt>
-          <dd>{formatLei(totals.wrapCents)}</dd>
-        </div>
-      ) : null}
-      {totals.savingsCents > 0 ? (
+      {t.discountCents > 0 ? (
         <div className={styles.savings}>
-          <dt>Economisești</dt>
-          <dd>{formatLei(totals.savingsCents)}</dd>
+          <dt>Reducere</dt>
+          <dd>−{formatLei(t.discountCents)}</dd>
         </div>
       ) : null}
       <div className={styles.grandTotal}>
-        <dt>Total estimat</dt>
-        <dd>{formatLei(totals.totalCents)}</dd>
+        <dt>Total la ridicare</dt>
+        <dd>{formatLei(t.totalCents)}</dd>
       </div>
     </dl>
   );
 }
 
+/**
+ * „Completează cadoul tău”: accesorii opționale (pungi, scrisori, felicitări, seturi), câte un rând, fără
+ * fotografii; nimic preselectat. Lista, prețurile și stocul vin din Admin / inventar (nimic fix aici).
+ * Secțiunea lipsește dacă nu există accesorii active și disponibile.
+ */
+function AccessoriesPicker({ options, cart, setPackaging }) {
+  const list = accessoryOptions(options);
+  if (!list.length) return null;
+  return (
+    <section className={styles.extras} aria-labelledby="extras-title">
+      <h3 id="extras-title">Completează cadoul tău 🎁</h3>
+      <p>Adaugă un ambalaj festiv sau câteva cuvinte pentru cei dragi.</p>
+      <ul className={styles.extrasList}>
+        {list.map((p) => {
+          const q = cart.packaging[p.id] || 0;
+          const max = Math.max(0, p.maxQty || 0);
+          return (
+            <li key={p.id} className={styles.extrasRow}>
+              <span className={styles.extrasName}>{p.name}</span>
+              <span className={styles.extrasPrice}>{formatLei(p.priceCents)}</span>
+              {q ? (
+                <span className={styles.extrasQty}>
+                  <button type="button" className={styles.roundBtn} onClick={() => setPackaging(p.id, q - 1)} aria-label={`Scade ${p.name}`}>
+                    <Minus size={16} />
+                  </button>
+                  <span aria-live="polite" aria-label={`Cantitate ${p.name}`}>{q}</span>
+                  <button type="button" className={styles.roundBtn} onClick={() => setPackaging(p.id, Math.min(max, q + 1))} disabled={q >= max} aria-label={`Adaugă încă ${p.name}`}>
+                    <Plus size={16} />
+                  </button>
+                </span>
+              ) : (
+                <button type="button" className={styles.roundBtn} onClick={() => setPackaging(p.id, 1)} disabled={max < 1} aria-label={`Adaugă ${p.name}`}>
+                  <Plus size={16} />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function PackagingPicker({ options, cart, setPackaging }) {
+  // doar serviciul de împachetare (WRAP); pungile și accesoriile sunt în „Completează cadoul tău”
+  options = wrapOptions(options);
   if (!options?.length) return null;
   return (
     <section className={styles.packaging} aria-labelledby="pk-title">
@@ -642,7 +696,9 @@ function CartDrawer({ catalog, cart, setItem, setPackaging, onClose, onSuccess }
                     <span key={i} className={styles.changedLine}>
                       {p.reason === "insufficient_stock"
                         ? `„${p.title || "Produs"}”: mai sunt disponibile doar ${p.available} buc.; am redus cantitatea.`
-                        : `„${p.title || "Produs"}” nu mai este disponibil și a fost scos din coș.`}
+                        : p.reason === "reserved"
+                          ? `„${p.title || "Produs"}” a fost rezervat temporar de alt client și a fost scos din coș.`
+                          : `„${p.title || "Produs"}” nu mai este disponibil și a fost scos din coș.`}
                     </span>
                   ))}
                 </p>
@@ -689,6 +745,7 @@ function CartDrawer({ catalog, cart, setItem, setPackaging, onClose, onSuccess }
               {reservationsOn ? (
                 <PackagingPicker options={catalog.packaging} cart={cart} setPackaging={setPackaging} />
               ) : null}
+              {reservationsOn ? <AccessoriesPicker options={catalog.packaging} cart={cart} setPackaging={setPackaging} /> : null}
               {loading && !quote ? (
                 <div className={styles.center}>
                   <Loader2 className={styles.spin} /> Verificăm prețurile…
@@ -797,6 +854,7 @@ export default function CadouPage() {
 
   const addToCart = useCallback(
     (item, qty = 1) => {
+      if (item.reserved) return;
       setCart((c) => {
         const next = Math.min((c.items[item.id] || 0) + qty, item.maxQty || 1);
         return { ...c, items: { ...c.items, [item.id]: next } };

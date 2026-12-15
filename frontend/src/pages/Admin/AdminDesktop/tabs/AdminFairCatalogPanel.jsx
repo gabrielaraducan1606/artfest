@@ -11,6 +11,7 @@ import { PRODUCT_IMAGE_ACCEPT } from "../../../../lib/productImages/productImage
 import { prepareReceptionPhoto } from "./fairReceptionPhoto.js";
 import styles from "./AdminFairCatalog.module.css";
 import AdminFairCatalogItemEditor from "./AdminFairCatalogItemEditor.jsx";
+import AdminFairCatalogPromos from "./AdminFairCatalogPromos.jsx";
 import {
   AI_CONFIDENCE_LABEL,
   AVAILABILITY_FILTERS,
@@ -24,7 +25,6 @@ import {
   fromLocalInput,
   lei,
   parseLeiToCents,
-  percentToBps,
   tallyAi,
   toLocalInput,
   usd,
@@ -35,7 +35,7 @@ const SUBTABS = [
   { id: "settings", label: "Setări și link" },
   { id: "items", label: "Produse" },
   { id: "categories", label: "Categorii" },
-  { id: "packaging", label: "Ambalaje" },
+  { id: "packaging", label: "Ambalaje și accesorii" },
   { id: "promos", label: "Reduceri" },
 ];
 
@@ -801,8 +801,9 @@ function ItemsSection({ categories }) {
                       {i.soldQty ? ` · vândut ${i.soldQty}` : ""}
                       {i.returnedQty ? ` · returnat ${i.returnedQty}` : ""}
                       {i.heldQty ? ` · în retur ${i.heldQty}` : ""}
-                      {i.reservedQty ? ` · rezervat ${i.reservedQty}` : ""}
+                      {i.reservedQty ? ` · rezervat online ${i.reservedQty}` : ""}
                     </div>
+                    {i.reservedOut ? <span className={styles.pillWarn}>Rezervat temporar (public, fără rezervare nouă)</span> : null}
                   </td>
                   <td>
                     <span className={availabilityTone(i.availability) === "on" ? styles.pillOn : availabilityTone(i.availability) === "off" ? styles.pillOff : styles.pillWarn}>{i.availabilityLabel}</span>
@@ -966,10 +967,12 @@ function CategoriesSection({ categories, reload }) {
 
 /* ===================== ambalaje ===================== */
 
+const PACKAGING_KIND_LABEL = { BAG: "Pungă", ACCESSORY: "Accesoriu (scrisoare, felicitare, set)", WRAP: "Împachetare (per cadou)" };
+
 function PackagingSection() {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
-  const [draft, setDraft] = useState({ name: "", kind: "BAG", price: "" });
+  const [draft, setDraft] = useState({ name: "", kind: "BAG", price: "", itemId: "" });
   const load = useCallback(async () => {
     try {
       setData(await api(`${CATALOG_API}/packaging`));
@@ -993,10 +996,19 @@ function PackagingSection() {
   return (
     <section className={styles.panel}>
       <div>
-        <h3>Ambalaje („Îți pregătim cadourile?”)</h3>
+        <h3>Ambalaje și accesorii</h3>
         <p className={styles.muted}>
-          Fiecare opțiune se leagă de un produs Artfest – stoc propriu din inventarul târgului (adăugat din POS → „Adaugă produs”). Prețul, stocul și încasarea vin de acolo; venitul este al
-          Artfest. Opțiunile nelegate nu apar public. Nimic nu se creează automat în inventar.
+          Pungile și accesoriile (scrisori, felicitări, seturi) apar în coș, în „Completează cadoul tău 🎁”, câte un rând; împachetarea apare separat. Fiecare opțiune se
+          leagă de un produs Artfest – stoc propriu din inventarul târgului (adăugat din POS → „Adaugă produs”). Prețul, stocul și încasarea vin de acolo; venitul
+          este al Artfest și nu intră în deconturile vânzătorilor. Opțiunile nelegate, inactive sau fără stoc nu apar public. Nimic nu se creează automat în inventar.
+        </p>
+        <p className={styles.notice}>
+          Un set (ex. „Set de 7 scrisori”) trebuie legat de un produs SEPARAT din inventar, cu stocul lui: așa rezervarea unui set nu blochează 7 scrisori individuale. Dacă
+          setul ar folosi stocul scrisorilor, ar trebui scăzute 7 bucăți, iar prețul ar fi 7 × prețul scrisorii, nu prețul setului.
+        </p>
+        <p className={styles.muted}>
+          Preț unic: prețul opțiunilor legate este prețul din inventar – același în catalog, în rezervare și la POS. Nu se poate configura un preț diferit aici, iar prețul
+          din inventar nu se modifică automat. Rezervările deja făcute păstrează prețul confirmat clientului, chiar dacă prețul din inventar se schimbă ulterior.
         </p>
       </div>
       {err ? <p className={styles.error}>{err}</p> : null}
@@ -1026,7 +1038,23 @@ function PackagingSection() {
                     aria-label="Descriere"
                     onBlur={(e) => e.target.value !== (p.description || "") && patch(p.id, { description: e.target.value })}
                   />
-                  <div className={styles.muted}>{p.kind === "WRAP" ? "Ambalare (per cadou)" : "Pungă"}</div>
+                  <select className={styles.input} value={p.kind} aria-label="Tip" onChange={(e) => patch(p.id, { kind: e.target.value })}>
+                    {Object.entries(PACKAGING_KIND_LABEL).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                  <label className={styles.muted}>
+                    Ordine{" "}
+                    <input
+                      className={styles.inputSmall}
+                      type="number"
+                      defaultValue={p.sortOrder}
+                      aria-label="Ordine"
+                      onBlur={(e) => Number(e.target.value) !== p.sortOrder && Number.isInteger(Number(e.target.value)) && patch(p.id, { sortOrder: Number(e.target.value) })}
+                    />
+                  </label>
                 </td>
                 <td>
                   <select className={styles.input} value={p.inventoryItemId || ""} onChange={(e) => patch(p.id, { inventoryItemId: e.target.value || null })}>
@@ -1050,8 +1078,27 @@ function PackagingSection() {
                   ))}
                 </td>
                 <td>
-                  {lei(p.inventory?.priceCents ?? null)}
-                  <div className={styles.muted}>configurat {lei(p.displayPriceCents)}</div>
+                  {p.inventory ? (
+                    <>
+                      <strong>{lei(p.inventory.priceCents ?? null)}</strong>
+                      <div className={styles.muted}>din inventar (catalog = rezervare = POS)</div>
+                    </>
+                  ) : (
+                    <label className={styles.muted}>
+                      Preț (lei){" "}
+                      <input
+                        className={styles.inputSmall}
+                        defaultValue={(p.displayPriceCents / 100).toFixed(2).replace(".", ",")}
+                        inputMode="decimal"
+                        aria-label="Preț"
+                        onBlur={(e) => {
+                          const c = parseLeiToCents(e.target.value);
+                          if (c !== null && c !== p.displayPriceCents) patch(p.id, { displayPriceCents: c });
+                        }}
+                      />
+                      <div>se înlocuiește cu prețul din inventar la legare</div>
+                    </label>
+                  )}
                 </td>
                 <td>
                   <span className={p.publicVisible ? styles.pillOn : styles.pillOff}>{p.publicVisible ? "afișat" : "neafișat"}</span>
@@ -1072,18 +1119,36 @@ function PackagingSection() {
       <div className={styles.row}>
         <input className={styles.input} placeholder="Opțiune nouă" value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
         <select className={styles.input} value={draft.kind} onChange={(e) => setDraft((d) => ({ ...d, kind: e.target.value }))}>
-          <option value="BAG">Pungă</option>
-          <option value="WRAP">Ambalare</option>
+          {Object.entries(PACKAGING_KIND_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
         </select>
-        <input className={styles.input} placeholder="Preț (lei)" value={draft.price} onChange={(e) => setDraft((d) => ({ ...d, price: e.target.value }))} inputMode="decimal" />
+        <select className={styles.input} value={draft.itemId} aria-label="Produs din inventar" onChange={(e) => setDraft((d) => ({ ...d, itemId: e.target.value }))}>
+          <option value="">— produs din inventar (recomandat) —</option>
+          {data.candidates.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.title} ({lei(c.priceCents)}, stoc {c.availableQty})
+            </option>
+          ))}
+        </select>
+        {draft.itemId ? (
+          <span className={styles.muted}>preț din inventar</span>
+        ) : (
+          <input className={styles.input} placeholder="Preț (lei)" value={draft.price} onChange={(e) => setDraft((d) => ({ ...d, price: e.target.value }))} inputMode="decimal" />
+        )}
         <button
           type="button"
           className={styles.btnPrimary}
-          disabled={draft.name.trim().length < 2 || parseLeiToCents(draft.price) === null}
+          disabled={draft.name.trim().length < 2 || (!draft.itemId && parseLeiToCents(draft.price) === null)}
           onClick={() =>
             run(async () => {
-              const r = await api(`${CATALOG_API}/packaging`, { method: "POST", body: { name: draft.name, kind: draft.kind, displayPriceCents: parseLeiToCents(draft.price) } });
-              setDraft({ name: "", kind: "BAG", price: "" });
+              const body = draft.itemId
+                ? { name: draft.name, kind: draft.kind, inventoryItemId: draft.itemId }
+                : { name: draft.name, kind: draft.kind, displayPriceCents: parseLeiToCents(draft.price) };
+              const r = await api(`${CATALOG_API}/packaging`, { method: "POST", body });
+              setDraft({ name: "", kind: "BAG", price: "", itemId: "" });
               return r;
             })
           }
@@ -1096,229 +1161,6 @@ function PackagingSection() {
 }
 
 /* ===================== campanii de reducere ===================== */
-
-const SCOPE_LABEL = { ALL: "Toate produsele", VENDOR: "Un vânzător", CATEGORY: "O categorie", ITEMS: "Produse alese", ARTFEST_OWN: "Doar produse Artfest" };
-
-function PromosSection({ categories }) {
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState(null);
-  const [preview, setPreview] = useState(null);
-  const [form, setForm] = useState({ name: "", percent: "10", scope: "ALL", funding: "ARTFEST", categoryId: "", vendorId: "" });
-  const load = useCallback(async () => {
-    try {
-      setData(await api(`${CATALOG_API}/promos`));
-    } catch (x) {
-      setErr(errorText(x));
-    }
-  }, []);
-  useEffect(() => {
-    load();
-  }, [load]);
-  const run = async (fn) => {
-    setErr(null);
-    try {
-      const r = await fn();
-      if (r?.promos) setData(r);
-    } catch (x) {
-      setErr(errorText(x));
-    }
-  };
-  const create = () =>
-    run(() =>
-      api(`${CATALOG_API}/promos`, {
-        method: "POST",
-        body: { name: form.name, percentBps: percentToBps(form.percent), scope: form.scope, funding: form.funding, categoryId: form.categoryId || null, vendorId: form.vendorId || null },
-      })
-    );
-  const showPreview = (id) => run(async () => setPreview(await api(`${CATALOG_API}/promos/${id}/preview`)));
-
-  return (
-    <section className={styles.panel}>
-      <div>
-        <h3>Reduceri (campanii)</h3>
-        <p className={styles.warning}>
-          Catalogul pornește cu prețurile normale. Activarea oricărei campanii este blocată până la aprobarea mecanismului financiar și juridic
-          {data?.activationApproved ? " (aprobare setată pe server)" : " (FAIR_CATALOG_PROMOS_ACTIVATION nesetat)"}. Poți pregăti și simula campanii; nu se aplică nicăieri cât timp sunt în ciornă.
-          Reducerea nu se cumulează cu alte reduceri și nu se aplică ambalajelor.
-        </p>
-      </div>
-      {err ? <p className={styles.error}>{err}</p> : null}
-      <div className={styles.grid2}>
-        <label className={styles.field}>
-          Denumire
-          <input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
-        </label>
-        <label className={styles.field}>
-          Procent (%)
-          <input value={form.percent} onChange={(e) => setForm((f) => ({ ...f, percent: e.target.value }))} inputMode="decimal" />
-        </label>
-        <label className={styles.field}>
-          Produse vizate
-          <select value={form.scope} onChange={(e) => setForm((f) => ({ ...f, scope: e.target.value, funding: e.target.value === "ARTFEST_OWN" ? "ARTFEST" : f.funding }))}>
-            {Object.entries(SCOPE_LABEL).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-        {form.scope === "CATEGORY" ? (
-          <label className={styles.field}>
-            Categoria
-            <select value={form.categoryId} onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}>
-              <option value="">Alege…</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {form.scope === "VENDOR" ? (
-          <label className={styles.field}>
-            ID vânzător
-            <input value={form.vendorId} onChange={(e) => setForm((f) => ({ ...f, vendorId: e.target.value }))} />
-          </label>
-        ) : null}
-        <label className={styles.field}>
-          Cine suportă reducerea
-          <select value={form.funding} onChange={(e) => setForm((f) => ({ ...f, funding: e.target.value }))} disabled={form.scope === "ARTFEST_OWN"}>
-            <option value="ARTFEST">Artfest (vânzătorul primește suma întreagă)</option>
-            <option value="VENDOR">Vânzătorul (doar cu acordul înregistrat)</option>
-          </select>
-        </label>
-      </div>
-      <div className={styles.row}>
-        <button type="button" className={styles.btnPrimary} disabled={form.name.trim().length < 2 || percentToBps(form.percent) === null} onClick={create}>
-          Creează ciornă
-        </button>
-      </div>
-      {data?.promos?.length ? (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Campanie</th>
-              <th>Procent</th>
-              <th>Vizate</th>
-              <th>Suportată de</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data.promos.map((p) => (
-              <tr key={p.id}>
-                <td>{p.name}</td>
-                <td>{p.percentBps / 100}%</td>
-                <td>{SCOPE_LABEL[p.scope]}</td>
-                <td>
-                  {p.funding === "ARTFEST" ? "Artfest" : "Vânzător"}
-                  {p.funding === "VENDOR" ? <div className={styles.muted}>{(p.vendorConsents || []).length} acorduri</div> : null}
-                </td>
-                <td>
-                  <span className={p.status === "ACTIVE" ? styles.pillOn : styles.pillOff}>{p.status === "ACTIVE" ? "activă" : p.status === "PAUSED" ? "oprită" : "ciornă"}</span>
-                </td>
-                <td>
-                  <div className={styles.row}>
-                    <button type="button" className={styles.btn} onClick={() => showPreview(p.id)}>
-                      Simulare financiară
-                    </button>
-                    {p.status === "ACTIVE" ? (
-                      <button type="button" className={styles.btnDanger} onClick={() => run(() => api(`${CATALOG_API}/promos/${p.id}/status`, { method: "POST", body: { status: "PAUSED" } }))}>
-                        Oprește
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        disabled={!data.activationApproved}
-                        title={data.activationApproved ? "" : "Blocat până la aprobare"}
-                        onClick={() =>
-                          window.confirm("Ai verificat simularea financiară și confirmi activarea campaniei?") &&
-                          run(() => api(`${CATALOG_API}/promos/${p.id}/status`, { method: "POST", body: { status: "ACTIVE", previewAcknowledged: true } }))
-                        }
-                      >
-                        Activează
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : null}
-      {preview ? (
-        <div className={styles.panel}>
-          <div className={styles.head}>
-            <h3>Simulare: {preview.promo.name} (pe {preview.unit})</h3>
-            <button type="button" className={styles.btn} onClick={() => setPreview(null)}>
-              Închide
-            </button>
-          </div>
-          {preview.warnings.map((w) => (
-            <p key={w} className={styles.warning}>
-              {w}
-            </p>
-          ))}
-          <ul className={styles.stats}>
-            <li>
-              <strong>{lei(preview.totals.normalCents)}</strong> preț normal
-            </li>
-            <li>
-              <strong>{lei(preview.totals.discountedCents)}</strong> preț redus
-            </li>
-            <li>
-              <strong>{lei(preview.totals.vendorCents)}</strong> vânzători (față de {lei(preview.totals.vendorNormalCents)})
-            </li>
-            <li>
-              <strong>{lei(preview.totals.artfestCents)}</strong> rămâne Artfest (față de {lei(preview.totals.artfestNormalCents)})
-            </li>
-            <li>
-              <strong>{lei(preview.totals.artfestCostCents)}</strong> cost reducere Artfest
-            </li>
-          </ul>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Produs</th>
-                  <th>Normal</th>
-                  <th>Redus</th>
-                  <th>Vânzător</th>
-                  <th>Artfest</th>
-                  <th>Observații</th>
-                </tr>
-              </thead>
-              <tbody>
-                {preview.rows.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      {r.title}
-                      <div className={styles.muted}>{r.creator || (r.owner === "ARTFEST" ? "Artfest" : "")}</div>
-                    </td>
-                    <td>{lei(r.normalPriceCents)}</td>
-                    <td>{lei(r.discountedPriceCents)}</td>
-                    <td>
-                      {lei(r.vendorCents)}
-                      <div className={styles.muted}>din {lei(r.vendorNormalCents)}</div>
-                    </td>
-                    <td>
-                      {r.artfestNegative ? <span className={styles.pillWarn}>{lei(r.artfestCents)}</span> : lei(r.artfestCents)}
-                      {r.revenueIsNotProfit ? <div className={styles.muted}>încasare, nu profit</div> : null}
-                    </td>
-                    <td>{r.skipped || ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : null}
-    </section>
-  );
-}
 
 /* ===================== panoul ===================== */
 
@@ -1370,7 +1212,7 @@ export default function AdminFairCatalogPanel() {
       {sub === "items" ? <ItemsSection categories={activeCats} /> : null}
       {sub === "categories" ? <CategoriesSection categories={categories} reload={reload} /> : null}
       {sub === "packaging" ? <PackagingSection /> : null}
-      {sub === "promos" ? <PromosSection categories={activeCats} /> : null}
+      {sub === "promos" ? <AdminFairCatalogPromos categories={activeCats} /> : null}
     </div>
   );
 }

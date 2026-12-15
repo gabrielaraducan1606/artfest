@@ -15,6 +15,7 @@ import {
   RESERVATION_PICKUP_HOURS,
   missingDefaultRecipients,
   promoActivationApproved,
+  promoKillSwitchOn,
   suggestedCategorySlugs,
 } from "../config/artfestFairCatalog.js";
 import {
@@ -127,7 +128,8 @@ export async function getCatalogAdmin({ db = prisma, adminId = null, now = new D
   return {
     settings: settingsView(settings, fair, now),
     publicUrl: publicCatalogUrl(env),
-    promoActivationApproved: promoActivationApproved(env),
+    promoActivationApproved: promoActivationApproved({ settings, env }),
+    promoApproval: promoApprovalView(settings, env),
     notifyEmailConfigured: Boolean(String(env.FAIR_RESERVATION_NOTIFY_EMAIL || "").trim()),
     fair: { title: fair.title, endsAt: fair.endsAt, salesOpen: fair.salesOpen },
   };
@@ -369,6 +371,8 @@ export async function listCatalogItems({ db = prisma, now = new Date(), filter =
       availableQty: e.item.availableQty,
       publicAvailable: e.publicAvailable,
       reservedQty: e.reservedQty,
+      // vizibil, dar rezervat integral („Rezervat temporar” în catalog)
+      reservedOut: Boolean(e.reservedOut),
       image: e.images[0] || null,
       imageCount: e.images.length,
       hasPhoto: e.images.length > 0,
@@ -711,7 +715,9 @@ export async function listPackaging({ db = prisma, now = new Date() }) {
     else {
       if (!e.sellable) warnings.push(`Produsul din inventar nu se poate vinde: ${REASON_LABELS[e.reasons[0]] || e.reasons[0]}.`);
       if (inventoryPriceCents !== null && inventoryPriceCents !== p.displayPriceCents) {
-        warnings.push("Prețul din inventar (încasat la POS) diferă de prețul configurat; clientul vede prețul din inventar.");
+        warnings.push(
+          "Prețul din inventar s-a schimbat după configurare. Clientul vede, rezervă și plătește prețul din inventar; rezervările deja făcute păstrează prețul confirmat. Salvează opțiunea ca să actualizezi evidența."
+        );
       }
       if (e.publicAvailable <= 0) warnings.push("Stoc epuizat.");
     }
@@ -731,7 +737,19 @@ export async function listPackaging({ db = prisma, now = new Date() }) {
   return { options, candidates };
 }
 
-async function packagingInput(db, fairId, body, { partial = false, selfId = null } = {}) {
+/** Prețul pe bucată al unui produs din inventar, exact ca în catalog / POS (null = nu se poate vinde acum). */
+async function inventoryUnitPrice(db, itemId, now) {
+  const data = await loadCatalogData({ db, now, scope: "admin", itemIds: [itemId] });
+  const e = data?.entries.find((x) => x.item.id === itemId);
+  const priced = e?.base ? pricedEntry(data, e, 1) : null;
+  return priced ? priced.c.lineGrossCents : null;
+}
+
+/*
+ * Prețul unei opțiuni legate de inventar = prețul din inventar (sursa unică: catalog, rezervare și POS).
+ * Un preț configurat diferit e refuzat; prețul din inventar NU se modifică de aici.
+ */
+async function packagingInput(db, fairId, body, { partial = false, selfId = null, existing = null, now = new Date() } = {}) {
   const out = {};
   const fields = {};
   if (!partial || body.name !== undefined) {
@@ -742,10 +760,12 @@ async function packagingInput(db, fairId, body, { partial = false, selfId = null
   if (body.description !== undefined) out.description = cleanText(body.description, 300) || null;
   if (!partial || body.kind !== undefined) {
     const kind = String(body.kind || "BAG");
-    if (!["BAG", "WRAP"].includes(kind)) fields.kind = "Tip invalid.";
+    // ACCESSORY: scrisoare / felicitare / set - fiecare legat de propriul produs Artfest din inventar
+    if (!["BAG", "WRAP", "ACCESSORY"].includes(kind)) fields.kind = "Tip invalid.";
     else out.kind = kind;
   }
-  if (!partial || body.displayPriceCents !== undefined) {
+  const priceGiven = body.displayPriceCents !== undefined && body.displayPriceCents !== null && body.displayPriceCents !== "";
+  if (priceGiven) {
     const c = Number(body.displayPriceCents);
     if (!Number.isInteger(c) || c < 1 || c > 1_000_000) fields.displayPriceCents = "Preț invalid.";
     else out.displayPriceCents = c;
@@ -773,13 +793,25 @@ async function packagingInput(db, fairId, body, { partial = false, selfId = null
       }
     }
   }
+  const linkedItemId = out.inventoryItemId !== undefined ? out.inventoryItemId : existing?.inventoryItemId || null;
+  if (linkedItemId && !fields.inventoryItemId) {
+    const inv = await inventoryUnitPrice(db, linkedItemId, now);
+    if (inv !== null) {
+      if (priceGiven && out.displayPriceCents !== undefined && out.displayPriceCents !== inv) {
+        fields.displayPriceCents = `Prețul vine din inventar (${(inv / 100).toFixed(2).replace(".", ",")} lei). Modifică-l în inventar, dacă e cazul.`;
+      } else out.displayPriceCents = inv;
+    }
+  }
+  if (!partial && out.displayPriceCents === undefined && !fields.displayPriceCents) {
+    fields.displayPriceCents = linkedItemId ? "Produsul din inventar nu are un preț de vânzare valid." : "Preț invalid.";
+  }
   if (Object.keys(fields).length) throw new CatalogError(400, "invalid_fields", "Verifică opțiunea de ambalare.", { fields });
   return out;
 }
 
 export async function createPackaging({ body = {}, adminId, db = prisma, now = new Date() }) {
   const fair = await requireFair(db);
-  const data = await packagingInput(db, fair.id, body);
+  const data = await packagingInput(db, fair.id, body, { now });
   await db.artfestFairCatalogPackaging.create({ data: { fairId: fair.id, ...data, updatedById: adminId || null } });
   invalidateCatalogCache();
   return listPackaging({ db, now });
@@ -789,7 +821,7 @@ export async function updatePackaging({ id, body = {}, adminId, db = prisma, now
   const fair = await requireFair(db);
   const p = await db.artfestFairCatalogPackaging.findFirst({ where: { id: String(id || ""), fairId: fair.id } });
   if (!p) throw new CatalogError(404, "not_found", "Opțiunea nu există.");
-  const data = await packagingInput(db, fair.id, body, { partial: true, selfId: p.id });
+  const data = await packagingInput(db, fair.id, body, { partial: true, selfId: p.id, existing: p, now });
   await db.artfestFairCatalogPackaging.update({ where: { id: p.id }, data: { ...data, updatedById: adminId || null } });
   invalidateCatalogCache();
   return listPackaging({ db, now });
@@ -847,16 +879,66 @@ function validateTargets(p) {
   }
 }
 
+function promoApprovalView(settings, env) {
+  return {
+    approved: Boolean(settings?.promosApprovedAt),
+    approvedAt: settings?.promosApprovedAt || null,
+    approvedById: settings?.promosApprovedById || null,
+    note: settings?.promosApprovalNote || null,
+    killSwitch: promoKillSwitchOn(env),
+    effective: promoActivationApproved({ settings, env }),
+  };
+}
+
+async function catalogSettings(db, fairId) {
+  return db.artfestFairCatalogSettings.findUnique({ where: { fairId } });
+}
+
 export async function listPromos({ db = prisma, env = process.env }) {
   const fair = await requireFair(db);
-  const promos = await db.artfestFairCatalogPromo.findMany({ where: { fairId: fair.id }, orderBy: { createdAt: "desc" } });
-  return { promos, activationApproved: promoActivationApproved(env) };
+  const [promos, settings] = await Promise.all([
+    db.artfestFairCatalogPromo.findMany({ where: { fairId: fair.id }, orderBy: { createdAt: "desc" } }),
+    catalogSettings(db, fair.id),
+  ]);
+  return { promos, activationApproved: promoActivationApproved({ settings, env }), approval: promoApprovalView(settings, env) };
+}
+
+/**
+ * Aprobarea (sau retragerea aprobării) campaniilor de reducere, din Admin. Aprobarea cere confirmarea că
+ * informațiile despre prețul anterior au fost verificate. Retragerea oprește IMEDIAT aplicarea oricărei
+ * campanii active în catalog (rezervările deja trimise își păstrează prețul promis). Nu activează nimic.
+ */
+export async function setPromosApproval({ body = {}, adminId, db = prisma, now = new Date(), env = process.env }) {
+  const fair = await requireFair(db);
+  const settings = await catalogSettings(db, fair.id);
+  if (!settings) throw new CatalogError(409, "settings_missing", "Deschide întâi setările catalogului.");
+  if (typeof body.approved !== "boolean") throw new CatalogError(400, "invalid_fields", "Alege: aprobă sau retrage aprobarea.");
+  let data;
+  if (body.approved) {
+    const note = cleanText(body.note, 300);
+    const fields = {};
+    if (body.previousPriceRulesReviewed !== true) fields.previousPriceRulesReviewed = "Confirmă că regulile privind prețul anterior au fost verificate.";
+    if (body.financialRulesReviewed !== true) fields.financialRulesReviewed = "Confirmă că mecanismul financiar a fost verificat.";
+    if (note.length < 5) fields.note = "Scrie cine a aprobat și pe ce bază (min. 5 caractere).";
+    if (Object.keys(fields).length) throw new CatalogError(400, "invalid_fields", "Aprobarea cere confirmările de mai jos.", { fields });
+    data = { promosApprovedAt: now, promosApprovedById: adminId || null, promosApprovalNote: note };
+  } else {
+    data = { promosApprovedAt: null, promosApprovedById: null, promosApprovalNote: cleanText(body.note, 300) || null };
+  }
+  await db.artfestFairCatalogSettings.update({ where: { fairId: fair.id }, data: { ...data, updatedById: adminId || null } });
+  invalidateCatalogCache();
+  return listPromos({ db, env });
+}
+
+async function validateItemIds(db, fairId, p) {
+  if (p.scope === "ITEMS" && (p.itemIds || []).length) await fairItems(db, fairId, p.itemIds);
 }
 
 export async function createPromo({ body = {}, adminId, db = prisma, env }) {
   const fair = await requireFair(db);
   const data = promoInput(body);
   validateTargets({ itemIds: [], ...data });
+  await validateItemIds(db, fair.id, data);
   await db.artfestFairCatalogPromo.create({ data: { fairId: fair.id, ...data, status: "DRAFT", createdById: adminId || null } });
   return listPromos({ db, env });
 }
@@ -873,6 +955,7 @@ export async function updatePromo({ id, body = {}, db = prisma, env }) {
   if (p.status === "ACTIVE") throw new CatalogError(409, "promo_active", "Oprește campania înainte de a o modifica.");
   const data = promoInput(body, { partial: true });
   validateTargets({ ...p, ...data });
+  await validateItemIds(db, fair.id, { ...p, ...data });
   await db.artfestFairCatalogPromo.update({ where: { id: p.id }, data });
   invalidateCatalogCache();
   return listPromos({ db, env });
@@ -905,7 +988,7 @@ export async function previewPromo({ id, db = prisma, now = new Date() }) {
   const p = await ownPromo(db, fair.id, id);
   const data = await loadCatalogData({ db, now, scope: "public" });
   const rows = [];
-  const totals = { normalCents: 0, discountedCents: 0, vendorNormalCents: 0, vendorCents: 0, artfestNormalCents: 0, artfestCents: 0, artfestCostCents: 0 };
+  const totals = { normalCents: 0, discountedCents: 0, vendorNormalCents: 0, vendorCents: 0, artfestNormalCents: 0, artfestCents: 0, artfestCostCents: 0, artfestLossCents: 0, artfestLossCount: 0 };
   const consents = new Set((Array.isArray(p.vendorConsents) ? p.vendorConsents : []).map((c) => c?.vendorId));
   // simulare: campania tratată ca activă acum, fără perioada ei
   const simulated = { ...p, status: "ACTIVE", startsAt: null, endsAt: null };
@@ -944,6 +1027,10 @@ export async function previewPromo({ id, db = prisma, now = new Date() }) {
       totals.artfestNormalCents += normal.artfestCents;
       totals.artfestCents += disc.artfestCents;
       totals.artfestCostCents += disc.artfestDiscountCostCents;
+      if (disc.artfestNegative) {
+        totals.artfestLossCents += Math.abs(Math.min(0, disc.artfestCents));
+        totals.artfestLossCount += 1;
+      }
     }
   }
   const warnings = [];
@@ -952,7 +1039,8 @@ export async function previewPromo({ id, db = prisma, now = new Date() }) {
     warnings.push("Produse proprii Artfest: suma afișată este încasare, nu profit (costul de producție / achiziție nu e în sistem).");
   }
   if (p.funding === "VENDOR") warnings.push("Reducerea suportată de vânzători scade suma cuvenită lor: se aplică doar vânzătorilor cu acord înregistrat.");
-  return { promo: p, rows, totals, warnings, unit: "1 bucată per produs" };
+  warnings.push("Reducerea se aplică doar rezervărilor online din catalog, nu automat vânzărilor directe din POS.");
+  return { promo: p, rows, totals, warnings, unit: "1 bucată per produs", appliesTo: "online_reservations" };
 }
 
 export async function setPromoStatus({ id, body = {}, adminId, db = prisma, now = new Date(), env = process.env }) {
@@ -961,14 +1049,28 @@ export async function setPromoStatus({ id, body = {}, adminId, db = prisma, now 
   const status = String(body.status || "");
   if (!["ACTIVE", "PAUSED", "DRAFT"].includes(status)) throw new CatalogError(400, "invalid_status", "Status invalid.");
   if (status === "ACTIVE") {
-    // BLOCAT până la aprobarea explicită a mecanismului financiar și juridic
-    if (!promoActivationApproved(env)) {
-      throw new CatalogError(409, "activation_not_approved", "Activarea campaniilor este blocată până la aprobarea mecanismului financiar și juridic.");
+    // BLOCAT până la aprobarea explicită din Admin (mecanismul financiar + regulile prețului anterior)
+    const settings = await catalogSettings(db, fair.id);
+    if (!promoActivationApproved({ settings, env })) {
+      throw new CatalogError(409, "activation_not_approved", "Activarea campaniilor este blocată până la aprobarea din Admin (mecanism financiar + prețul anterior).");
     }
     if (body.previewAcknowledged !== true) {
       throw new CatalogError(400, "preview_required", "Verifică simularea financiară și confirmă explicit înainte de activare.");
     }
     validateTargets(p);
+    await validateItemIds(db, fair.id, p);
+    if (p.funding === "VENDOR" && !(Array.isArray(p.vendorConsents) && p.vendorConsents.length)) {
+      throw new CatalogError(409, "vendor_consent_required", "Campania suportată de vânzători nu are niciun acord înregistrat: nu s-ar aplica nimănui.");
+    }
+    // pierdere pentru Artfest: activarea doar cu confirmarea EXACTĂ a sumei (nu din greșeală)
+    const sim = await previewPromo({ id: p.id, db, now });
+    if (sim.totals.artfestLossCount > 0 && Number(body.artfestLossAcknowledgedCents) !== sim.totals.artfestLossCents) {
+      throw new CatalogError(409, "artfest_loss", `La ${sim.totals.artfestLossCount} produse Artfest ar pierde bani (total ${(sim.totals.artfestLossCents / 100).toFixed(2)} lei per bucată vândută). Confirmă explicit suma sau modifică campania.`, {
+        artfestLossCents: sim.totals.artfestLossCents,
+        artfestLossCount: sim.totals.artfestLossCount,
+        rows: sim.rows.filter((r) => r.artfestNegative).map((r) => ({ id: r.id, title: r.title, artfestCents: r.artfestCents })),
+      });
+    }
   }
   await db.artfestFairCatalogPromo.update({
     where: { id: p.id },

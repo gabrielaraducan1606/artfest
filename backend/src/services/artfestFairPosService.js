@@ -50,6 +50,7 @@ import {
 } from "../lib/artfestFairPricing.js";
 import { distinctIds, isArtfestOwned, lineCommissionBps, ownerName } from "../lib/artfestFairOwner.js";
 import { accessoryItems, minUnitVendorNetCents } from "../lib/artfestFairAccessories.js";
+import { loadReservationHolds } from "../lib/fairReservationHolds.js";
 import { ARTFEST_MARKUP_BPS, FINANCE_RULES, fairLineSplit, legacyCommissionRuleActive, proposedFinalPriceCents, suggestedFinalPriceCents } from "../lib/artfestFairPricing.js";
 
 const BARCODE_RE = /^AF[2-9ABCDEFGHJKMNPQRSTVWX]{8}$/;
@@ -83,7 +84,28 @@ export const SALE_BLOCK_MESSAGES = Object.freeze({
   discount_not_cumulative:
     "Produsul are deja o reducere sau un preț redus: reducerile nu se cumulează. Elimină reducerea procentuală a produsului sau prețul introdus.",
   manual_discount_unit_split: "Reducerea ar împărți suma vânzătorului negativ pe o bucată. Modifică procentul sau cantitatea.",
+  // cantitățile rezervate online (catalogul /cadou) pentru alți clienți
+  reserved_online:
+    "Cantitatea cerută include bucăți rezervate online pentru alt client. Vinde doar bucățile nerezervate, finalizează din rezervare sau eliberează explicit rezervarea.",
 });
+
+/** Mesajul pentru bucățile rezervate online, cu rezervările care le țin. */
+export function reservedOnlineMessage(hold) {
+  const refs = (hold?.reservations || []).map((r) => `${r.reference} (${r.quantity} buc.)`).join(", ");
+  return refs ? `${SALE_BLOCK_MESSAGES.reserved_online} Rezervări: ${refs}.` : SALE_BLOCK_MESSAGES.reserved_online;
+}
+
+/**
+ * Bucățile rezervate online pentru alți clienți nu se vând direct la casă: cantitatea cerută trebuie să
+ * încapă în stocul fizic − retururi în pregătire − rezervat. „Stoc insuficient” are prioritate.
+ */
+function reservedBlocks({ line, quantity, heldQty = 0, hold = null }) {
+  const reservedQty = hold?.qty || 0;
+  if (!reservedQty || line.status !== "RECEIVED") return false;
+  const sellableQty = Math.max(0, (line.availableQty || 0) - heldQty);
+  if (sellableQty < quantity) return false;
+  return quantity > sellableQty - reservedQty;
+}
 
 // costul Artfest (reducere peste partea Artfest) se încasează doar cu confirmare explicită
 export const ARTFEST_COST_UNCONFIRMED_MESSAGE =
@@ -648,14 +670,14 @@ async function heldInPreparingReturns(db, itemIds) {
   return map;
 }
 
-async function loadContext(db, fair, itemIds, now) {
+async function loadContext(db, fair, itemIds, now, { excludeReservationId = null } = {}) {
   const items = await db.artfestFairInventoryItem.findMany({ where: { id: { in: itemIds } } });
   const byId = new Map(items.map((i) => [i.id, i]));
   // liniile Artfest (stoc propriu) nu au înscriere / vânzător
   const registrationIds = distinctIds(items, "registrationId");
   const vendorIds = distinctIds(items, "vendorId");
   const productIds = [...new Set(items.map((i) => i.productId).filter(Boolean))];
-  const [registrations, vendors, discounts, held, products] = await Promise.all([
+  const [registrations, vendors, discounts, held, products, holds] = await Promise.all([
     registrationIds.length
       ? db.artfestFairRegistration.findMany({
           where: { id: { in: registrationIds } },
@@ -671,8 +693,9 @@ async function loadContext(db, fair, itemIds, now) {
           select: { id: true, moderationStatus: true, isActive: true, isHidden: true, orderMode: true },
         })
       : [],
+    // rezervările online care țin stocul ACUM (fără rezervarea care se finalizează)
+    loadReservationHolds(db, { fairId: fair.id, itemIds, now, excludeReservationId }),
   ]);
-  void now;
   return {
     byId,
     registrations: new Map(registrations.map((r) => [r.id, r.status])),
@@ -682,6 +705,7 @@ async function loadContext(db, fair, itemIds, now) {
     products: new Map(products.map((p) => [p.id, p])),
     discounts,
     held,
+    holds,
   };
 }
 
@@ -799,6 +823,8 @@ function priceCart(fair, cart, ctx, now, saleDiscountBps = null) {
       legacyArtfestFunding: Boolean(ctx.legacyArtfestFunding),
     });
     for (const r of priceReasons) if (!reasons.includes(r)) reasons.push(r);
+    const hold = ctx.holds?.get(line.id) || null;
+    if (reservedBlocks({ line, quantity: entry.quantity, heldQty: ctx.held.get(line.id) || 0, hold })) reasons.push("reserved_online");
     // prețul introdus în POS: eticheta doar identifică produsul => o etichetă cu preț vechi sau fără
     // preț nu blochează; la eticheta fără preț nici lipsa prețului final (prețul vine de la casă)
     if (c.priceSetManually) {
@@ -813,7 +839,16 @@ function priceCart(fair, cart, ctx, now, saleDiscountBps = null) {
         inventoryItemId: line.id,
         title: line.titleSnapshot,
         reasons,
-        messages: reasons.map((r) => (r === "accessories_exceed_vendor_net" ? accessoriesBlockMessage(c) : r === "price_below_accessories" ? floorBlockMessage(c) : SALE_BLOCK_MESSAGES[r])),
+        messages: reasons.map((r) =>
+          r === "accessories_exceed_vendor_net"
+            ? accessoriesBlockMessage(c)
+            : r === "price_below_accessories"
+              ? floorBlockMessage(c)
+              : r === "reserved_online"
+                ? reservedOnlineMessage(hold)
+                : SALE_BLOCK_MESSAGES[r]
+        ),
+        ...(reasons.includes("reserved_online") ? { reservations: hold?.reservations || [] } : {}),
       });
     }
     computed.push({
@@ -904,6 +939,11 @@ function describeItem({ fair, line, ctx, now }) {
   // (un preț efectiv mai mare introdus la casă poate rezolva; verificarea finală e la încasare)
   // la fel prețul etichetei sub declarat + accesorii (regula actuală)
   for (const r of ["accessories_exceed_vendor_net", "price_below_accessories"]) if (priceReasons.includes(r)) reasons.push(r);
+  // rezervările online: stoc fizic / rezervat / disponibil pentru vânzare
+  const hold = ctx.holds?.get(line.id) || null;
+  const reservedQty = hold?.qty || 0;
+  const stockQty = Math.max(0, (line.availableQty || 0) - heldQty);
+  if (reservedBlocks({ line, quantity: 1, heldQty, hold })) reasons.push("reserved_online");
   return {
     // regula înscrierii + prețurile afișate pe rând (scanarea NU înregistrează vânzarea)
     pricingModel,
@@ -955,13 +995,26 @@ function describeItem({ fair, line, ctx, now }) {
     priceCents: fairSalePriceCents(line),
     unitPriceAfterDiscountCents: unit.lineGrossCents,
     discount: discountSnapshot(discount),
-    availableQty: Math.max(0, (line.availableQty || 0) - heldQty),
+    availableQty: stockQty,
+    // stocul fizic de la căsuță, cantitatea rezervată online și cât se poate vinde direct
+    physicalQty: line.availableQty || 0,
+    reservedQty,
+    freeQty: Math.max(0, stockQty - reservedQty),
+    reservations: hold?.reservations || [],
     sellable: reasons.length === 0 || reasons.every((r) => PRICE_AT_CHECKOUT_REASONS.includes(r) || r === "accessories_exceed_vendor_net" || r === "price_below_accessories"),
     // eticheta are alt preț sau nu are preț: vânzarea merge doar cu prețul introdus la casă (fără retipărire)
     requiresPrice: reasons.some((r) => PRICE_AT_CHECKOUT_REASONS.includes(r)),
     blankPriceLabel: line.labelGeneratedAt != null && line.labelPriceCents == null,
     reasons,
-    messages: reasons.map((r) => (r === "accessories_exceed_vendor_net" ? accessoriesBlockMessage(unit) : r === "price_below_accessories" ? floorBlockMessage(unit) : SALE_BLOCK_MESSAGES[r])),
+    messages: reasons.map((r) =>
+      r === "accessories_exceed_vendor_net"
+        ? accessoriesBlockMessage(unit)
+        : r === "price_below_accessories"
+          ? floorBlockMessage(unit)
+          : r === "reserved_online"
+            ? reservedOnlineMessage(hold)
+            : SALE_BLOCK_MESSAGES[r]
+    ),
   };
 }
 
@@ -1041,11 +1094,12 @@ export async function searchPosProducts({ q, db = prisma, now = new Date() } = {
 
 /* ===================== Preview ===================== */
 
-export async function previewSale({ body = {}, db = prisma, now = new Date() }) {
+// excludeReservationId: DOAR intern (finalizarea din rezervare), niciodată din corpul cererii HTTP
+export async function previewSale({ body = {}, db = prisma, now = new Date(), excludeReservationId = null }) {
   const cart = parseCartLines(body.lines);
   const { saleDiscountBps } = parseSaleDiscount(body);
   const fair = await loadFairForPos(db);
-  const ctx = await loadContext(db, fair, cart.map((l) => l.inventoryItemId), now);
+  const ctx = await loadContext(db, fair, cart.map((l) => l.inventoryItemId), now, { excludeReservationId });
   const { computed, problems, discount } = priceCart(fair, cart, ctx, now, saleDiscountBps);
   const { totals, vendors } = summarize(computed);
   return {
@@ -1280,7 +1334,13 @@ async function findSaleByKey(db, key) {
  * când reducerile „finanțate de Artfest” încă se aplicau. Nu e expus de nicio rută: POS-ul
  * real aplică întotdeauna 10% / 90% din prețul efectiv.
  */
-export async function createSale({ body = {}, idempotencyKey, adminId, db = prisma, now = new Date(), legacyArtfestFunding = false }) {
+/*
+ * reservation (DOAR intern, finalizarea din rezervarea online; nu vine din corpul cererii HTTP):
+ *   { id, beforeSale(tx), afterSale(tx, saleId) } - rezervarea proprie nu blochează bucățile ei, iar
+ *   verificarea stării + legarea vânzării de rezervare rulează în ACEEAȘI tranzacție, sub lock-ul POS
+ *   (anularea / expirarea / finalizarea simultană nu pot produce o vânzare fără rezervare sau invers).
+ */
+export async function createSale({ body = {}, idempotencyKey, adminId, db = prisma, now = new Date(), legacyArtfestFunding = false, reservation = null }) {
   const key = requireIdempotencyKey(idempotencyKey);
   const cart = parseCartLines(body.lines);
   const paymentMethod = String(body.paymentMethod || "").trim();
@@ -1332,7 +1392,8 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
       // 3. lock pe linii, sortat; 4. recitire după lock
       const itemIds = cart.map((l) => l.inventoryItemId);
       for (const id of itemIds) await lockLine(tx, id);
-      const ctx = await loadContext(tx, fair, itemIds, now);
+      if (reservation?.beforeSale) await reservation.beforeSale(tx);
+      const ctx = await loadContext(tx, fair, itemIds, now, { excludeReservationId: reservation?.id || null });
       ctx.legacyArtfestFunding = legacyArtfestFunding;
 
       // 5-6. garda + calculul pe server; orice linie invalidă => nimic nu se scrie
@@ -1458,6 +1519,7 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
         });
         if (res.count !== 1) throw new FairError(409, "inventory_conflict", "Stocul s-a modificat între timp. Încearcă din nou.");
 
+
         await tx.artfestFairStockMovement.create({
           data: {
             inventoryItemId: line.id,
@@ -1473,6 +1535,7 @@ export async function createSale({ body = {}, idempotencyKey, adminId, db = pris
         });
       }
 
+      if (reservation?.afterSale) await reservation.afterSale(tx, sale.id);
       return sale.id;
     }, TX_OPTIONS);
   } catch (error) {
