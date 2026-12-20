@@ -60,6 +60,7 @@ function makeFakeDb() {
       transactionRan = true;
 
       const tx = {
+        $queryRaw: async () => [], // blocarea comenzii (services/orderFinance.js)
         shipment: {
           updateMany: async ({ where }) => {
             const o = orders.get(where.orderId);
@@ -224,7 +225,7 @@ test("CARD plătit: anulare -> refund automat (chei dedicate) + comandă CANCELL
 
   assert.equal(refundCalls.length, 1);
   assert.equal(refundCalls[0].metaKind, "user_cancel_refund");
-  assert.equal(refundCalls[0].keyPrefix, "user-cancel-refund");
+  assert.equal(refundCalls[0].source, "CUSTOMER");
   assert.equal(refundCalls[0].actor, "client:user-1");
 
   assert.equal(orders.get("order-1").status, "CANCELLED");

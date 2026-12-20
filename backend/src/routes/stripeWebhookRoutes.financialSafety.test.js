@@ -28,6 +28,7 @@ import { test, mock, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import { installOrderFinanceDb, installStripeLists } from "../testkit/fakeOrderFinance.js";
 
 /* =========================================================
    DB fals (in-memory) - STRICT formele de query folosite de codul rulat
@@ -99,8 +100,17 @@ function makeFakeDb() {
       [...state.vendors.values()].filter((v) => where.id.in.includes(v.id)),
   };
 
+  db.subscriptionPlan = { findUnique: async () => null };
+
   db.vendorSubscription = {
     findFirst: async () => ({ plan: { code: "basic", name: "Basic", commissionBps: state.planBps } }),
+    findMany: async ({ where }) =>
+      where.vendorId.in.map((vendorId) => ({
+        vendorId,
+        status: "active",
+        endAt: new Date(Date.now() + 86400000),
+        plan: { code: "basic", name: "Basic", commissionBps: state.planBps },
+      })),
   };
 
   db.vendorBilling = {
@@ -206,6 +216,7 @@ function makeFakeStripe() {
 
     webhooks: { constructEvent: (body) => body },
 
+    balance: { retrieve: async () => ({ available: [{ currency: "ron", amount: 1e9 }], pending: [] }) },
     transfers: {
       create: async (params, opts = {}) => {
         const key = opts.idempotencyKey;
@@ -245,6 +256,13 @@ function makeFakeStripe() {
 
 const fakeDb = makeFakeDb();
 const fakeStripe = makeFakeStripe();
+installOrderFinanceDb(fakeDb);
+installStripeLists(fakeStripe, {
+  orderId: "order-1",
+  charge: () => fakeStripe.charge,
+  transfers: () => fakeStripe.transfers_.values(),
+  refunds: () => fakeStripe.refundCreates,
+});
 
 let webhookRouter;
 let vendorOrders;
@@ -1021,6 +1039,7 @@ test("R9 două livrări simultane ale aceluiași eveniment FAILED: doar una îl 
   await postPaymentSucceeded({ eventId: "r9" }); // eșuează
   assert.ok(eventRow("r9").error);
   transferCalls = 0;
+  faults.transferFailOnCall = 0; // doar prima livrare eșuează
 
   const [a, b] = await Promise.all([
     postPaymentSucceeded({ eventId: "r9" }),
@@ -1193,4 +1212,91 @@ test("L10 LEGACY procesat de codul vechi (SALE fără shipmentId) + eveniment re
   assert.equal(saleRows().length, 1, "rămâne singurul SALE (cel legacy)");
   assert.equal(fakeStripe.transferCreates.length, 0, "niciun transfer nou");
   assert.equal(S().orders.get("order-1").status, "PAID");
+});
+
+/* =========================================================
+   Rambursare din Stripe Dashboard și plăți nedistribuite
+========================================================= */
+
+const dashboardRefund = () => {
+  fakeStripe.refundCreates.push({ amount: total(), charge: "ch_1", metadata: {} });
+  fakeStripe.charge.amount_refunded = total();
+};
+
+test("D1 vânzător fără Stripe Connect -> PAID, eveniment FAILED; rambursată din Dashboard -> sincronizată, iar evenimentul reluat nu mai transferă bani", async () => {
+  seedOrder({ shipments: oneStore() });
+  S().vendors.get("v1").stripePayoutsEnabled = false;
+  assert.equal((await postPaymentSucceeded({ eventId: "d1" })).status, 500);
+  assert.match(eventRow("d1").error, /vendor_stripe_not_active/);
+  assert.equal(S().orders.get("order-1").status, "PAID");
+
+  S().vendors.get("v1").stripePayoutsEnabled = true;
+  fakeDb.order.findFirst = async ({ where }) => {
+    const o = [...S().orders.values()].find((x) => x.stripeChargeId === where.stripeChargeId);
+    return o ? fakeDb.order.findUnique({ where: { id: o.id } }) : null;
+  };
+  dashboardRefund();
+  const synced = await postEvent({ id: "d1r", type: "charge.refunded", livemode: false, data: { object: { object: "charge", id: "ch_1" } } });
+  assert.equal(synced.status, 200, JSON.stringify(eventRow("d1r")));
+  assert.deepEqual([S().orders.get("order-1").status, S().shipments.get("s1").status], ["CANCELLED", "REFUSED"]);
+
+  assert.equal((await postPaymentSucceeded({ eventId: "d1" })).status, 200);
+  assertNothingPaidOrBooked("D1");
+  assert.equal(fakeStripe.refundCreates.length, 1, "nicio a doua rambursare");
+});
+
+test("D2 rambursată din Dashboard fără ca evenimentul să fi ajuns: reluarea plății vede rambursarea în Stripe și nu transferă", async () => {
+  seedOrder({ shipments: oneStore() });
+  S().vendors.get("v1").stripePayoutsEnabled = false;
+  await postPaymentSucceeded({ eventId: "d2" });
+  S().vendors.get("v1").stripePayoutsEnabled = true;
+  fakeDb.order.findFirst = async () => fakeDb.order.findUnique({ where: { id: "order-1" } });
+  dashboardRefund();
+  assert.equal((await postPaymentSucceeded({ eventId: "d2" })).status, 200);
+  assertNothingPaidOrBooked("D2");
+  assert.equal(S().orders.get("order-1").status, "CANCELLED");
+});
+
+test("D3 comandă plătită, anulată ulterior fără rambursare: evenimentul reluat nu rambursează și nu transferă singur", async () => {
+  seedOrder({ shipments: oneStore() });
+  S().vendors.get("v1").stripePayoutsEnabled = false;
+  await postPaymentSucceeded({ eventId: "d3" });
+  cancelOrderInState();
+  assert.equal((await postPaymentSucceeded({ eventId: "d3" })).status, 500);
+  assert.match(eventRow("d3").error, /paid_order_cancelled_not_refunded/);
+  assert.equal(fakeStripe.refundCreates.length, 0);
+  assertNothingPaidOrBooked("D3");
+});
+
+test("D5 taxa Stripe încă necalculată: transferul o așteaptă, nu o consideră zero; lipsă definitivă -> PAID, niciun transfer, reluabil", async () => {
+  seedOrder({ shipments: oneStore() });
+  const intents = fakeStripe.paymentIntents;
+  const retrieve = fakeStripe.charges.retrieve;
+  // evenimentul real nu conține `charges`: plata se citește din Stripe
+  fakeStripe.paymentIntents = { ...intents, retrieve: async () => ({ id: "pi_fee", latest_charge: { id: "ch_1", balance_transaction: null } }) };
+  const pay = () => postEvent({ id: "d5", type: "payment_intent.succeeded", livemode: false, data: { object: { id: "pi_fee", amount: total(), amount_received: total(), currency: "ron", metadata: { orderId: "order-1" } } } });
+  try {
+    fakeStripe.charges.retrieve = async (...args) => ({ ...(await retrieve(...args)), balance_transaction: null });
+    assert.equal((await pay()).status, 500);
+    assert.match(eventRow("d5").error, /stripe_fee_not_available/);
+    assert.equal(S().orders.get("order-1").status, "PAID");
+    assertNothingPaidOrBooked("D5");
+
+    let reads = 0;
+    fakeStripe.charges.retrieve = async (...args) => ({ ...(await retrieve(...args)), balance_transaction: ++reads > 2 ? { fee: 100 } : null });
+    assert.equal((await pay()).status, 200, eventRow("d5").error);
+    assert.equal(fakeStripe.transferCreates.length, 1);
+    assert.equal(fakeStripe.transferCreates[0].amount, total() - 100, "suma brută minus taxa Stripe");
+  } finally {
+    fakeStripe.paymentIntents = intents;
+    fakeStripe.charges.retrieve = retrieve;
+  }
+});
+
+test("D4 eveniment de rambursare pentru altă plată (avans, abonament): ignorat", async () => {
+  seedOrder({ shipments: oneStore() });
+  fakeDb.order.findFirst = async () => null;
+  const r = await postEvent({ id: "d4", type: "refund.updated", livemode: false, data: { object: { object: "refund", id: "re_x", charge: "ch_other" } } });
+  assert.equal(r.status, 200);
+  assert.equal(S().orders.get("order-1").status, "PENDING");
 });

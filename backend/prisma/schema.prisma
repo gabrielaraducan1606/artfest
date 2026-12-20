@@ -474,6 +474,7 @@ model Vendor {
   deliveryNoteSeries        ArtfestDeliveryNoteSeries[]
 
   externalStoreConnections ExternalStoreConnection[]
+  orderTransfers OrderTransfer[]
 
   @@index([isActive], map: "vendor_isActive_idx")
   @@index([citySlug], map: "vendor_citySlug_idx")
@@ -1920,6 +1921,8 @@ model Order {
   withdrawalRequests      WithdrawalRequest[]
   quoteRequest            QuoteRequest?
   discountCodeRedemptions DiscountCodeRedemption[]
+  orderTransfers               OrderTransfer[]
+  orderRefunds                 OrderRefund[]
 
   @@index([stripePaymentIntentId])
   @@index([stripeCheckoutSessionId])
@@ -7333,4 +7336,71 @@ model ArtfestFairReservationEvent {
   reservation ArtfestFairReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
 
   @@index([reservationId, createdAt])
+}
+
+/// Transferul Stripe către un vânzător, salvat ca intenție ÎNAINTE de apelul Stripe.
+/// INTENT / UNKNOWN blochează rambursarea comenzii (services/orderFinance.js).
+model OrderTransfer {
+  id               String   @id @default(cuid())
+  orderId          String
+  vendorId         String
+  stripeChargeId   String   @db.VarChar(255)
+  stripeTransferId String?  @unique @db.VarChar(255)
+  idempotencyKey   String   @unique @db.VarChar(255)
+  status           String   @default("INTENT") @db.VarChar(20)
+  amountCents      Int
+  currency         String   @db.VarChar(8)
+  error            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, vendorId, stripeChargeId], map: "OrderTransfer_order_vendor_charge_key")
+}
+
+/// O operațiune de rambursare a plății cu cardul (Admin, client, webhook sau Stripe Dashboard).
+/// În SQL există și indexul unic parțial "OrderRefund_one_active_per_order": cel mult o operațiune activă
+/// (STARTED, RECOVERING, REFUNDING, PENDING, BLOCKED) per comandă. Prisma nu îl poate exprima aici.
+model OrderRefund {
+  id             String    @id @default(cuid())
+  orderId        String
+  stripeChargeId String    @db.VarChar(255)
+  stripeRefundId String?   @unique @db.VarChar(255)
+  idempotencyKey String    @unique @db.VarChar(255)
+  scope          String    @db.VarChar(20)
+  source         String    @db.VarChar(20)
+  status         String    @default("STARTED") @db.VarChar(20)
+  amountCents    Int
+  currency       String    @db.VarChar(8)
+  blockCode      String?   @db.VarChar(64)
+  error          String?
+  actorId        String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  completedAt    DateTime?
+
+  order     Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  reversals OrderTransferReversal[]
+
+  @@index([orderId])
+}
+
+/// Suma recuperată de la un vânzător în cadrul unei rambursări.
+model OrderTransferReversal {
+  id               String   @id @default(cuid())
+  refundId         String
+  stripeTransferId String   @db.VarChar(255)
+  stripeReversalId String?  @unique @db.VarChar(255)
+  idempotencyKey   String   @unique @db.VarChar(255)
+  status           String   @default("INTENT") @db.VarChar(20)
+  amountCents      Int
+  error            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  refund OrderRefund @relation(fields: [refundId], references: [id], onDelete: Restrict)
+
+  @@unique([refundId, stripeTransferId], map: "OrderTransferReversal_refund_transfer_key")
 }

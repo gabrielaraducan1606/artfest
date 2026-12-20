@@ -399,6 +399,8 @@ async function sendMailLogged({
   mailOptions,
   // doar Resend: aceeași cheie la reîncercări -> fără email dublat
   idempotencyKey = null,
+  // rândul EmailLog rezervat deja de claimEmailOnce
+  logId = null,
 }) {
   const provider = resolveProvider();
 
@@ -406,7 +408,7 @@ async function sendMailLogged({
   const fromEmail = sender.user || null; // pentru log
   const replyTo = mailOptions?.replyTo || sender.replyTo || null;
 
-  const log = await createEmailLogQueued({
+  const log = logId ? { id: logId } : await createEmailLogQueued({
     userId,
     toEmail: to,
     toName,
@@ -5327,58 +5329,97 @@ export async function sendCardPaymentExpiredEmail({ to, order, userId = null }) 
   });
 }
 
-/*
- * Plată CARD primită după anularea comenzii și rambursată automat
- * (orderPaymentGuards.refundBlockedOrderPayment). Se trimite doar când
- * rambursarea a fost creată efectiv în Stripe.
- */
-export async function sendLatePaymentRefundedEmail({ to, order, amountCents, refundId = null, userId = null }) {
-  if (!to || !order) return;
+const EMAIL_CLAIM_STALE_MS = 10 * 60 * 1000;
 
-  const displayNo = order.orderNumber || order.id;
+/**
+ * Rezervă un email care trebuie trimis o singură dată, chiar dacă webhookul și cererea ajung simultan sau
+ * evenimentul se repetă: id-ul din EmailLog e unic. Se reia doar dacă trimiterea a eșuat sau s-a întrerupt.
+ */
+async function claimEmailOnce(data) {
+  try {
+    await prisma.emailLog.create({ data: { ...data, status: "QUEUED" }, select: { id: true } });
+    return true;
+  } catch (error) {
+    if (error?.code !== "P2002") throw error;
+  }
+  const staleBefore = new Date(Date.now() - EMAIL_CLAIM_STALE_MS);
+  const { count } = await prisma.emailLog.updateMany({
+    where: { id: data.id, OR: [{ status: "FAILED" }, { status: "QUEUED", createdAt: { lt: staleBefore } }] },
+    data: { status: "QUEUED", createdAt: new Date() },
+  });
+  return count === 1;
+}
+
+const REFUND_EMAILS = {
+  pending: (amount, no) => ({
+    subject: `Rambursare în curs pentru comanda #${no}`,
+    title: "Rambursarea ta este în curs",
+    lines: [
+      `Am inițiat rambursarea sumei de ${amount} pentru comanda #${no}, pe cardul folosit la plată. Rambursarea nu este încă finalizată.`,
+      "Îți scriem din nou când este confirmată. Nu trebuie să faci nimic.",
+    ],
+  }),
+  succeeded: (amount, no) => ({
+    subject: `Rambursare confirmată pentru comanda #${no}`,
+    title: "Plata ta a fost rambursată",
+    lines: [
+      `Rambursarea sumei de ${amount} pentru comanda #${no} a fost confirmată.`,
+      "Banii ajung pe cardul folosit la plată în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.",
+    ],
+  }),
+  failed: (amount, no) => ({
+    subject: `Rambursarea pentru comanda #${no} nu a fost finalizată`,
+    title: "Rambursarea nu a putut fi finalizată",
+    lines: [
+      `Rambursarea sumei de ${amount} pentru comanda #${no} nu a putut fi finalizată, deci banii nu ajung pe card prin această operațiune.`,
+      "Echipa Artfest verifică situația și te contactează. Nu trebuie să faci nicio plată.",
+    ],
+  }),
+};
+
+/**
+ * Rambursarea integrală a unei comenzi plătite cu cardul, câte un email pentru fiecare stare confirmată de
+ * Stripe: "pending" | "succeeded" | "failed". `refundKey` = id-ul rambursării; `late` = plată ajunsă după
+ * anularea comenzii.
+ */
+export async function sendOrderRefundEmail({ to, order, state, amountCents, refundKey, late = false, userId = null }) {
+  if (!to || !order || !REFUND_EMAILS[state]) return null;
+
+  const logIdOf = (name) => `order-refund-${refundKey}-${name}`;
+  const sent = (names) => prisma.emailLog.findFirst({ where: { id: { in: names.map(logIdOf) } }, select: { id: true } });
+  // „în curs” nu pleacă după rezultat; eșecul se anunță doar cui i s-a spus că primește banii
+  if (state === "pending" && (await sent(["succeeded", "failed"]))) return null;
+  if (state === "failed" && !(await sent(["pending", "succeeded"]))) return null;
+
   const customerName = paymentEmailCustomerName(order);
   const amount = formatMoney(Number(amountCents || 0) / 100, order.currency || "RON");
-  const orderLink = APP_URL && order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : null;
-  const subject = `Rambursare pentru comanda #${displayNo} - ${BRAND_NAME}`;
+  const content = REFUND_EMAILS[state](amount, order.orderNumber || order.id);
+  const subject = `${content.subject} - ${BRAND_NAME}`;
+  const lines = late ? ["Plata cu cardul a ajuns după ce comanda fusese anulată, așa că nu a fost procesată.", ...content.lines] : content.lines;
 
-  const html = paymentEmailShell({
-    title: "Am inițiat rambursarea plății tale",
-    bodyHtml: `
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">Bună, <strong>${customerName}</strong>,</p>
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">
-      Plata cu cardul pentru comanda <strong>#${displayNo}</strong> a ajuns după ce comanda fusese anulată,
-      așa că nu a fost procesată.
-    </p>
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">
-      Am inițiat rambursarea integrală a sumei de <strong>${amount}</strong> pe cardul folosit.
-      Banii ajung în cont în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.
-    </p>`,
-    orderLink,
-    buttonLabel: "Vezi comenzile tale",
-  });
-
-  const text = [
-    `Bună, ${customerName},`,
-    "",
-    `Plata cu cardul pentru comanda #${displayNo} a ajuns după ce comanda fusese anulată, așa că nu a fost procesată.`,
-    `Am inițiat rambursarea integrală a sumei de ${amount} pe cardul folosit. Banii ajung în cont în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.`,
-  ].join("\n");
+  const logId = logIdOf(state);
+  const log = { userId, toEmail: to, toName: customerName, senderKey: "noreply", template: `order_refund_${state}`, subject, orderId: order.id };
+  if (!(await claimEmailOnce({ id: logId, ...log }))) return null;
 
   return sendMailLogged({
-    senderKey: "noreply",
+    ...log,
     to,
-    subject,
-    template: "late_payment_refunded",
-    userId,
-    orderId: order.id,
-    toName: customerName,
+    logId,
+    idempotencyKey: logId,
     mailOptions: {
       ...senderEnvelope("noreply"),
       to,
       subject,
-      html,
-      text,
-      headers: { ...AUTO_HEADERS, "X-Artfest-Refund": String(refundId || "") },
+      html: paymentEmailShell({
+        title: content.title,
+        bodyHtml: [`Bună, <strong>${customerName}</strong>,`, ...lines]
+          .map((line) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;">${line}</p>`)
+          .join("\n"),
+        orderLink: APP_URL && order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : null,
+        buttonLabel: "Vezi comenzile tale",
+      }),
+      text: [`Bună, ${customerName},`, "", ...lines].join("\n"),
+      headers: { ...AUTO_HEADERS, "X-Artfest-Refund": String(refundKey) },
     },
   });
 }

@@ -12,42 +12,13 @@
 // SALE); PaymentIntent-ul încasat se rambursează integral Clientului.
 // Statusurile Order/Shipment rămân cele anulate.
 //
-// Nicio schimbare de schemă.
+// Regula de blocare stă în orderPaymentBlock.js, rambursarea în orderFinance.js.
 
 import { prisma as defaultPrisma } from "../db.js";
 import { stripe as defaultStripe } from "../lib/stripe.js";
+import { executeFullRefund } from "./orderFinance.js";
 
-// emailul se încarcă la nevoie (modulul e importat de multe rute de comenzi)
-const defaultSendRefundEmail = async (args) =>
-  (await import("../lib/mailer.js")).sendLatePaymentRefundedEmail(args);
-
-const CANCELLED_SHIPMENT_STATUSES = ["REFUSED", "RETURNED"];
-
-/*
- * `order` trebuie încărcat cu `shipments` (id, status, direction).
- * Întoarce null dacă plata poate fi procesată normal.
- */
-export function getOrderPaymentBlockReason({ order }) {
-  if (String(order?.status || "").toUpperCase() === "CANCELLED") {
-    return "order_cancelled";
-  }
-
-  const outbound = (order?.shipments || []).filter(
-    (shipment) => String(shipment?.direction || "OUTBOUND") !== "RETURN"
-  );
-
-  if (
-    outbound.some((shipment) =>
-      CANCELLED_SHIPMENT_STATUSES.includes(
-        String(shipment?.status || "").toUpperCase()
-      )
-    )
-  ) {
-    return "shipment_cancelled";
-  }
-
-  return null;
-}
+export { getOrderPaymentBlockReason } from "./orderPaymentBlock.js";
 
 async function appendOrderAdminNote({ prisma, orderId, text }) {
   try {
@@ -76,17 +47,12 @@ async function appendOrderAdminNote({ prisma, orderId, text }) {
 /*
  * Rambursează integral plata încasată pe o comandă anulată.
  *
- * Idempotent pe două niveluri:
- *  - starea REALĂ a charge-ului din Stripe (amount_refunded) - dacă e deja
- *    rambursat integral (de ex. de anularea clientului sau de un apel
- *    anterior), nu se mai creează niciun refund, indiferent de vârsta
- *    cheii de idempotență;
- *  - cheia de idempotență Stripe per comandă + PaymentIntent.
+ * Idempotent și reluabil (orderFinance.js): operațiunea e salvată înainte de apelul Stripe, iar suma
+ * rămasă se citește din Stripe.
  *
- * Dacă pentru comandă există deja transferuri către vendori (procesare
- * parțială anterioară), NU facem un refund simplu (ar lăsa transferurile
- * nereversate): aruncăm eroare -> evenimentul rămâne FAILED, vizibil pentru
- * recovery (POST /api/admin/orders/:id/refund reversează transferurile).
+ * Dacă în Stripe există deja transferuri către vendori (procesare parțială anterioară), NU facem un
+ * refund simplu: aruncăm eroare -> evenimentul rămâne FAILED, iar Admin reia prin
+ * POST /api/admin/orders/:id/refund (care recuperează întâi transferurile).
  */
 export async function refundBlockedOrderPayment({
   order,
@@ -95,56 +61,51 @@ export async function refundBlockedOrderPayment({
   reason,
   prisma = defaultPrisma,
   stripe = defaultStripe,
-  sendRefundEmail = defaultSendRefundEmail,
 }) {
   const orderId = String(order.id);
 
-  const existingTransfer = await prisma.vendorEarningEntry.findFirst({
-    where: { orderId, stripeTransferId: { not: null } },
+  const result = await executeFullRefund({
+    prisma,
+    stripe,
+    orderId,
+    chargeId: String(chargeId),
+    currency: order.currency,
+    source: "WEBHOOK",
+    mode: "platform_only",
+    metadata: {
+      kind: "order_payment_blocked_order",
+      orderId,
+      paymentIntentId: String(paymentIntent.id),
+      reason: String(reason),
+    },
   });
 
-  if (existingTransfer) {
-    throw new Error("order_payment_blocked_with_existing_transfers");
+  if (!result.ok) {
+    throw new Error(
+      result.error === "vendor_recovery_needed"
+        ? "order_payment_blocked_with_existing_transfers"
+        : `order_blocked_refund_failed:${result.error}`
+    );
   }
-
-  const charge = await stripe.charges.retrieve(String(chargeId));
-
-  const remaining = Math.max(
-    0,
-    Number(charge?.amount || 0) - Number(charge?.amount_refunded || 0)
-  );
-
-  if (remaining <= 0) {
+  if (!result.refund) {
     return { refunded: false, alreadyRefunded: true, amountCents: 0 };
   }
 
-  const refund = await stripe.refunds.create(
-    {
-      charge: String(chargeId),
-      amount: remaining,
-      metadata: {
-        kind: "order_payment_blocked_order",
-        orderId,
-        paymentIntentId: String(paymentIntent.id),
-        reason: String(reason),
-      },
-    },
-    {
-      idempotencyKey: `order-blocked-refund-${orderId}-${paymentIntent.id}`,
-    }
-  );
+  const { refund, refundedCents: remaining } = result;
 
   await appendOrderAdminNote({
     prisma,
     orderId,
-    text: `Plată CARD primită pe comandă/livrare anulată (${reason}) - rambursată automat: ${(
+    text: `Plată CARD primită pe comandă/livrare anulată (${reason}) - ${result.pending ? "rambursare automată în așteptare" : "rambursată automat"}: ${(
       remaining / 100
     ).toFixed(2)} ${String(order.currency || "RON").toUpperCase()} (refund ${
       refund.id
     }, PaymentIntent ${paymentIntent.id}).`,
   });
 
-  await notifyCustomerOfLateRefund({ prisma, orderId, amountCents: remaining, refundId: refund.id, sendRefundEmail });
+  // modulul e importat de multe rute de comenzi: efectele se încarcă la nevoie
+  const { notifyOrderRefund } = await import("./orderRefundEffects.js");
+  await notifyOrderRefund({ prisma, op: result.op, refundId: refund.id, late: true });
 
   return {
     refunded: true,
@@ -152,32 +113,4 @@ export async function refundBlockedOrderPayment({
     refundId: refund.id,
     amountCents: remaining,
   };
-}
-
-/*
- * Email către client: doar după ce rambursarea a fost creată în Stripe
- * (un apel repetat găsește charge-ul deja rambursat și nu ajunge aici).
- * Non-blocant: rambursarea e deja făcută.
- */
-async function notifyCustomerOfLateRefund({ prisma, orderId, amountCents, refundId, sendRefundEmail }) {
-  try {
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
-      select: {
-        id: true,
-        orderNumber: true,
-        userId: true,
-        currency: true,
-        customerName: true,
-        customerEmail: true,
-        shippingAddress: true,
-        user: { select: { email: true } },
-      },
-    });
-    const to = order?.user?.email || order?.customerEmail || order?.shippingAddress?.email || null;
-    if (!to) return;
-    await sendRefundEmail({ to, order, amountCents, refundId, userId: order.userId || null });
-  } catch (error) {
-    console.error("[order payment] late refund email failed:", orderId, error?.message || error);
-  }
 }

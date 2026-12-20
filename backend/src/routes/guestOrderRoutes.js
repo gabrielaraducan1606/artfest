@@ -12,6 +12,7 @@ import {
 } from "../payments/orchestrator.js";
 import { CardPaymentUnavailableError } from "../payments/vendorStripeStatus.js";
 import { isCardPaymentExpiredOrder } from "../services/cardPaymentExpiry.js";
+import { customerRefundStatus } from "../services/orderPaymentBlock.js";
 import {
   DEPOSIT_BLOCK_MESSAGES,
   DepositPaymentBlockedError,
@@ -1355,6 +1356,13 @@ router.get(
         paidAt:
           order.paidAt ||
           null,
+
+        // rambursarea plății cu cardul: SUCCEEDED | PENDING | REVIEW | null
+        refundStatus:
+          await customerRefundStatus(
+            prisma,
+            order
+          ),
 
         stripeCheckoutSessionId:
           order

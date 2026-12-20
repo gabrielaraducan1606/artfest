@@ -74,7 +74,12 @@ const fakeDb = {
 let lastSessionCreateArgs = null;
 const expiredSessions = [];
 
+// starea reală a conturilor Connect, confirmată înainte de orice plată cu cardul
+const activeAccount = { charges_enabled: true, payouts_enabled: true, details_submitted: true, capabilities: { transfers: "active" } };
+let accountOverrides = {};
+
 const fakeStripe = {
+  accounts: { retrieve: async (id) => ({ id, ...activeAccount, ...accountOverrides[id] }) },
   checkout: {
     sessions: {
       expire: async (id) => {
@@ -355,4 +360,29 @@ test("regula de expirare inactivă (implicit): sesiunea se creează fără expir
 
   await createPaymentForOrder({ id: "order-plain", total: 100, currency: "RON", userId: "user-1", paymentMethod: "CARD", createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000) });
   assert.equal("expires_at" in lastSessionCreateArgs, false);
+});
+
+/* =========================================================
+   Verificarea preventivă direct în Stripe
+========================================================= */
+test("cont activ la noi, dar inactiv în Stripe (sau Stripe indisponibil) -> nicio sesiune de plată", async () => {
+  fakeDb.__setVendors([readyVendor("vendor-a"), readyVendor("vendor-b")]);
+  fakeDb.__setShipments([
+    { orderId: "order-live", vendorId: "vendor-a" },
+    { orderId: "order-live", vendorId: "vendor-b" },
+  ]);
+  const order = { id: "order-live", orderNumber: "AF-L", total: 100, currency: "RON", shippingAddress: {}, userId: "u1" };
+  lastSessionCreateArgs = null;
+
+  for (const bad of [{ payouts_enabled: false }, { charges_enabled: false }, { capabilities: { transfers: "inactive" } }]) {
+    accountOverrides = { "acct_vendor-b": bad };
+    await assert.rejects(createPaymentForOrder(order), { code: "vendor_stripe_not_active" });
+  }
+  accountOverrides = {};
+
+  const { retrieve } = fakeStripe.accounts;
+  fakeStripe.accounts.retrieve = async () => { throw new Error("stripe_down"); };
+  await assert.rejects(createPaymentForOrder(order), /stripe_down/);
+  fakeStripe.accounts.retrieve = retrieve;
+  assert.equal(lastSessionCreateArgs, null);
 });

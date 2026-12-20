@@ -33,6 +33,7 @@ import {
 import WithdrawalButton from "../../../components/Withdrawal/WithdrawalButton.jsx";
 import { humanizeOptionValue } from "../../../utils/optionLabels.js";
 import { CARD_PAYMENT_EXPIRED_LABEL, CARD_PAYMENT_EXPIRED_MESSAGE, isCardPaymentExpired } from "../../../lib/cardPaymentExpired.js";
+import { cardRefundInfo } from "../../../lib/cardRefundInfo.js";
 
 /* =========================================================
    Helpers
@@ -1044,17 +1045,12 @@ const isPaid =
 
 /*
  * order.paidAt nu este niciodată șters la refund (istoric), deci
- * isPaid rămâne adevărat și după o rambursare CARD integrală -
- * derivăm starea de "rambursată" din statusul shipment-urilor
- * (RETURNED/REFUSED), singurul semnal disponibil fără câmpuri noi.
+ * isPaid rămâne adevărat și după o rambursare CARD integrală. Starea
+ * rambursării vine din backend: o livrare anulată nu înseamnă bani returnați.
  */
-const isRefunded =
-  isCardPayment &&
-  shipments.length > 0 &&
-  shipments.every(
-    (s) =>
-      s?.status === "RETURNED" ||
-      s?.status === "REFUSED"
+const refund =
+  cardRefundInfo(
+    order?.refundStatus
   );
 
 const paymentPending =
@@ -1881,14 +1877,14 @@ const canRetryPayment =
         ...cardStyle,
 
         border:
-          isRefunded
+          refund
             ? "1px solid rgba(153, 27, 27, 0.25)"
             : isPaid
             ? "1px solid rgba(42, 135, 75, 0.25)"
             : "1px solid rgba(206, 143, 27, 0.25)",
 
         background:
-          isRefunded
+          refund
             ? "#fef2f2"
             : isPaid
             ? "#f4fbf6"
@@ -1905,7 +1901,7 @@ const canRetryPayment =
             12,
         }}
       >
-        {isPaid ? (
+        {(refund ? refund.done : isPaid) ? (
           <CheckCircle2
             size={24}
           />
@@ -1917,8 +1913,8 @@ const canRetryPayment =
 
         <div>
           <strong>
-            {isRefunded
-              ? "Plata a fost rambursată integral."
+            {refund
+              ? refund.text
               : isPaid
               ? "Plata a fost confirmată."
               : "Verificăm plata…"}
@@ -2012,8 +2008,8 @@ const canRetryPayment =
           Status:{" "}
 
           <strong>
-            {isRefunded
-              ? "Rambursată"
+            {refund
+              ? refund.label
               : isPaid
               ? "Achitată"
               : "În așteptarea plății"}
@@ -2021,7 +2017,7 @@ const canRetryPayment =
         </div>
 
         {isPaid &&
-          !isRefunded &&
+          !refund &&
           order?.paidAt && (
             <div
               style={{

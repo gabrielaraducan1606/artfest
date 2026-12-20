@@ -36,6 +36,8 @@ import {
   releaseOrderDiscountCodes,
 } from "../services/cardPaymentExpiry.js";
 import { findOrderCancelAwbBlock } from "../couriers/awb/activeAwbGuard.js";
+import { LOCK_TX, lockOrder } from "../services/orderFinance.js";
+import { listOrderFinanceIssues, loadOrderFinance } from "../services/orderFinanceView.js";
 import { ensureShipmentSaleLedgers } from "../services/shipmentSaleLedger.js";
 import { SHIPMENT_FINAL_STATUSES } from "../services/shipmentStatusGuard.js";
 import { computeVendorOrderPaymentState } from "../services/vendorOrderPaymentState.js";
@@ -795,6 +797,9 @@ router.post(
 
       await prisma.$transaction(
         async (tx) => {
+          // pe rând cu transferul din webhook și cu rambursarea
+          await lockOrder(tx, order.id);
+
           /*
            * Schimbăm numai shipment-urile
            * care încă sunt PENDING.
@@ -896,7 +901,8 @@ router.post(
               },
             });
           }
-        }
+        },
+        LOCK_TX
       );
 
       /*
@@ -926,8 +932,15 @@ router.post(
        * sesiune necunoscută rămâne acoperită de webhook (rambursare).
        */
 
+      // anularea NU înseamnă rambursare: banii se returnează doar prin butonul de rambursare
+      const refundRequired = Boolean(order.stripeChargeId);
+
       return res.json({
         ok: true,
+        refundRequired,
+        ...(refundRequired
+          ? { message: "Comanda a fost anulată, dar plata cu cardul NU a fost rambursată. Folosește „Rambursează plata”." }
+          : {}),
       });
     } catch (error) {
       console.error(
@@ -1485,6 +1498,31 @@ router.get("/withdrawals", async (req, res) => {
       error: "withdrawals_list_failed",
       message: "Lista de cereri de retragere nu a putut fi încărcată.",
     });
+  }
+});
+
+/* ----------------------------------------------------
+   Situația financiară CARD (doar citire)
+
+   GET /api/admin/orders/finance-issues - plăți neprelucrate complet
+   GET /api/admin/orders/:id/finance    - sumele reale din Stripe
+----------------------------------------------------- */
+router.get("/orders/finance-issues", async (_req, res) => {
+  try {
+    return res.json(await listOrderFinanceIssues({ prisma }));
+  } catch (error) {
+    console.error("ADMIN /orders/finance-issues error", error);
+    return res.status(500).json({ error: "finance_issues_failed", message: "Lista plăților neprelucrate nu a putut fi încărcată." });
+  }
+});
+
+router.get("/orders/:id/finance", async (req, res) => {
+  try {
+    const finance = await loadOrderFinance({ prisma, stripe, orderId: normalizeText(req.params.id) });
+    return finance ? res.json(finance) : res.status(404).json({ error: "not_found", message: "Comanda nu are plată cu cardul." });
+  } catch (error) {
+    console.error("ADMIN /orders/:id/finance error", error);
+    return res.status(500).json({ error: "order_finance_failed", message: "Situația plății nu a putut fi încărcată." });
   }
 });
 
@@ -2392,17 +2430,7 @@ router.post(
     message:
       "Nu am putut recupera suma de la vendor în Stripe. Rambursarea clientului NU a fost efectuată. Verifică soldul contului Stripe Connect al vendorului.",
   });
-} {
-        return res
-          .status(409)
-          .json({
-            error:
-              "stripe_reversal_failed",
-
-            message:
-              "Nu am putut recupera suma de la vendor în Stripe. Rambursarea clientului NU a fost efectuată. Verifică soldul contului Stripe Connect al vendorului.",
-          });
-      }
+}
 
       return res
         .status(500)

@@ -33,6 +33,23 @@ import {
 } from "../services/orderPaymentGuards.js";
 
 import {
+  createOrderTransfer,
+  findOrderRefund,
+  OrderTransferBlockedError,
+} from "../services/orderFinance.js";
+
+import {
+  alertAdmins,
+  applyFullRefund,
+} from "../services/orderRefundEffects.js";
+
+import {
+  chargeIdOfRefundEvent,
+  REFUND_EVENTS,
+  syncOrderRefunds,
+} from "../services/orderRefundSync.js";
+
+import {
   sendVendorDepositPaidEmail,
 } from "../lib/mailer.js";
 
@@ -208,7 +225,8 @@ async function getPaymentIntentChargeAndFee(pi) {
       : null);
 
   const chargeId = charge?.id || null;
-  let feeNet = 0;
+  // null = Stripe încă nu a calculat taxa (vezi requireStripeFee), NU zero
+  let feeNet = null;
 
   const balanceTransaction =
     typeof charge?.balance_transaction === "object"
@@ -223,6 +241,23 @@ async function getPaymentIntentChargeAndFee(pi) {
   }
 
   return { paymentIntent, charge, chargeId, feeNet };
+}
+
+const FEE_RETRY_MS = [500, 1000, 1500, 2000];
+
+/**
+ * Taxa Stripe, obligatorie înainte de un transfer. Stripe o calculează după captură, deci poate lipsi când
+ * ajunge evenimentul: tratată ca zero, vânzătorul ar primi și taxa, iar transferul poate fi refuzat (din plată
+ * rămâne doar netul). Dacă tot lipsește, evenimentul eșuează și Stripe îl reia.
+ */
+async function requireStripeFee(chargeId, feeNet) {
+  if (feeNet != null) return feeNet;
+  for (const delay of FEE_RETRY_MS) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    const charge = await stripe.charges.retrieve(String(chargeId), { expand: ["balance_transaction"] });
+    if (charge.balance_transaction?.fee != null) return Math.abs(Number(charge.balance_transaction.fee)) / 100;
+  }
+  throw new Error("stripe_fee_not_available");
 }
 
 async function handleSubscriptionCheckoutCompleted(session) {
@@ -663,8 +698,9 @@ async function handleDepositPaymentIntentSucceeded(
    */
 
   const stripeFeeNet =
-    Number(
-      feeNet || 0
+    await requireStripeFee(
+      chargeId,
+      feeNet
     );
 
   const vendorTransferNet =
@@ -1127,7 +1163,7 @@ async function handleOrderPaymentIntentSucceeded(
    */
   const {
     chargeId,
-    feeNet,
+    feeNet: initialFeeNet,
   } =
     await getPaymentIntentChargeAndFee(
       pi
@@ -1198,6 +1234,27 @@ async function handleOrderPaymentIntentSucceeded(
     getOrderPaymentBlockReason({
       order,
     });
+
+  /*
+   * REVENIRE pe o plată deja marcată PAID: înainte de orice transfer, starea plății se recitește din
+   * Stripe. Rambursată între timp (anulare, Dashboard) -> doar se sincronizează, vânzătorii nu primesc bani.
+   */
+  const resumedCharge =
+    order.paidAt && order.stripeChargeId
+      ? await stripe.charges.retrieve(String(chargeId))
+      : null;
+
+  if (Number(resumedCharge?.amount_refunded || 0) > 0) {
+    await syncOrderRefunds({ prisma, stripe, chargeId: String(chargeId) });
+    console.warn("[order payment] plată deja rambursată -> niciun transfer:", orderId);
+    return;
+  }
+
+  // plată procesată deja, comandă anulată ulterior: rambursarea o decide anularea sau Admin, nu un
+  // eveniment Stripe retrimis
+  if (blockedAtRead && resumedCharge) {
+    throw new Error(`paid_order_cancelled_not_refunded:${blockedAtRead}`);
+  }
 
   if (blockedAtRead) {
     await refundBlockedOrderPayment({
@@ -1329,6 +1386,9 @@ async function handleOrderPaymentIntentSucceeded(
       "order_payment_amount_mismatch"
     );
   }
+
+  // plata e deja salvată ca PAID; abia transferurile așteaptă taxa
+  const feeNet = await requireStripeFee(chargeId, initialFeeNet);
 
   const vendorsWithFee =
     allocateStripeFee({
@@ -1615,15 +1675,23 @@ async function handleOrderPaymentIntentSucceeded(
      * source_transaction leagă
      * transferul de plata clientului.
      *
-     * idempotencyKey previne
-     * transferul dublu dacă Stripe
-     * retrimite webhook-ul.
+     * Intenția se salvează înainte de apel, sub blocarea comenzii
+     * (orderFinance.js): o rambursare sau o anulare începută oprește
+     * transferul, iar un transfer început oprește rambursarea.
      */
     const transfer =
       existingTransferId
         ? { id: String(existingTransferId) }
-        : await stripe.transfers.create(
-        {
+        : await createOrderTransfer({
+        prisma,
+        stripe,
+        order,
+        vendorId,
+        chargeId,
+        charge: resumedCharge,
+        idempotencyKey:
+          `order-transfer-${orderId}-${vendorId}-${pi.id}`,
+        params: {
           amount:
             amountCents,
 
@@ -1663,12 +1731,7 @@ async function handleOrderPaymentIntentSucceeded(
               ),
           },
         },
-
-        {
-          idempotencyKey:
-            `order-transfer-${orderId}-${vendorId}-${pi.id}`,
-        }
-      );
+      });
 
     /*
      * ==========================================
@@ -1708,6 +1771,12 @@ async function handleOrderPaymentIntentSucceeded(
             feeTotal: feeNet,
           }),
       });
+
+    // rambursarea integrală a început după transfer și a recuperat banii înainte să existe vânzarea
+    // în ledger: o anulăm acum, altfel vânzătorul ar datora comision pentru ea
+    if (await findOrderRefund(prisma, orderId, { scope: "FULL", status: { in: ["PENDING", "SUCCEEDED"] } })) {
+      await applyFullRefund({ prisma, orderId: String(orderId) });
+    }
 
     console.log(
       "[order payment] vendor transfer processed",
@@ -1831,7 +1900,7 @@ async function handleVendorCommissionInvoicePaymentSucceeded(pi) {
           stripeChargeId: chargeId ? String(chargeId) : null,
           stripeCustomerId: pi.customer ? String(pi.customer) : null,
           stripePaymentMethodId: pi.payment_method ? String(pi.payment_method) : null,
-          stripeFeeNet: feeNet,
+          stripeFeeNet: feeNet ?? 0,
           autoPay: enableAutoPay,
           paidAt: paidAt.toISOString(),
         }),
@@ -2151,11 +2220,30 @@ router.post("/", async (req, res) => {
   } else if (
     pi?.metadata?.orderId
   ) {
-    await handleOrderPaymentIntentSucceeded(
-      pi
-    );
+    try {
+      await handleOrderPaymentIntentSucceeded(
+        pi
+      );
+    } catch (error) {
+      // comanda se rambursează: vânzătorii nu mai primesc bani, iar reluarea evenimentului nu ajută
+      if (!(error instanceof OrderTransferBlockedError && error.code === "refund_exists")) {
+        await alertAdmins({
+          prisma,
+          orderId: String(pi.metadata.orderId),
+          key: "payment_incomplete",
+          body: "Plata cu cardul a fost încasată, dar procesarea ei nu s-a finalizat. Vezi „Plăți neprelucrate” în Comenzi.",
+        });
+        throw error;
+      }
+      console.warn("[order payment] comandă în rambursare -> niciun transfer:", pi.metadata.orderId);
+    }
   }
 }
+
+    if (REFUND_EVENTS.has(event.type)) {
+      const refundedChargeId = chargeIdOfRefundEvent(event.data.object);
+      if (refundedChargeId) await syncOrderRefunds({ prisma, stripe, chargeId: refundedChargeId });
+    }
 
     if (event.type === "invoice.payment_succeeded") {
       await handleSubscriptionInvoiceSucceeded(event.data.object);

@@ -81,7 +81,8 @@ export async function createPaymentForOrder(
    * reverificăm vendorii comenzii chiar înainte de Stripe.
    */
   await assertOrderCardPaymentAllowed(
-    order.id
+    order.id,
+    { stripe }
   );
 
   const appUrl =

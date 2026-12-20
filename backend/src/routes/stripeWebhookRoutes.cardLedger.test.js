@@ -20,6 +20,7 @@ import { test, mock, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import { installOrderFinanceDb, installStripeLists } from "../testkit/fakeOrderFinance.js";
 
 /* =========================================================
    DB fals (in-memory) - STRICT formele de query folosite de codul rulat
@@ -92,8 +93,17 @@ function makeFakeDb() {
       [...state.vendors.values()].filter((v) => where.id.in.includes(v.id)),
   };
 
+  db.subscriptionPlan = { findUnique: async () => null };
+
   db.vendorSubscription = {
     findFirst: async () => ({ plan: { code: "basic", name: "Basic", commissionBps: state.planBps } }),
+    findMany: async ({ where }) =>
+      where.vendorId.in.map((vendorId) => ({
+        vendorId,
+        status: "active",
+        endAt: new Date(Date.now() + 86400000),
+        plan: { code: "basic", name: "Basic", commissionBps: state.planBps },
+      })),
   };
 
   db.vendorBilling = {
@@ -213,6 +223,7 @@ function makeFakeStripe() {
 
     webhooks: { constructEvent: (body) => body },
 
+    balance: { retrieve: async () => ({ available: [{ currency: "ron", amount: 1e9 }], pending: [] }) },
     transfers: {
       create: async (params, opts = {}) => {
         const key = opts.idempotencyKey;
@@ -252,6 +263,13 @@ function makeFakeStripe() {
 
 const fakeDb = makeFakeDb();
 const fakeStripe = makeFakeStripe();
+installOrderFinanceDb(fakeDb);
+installStripeLists(fakeStripe, {
+  orderId: "order-1",
+  charge: () => fakeStripe.charge,
+  transfers: () => fakeStripe.transfers_.values(),
+  refunds: () => fakeStripe.refundCreates,
+});
 
 let webhookRouter;
 let vendorOrders;

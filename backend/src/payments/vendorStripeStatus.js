@@ -65,9 +65,12 @@ export class CardPaymentUnavailableError extends Error {
  * crearea comenzii mai este valabilă - reîncarcă vendorii curenți.
  *
  * Aruncă CardPaymentUnavailableError dacă oricare vendor din
- * comandă nu (mai) este Stripe-ready.
+ * comandă nu (mai) este Stripe-ready. Cu `stripe`, starea se confirmă și
+ * direct în Stripe: datele noastre pot fi în urmă, iar o plată care nu se
+ * poate distribui rămâne blocată în contul Artfest. Stripe indisponibil =
+ * plata cu cardul nu pornește (nici sesiunea nu s-ar putea crea).
  */
-export async function assertOrderCardPaymentAllowed(orderId) {
+export async function assertOrderCardPaymentAllowed(orderId, { stripe = null } = {}) {
   const shipments = await prisma.shipment.findMany({
     where: { orderId },
     select: { vendorId: true },
@@ -89,6 +92,14 @@ export async function assertOrderCardPaymentAllowed(orderId) {
   }
 
   if (!computeCardPaymentAvailability(vendors)) {
+    throw new CardPaymentUnavailableError();
+  }
+
+  if (!stripe) return;
+  const accounts = await Promise.all(vendors.map((v) => stripe.accounts.retrieve(v.stripeAccountId)));
+  const ready = (a) => a.charges_enabled && a.payouts_enabled && a.details_submitted && a.capabilities?.transfers === "active";
+  if (!accounts.every(ready)) {
+    console.warn("[card payment] cont Stripe Connect inactiv, plata cu cardul oprită:", orderId);
     throw new CardPaymentUnavailableError();
   }
 }
