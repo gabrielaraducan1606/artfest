@@ -18,7 +18,8 @@ import FairCameraScanner from "./FairCameraScanner.jsx";
 import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { accessoriesListText, formatLeiPlain } from "../../../Vendor/Fair/fairAccessories.js";
 import FairAccessoriesButton from "./FairAccessoriesDialog.jsx";
-import { replaceRow, rowReceiveAction } from "./adminFairReception.js";
+import FairReceptionCorrectionDialog from "./FairReceptionCorrectionDialog.jsx";
+import { correctionSummary, receptionStatusLabel, replaceRow, rowReceiveAction } from "./adminFairReception.js";
 
 const API = "/api/admin/artfest-fair/inventory";
 
@@ -31,6 +32,7 @@ const FILTERS = [
   { id: "received", label: "Recepționate" },
   { id: "discrepancy", label: "Cu diferențe" },
   { id: "rejected", label: "Refuzate" },
+  { id: "corrected", label: "Netrimise / deteriorate" },
   { id: "blocked", label: "Blocate de la vânzare" },
 ];
 
@@ -53,8 +55,8 @@ const MOVEMENT_LABEL = {
   RETURNED_TO_VENDOR: "Returnat vendorului",
   REJECTED_RETURNED_TO_VENDOR: "Refuzat, returnat vendorului",
   DAMAGED_RETURNED_TO_VENDOR: "Deteriorat, returnat vendorului",
-  ADJUSTMENT_IN: "Corecție +",
-  ADJUSTMENT_OUT: "Corecție −",
+  ADJUSTMENT_IN: "Corecție anulată (+)",
+  ADJUSTMENT_OUT: "Corecție recepție (−)",
 };
 
 function newKey() {
@@ -473,6 +475,8 @@ function DamageForm({ item, onDone, onError, onCancel }) {
   const [photoUrls, setPhotoUrls] = useState([]);
   const [photosBusy, setPhotosBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  // rezervări online rămase fără stoc: serverul cere confirmarea explicită a cantității rezervate
+  const [reservations, setReservations] = useState(null);
   const keyRef = useRef(newKey());
 
   async function onSubmit(event) {
@@ -483,11 +487,13 @@ function DamageForm({ item, onDone, onError, onCancel }) {
       const res = await api(`${API}/${encodeURIComponent(item.id)}/damage`, {
         method: "POST",
         headers: { "Idempotency-Key": keyRef.current },
-        body: { quantity: Number(quantity), reason, photoUrls },
+        body: { quantity: Number(quantity), reason, photoUrls, ...(reservations ? { confirmedReservedQty: reservations.reservedQty } : {}) },
       });
       onDone(res.item, "Deteriorare înregistrată.");
     } catch (err) {
-      onError(errorMessage(err, "Nu am putut înregistra deteriorarea."));
+      const affected = err?.data?.error === "reservations_affected" ? err.data.problems?.[0] : null;
+      setReservations(affected ? { ...affected, message: err.data.message } : null);
+      if (!affected) onError(errorMessage(err, "Nu am putut înregistra deteriorarea."));
     } finally {
       setSaving(false);
     }
@@ -499,7 +505,10 @@ function DamageForm({ item, onDone, onError, onCancel }) {
       <div className={styles.formGrid}>
         <label className={styles.field}>
           <span>Cantitate (din {item.availableQty} disponibile)</span>
-          <input type="number" min={1} max={item.availableQty} step={1} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+          <input type="number" min={1} max={item.availableQty} step={1} value={quantity} onChange={(e) => {
+              setQuantity(e.target.value);
+              setReservations(null);
+            }} />
         </label>
         <label className={styles.field}>
           <span>Motiv (obligatoriu)</span>
@@ -507,19 +516,24 @@ function DamageForm({ item, onDone, onError, onCancel }) {
         </label>
       </div>
       <PhotoPicker urls={photoUrls} onChange={setPhotoUrls} disabled={saving} onBusyChange={setPhotosBusy} />
+      {reservations && (
+        <div className={styles.reservationAlert} role="alert">
+          {reservations.message}
+        </div>
+      )}
       <div className={styles.formActions}>
         <button type="button" className={styles.ghostBtn} onClick={onCancel} disabled={saving}>
           Renunță
         </button>
         <button type="submit" className={styles.dangerBtn} disabled={saving || photosBusy}>
-          {photosBusy ? "Se încarcă fotografiile…" : saving ? "Se înregistrează…" : "Marchează deteriorat"}
+          {photosBusy ? "Se încarcă fotografiile…" : saving ? "Se înregistrează…" : reservations ? "Confirm: marchează deteriorat" : "Marchează deteriorat"}
         </button>
       </div>
     </form>
   );
 }
 
-function ItemCard({ item, onUpdated, onError }) {
+function ItemCard({ item, onUpdated, onError, onCorrect }) {
   const [mode, setMode] = useState(null); // "damage" | "block" | "cancel"
   const [reason, setReason] = useState("");
   // anulare linie în tranzit: coletul pierdut => stocul NU revine online
@@ -571,7 +585,7 @@ function ItemCard({ item, onUpdated, onError }) {
         <div className={styles.cardText}>
           <div className={styles.titleRow}>
             <h3>{item.title}</h3>
-            <span className={`${styles.badge} ${styles[`status_${item.status}`] || ""}`}>{STATUS_LABEL[item.status] || item.status}</span>
+            <span className={`${styles.badge} ${styles[`status_${item.status}`] || ""}`}>{receptionStatusLabel(item, STATUS_LABEL)}</span>
             {item.returnOnly ? (
               <span className={`${styles.badge} ${styles.status_REJECTED}`}>Doar pentru retur</span>
             ) : (
@@ -588,6 +602,7 @@ function ItemCard({ item, onUpdated, onError }) {
             {received && (
               <>
                 <div><dt>Primit</dt><dd>{item.receivedQty}</dd></div>
+                {item.notSentQty > 0 && <div><dt>Netrimis</dt><dd>{item.notSentQty}</dd></div>}
                 <div><dt>Refuzat</dt><dd>{item.rejectedQty}</dd></div>
                 <div><dt>Deteriorat</dt><dd>{item.damagedQty}{item.damagedReturnedQty ? ` (returnat ${item.damagedReturnedQty})` : ""}</dd></div>
                 <div><dt>Disponibil</dt><dd>{item.availableQty}</dd></div>
@@ -621,6 +636,11 @@ function ItemCard({ item, onUpdated, onError }) {
 
       {received && (
         <div className={styles.actions}>
+          {item.actions.canCorrect && (
+            <button type="button" className={styles.ghostBtn} onClick={() => onCorrect(item.id)} disabled={busy}>
+              Corectează recepția
+            </button>
+          )}
           {item.actions.canMarkDamaged && (
             <button type="button" className={styles.ghostBtn} onClick={() => setMode("damage")} disabled={busy}>
               Marchează deteriorat
@@ -781,6 +801,8 @@ export default function AdminFairReceptionPanel() {
   const [list, setList] = useState({ items: [], counts: {} });
   const [loadingList, setLoadingList] = useState(true);
   const [receiveRowId, setReceiveRowId] = useState(null);
+  const [correctLineId, setCorrectLineId] = useState(null);
+  const closeCorrection = useCallback(() => setCorrectLineId(null), []);
   const scanRef = useRef(null);
 
   const focusScan = useCallback(() => {
@@ -974,7 +996,7 @@ export default function AdminFairReceptionPanel() {
         </div>
       )}
 
-      {current && <ItemCard item={current} onUpdated={onUpdated} onError={onError} />}
+      {current && <ItemCard item={current} onUpdated={onUpdated} onError={onError} onCorrect={setCorrectLineId} />}
 
       <div className={styles.filters} role="tablist" aria-label="Filtre inventar">
         {FILTERS.map((f) => (
@@ -1040,9 +1062,10 @@ export default function AdminFairReceptionPanel() {
                   <td>{row.status === "SUBMITTED" ? "—" : row.rejectedQty}</td>
                   <td>{row.difference?.text || "—"}</td>
                   <td>
-                    {STATUS_LABEL[row.status] || row.status}
+                    {receptionStatusLabel(row, STATUS_LABEL)}
                     {row.returnOnly ? " · doar retur" : row.saleBlocked ? " · blocat" : ""}
                     {row.eligibility?.eligible === false ? " · neeligibil" : ""}
+                    {correctionSummary(row) && <div className={styles.correctionTag}>{correctionSummary(row)}</div>}
                   </td>
                   <td onClick={(e) => e.stopPropagation()}>
                     {(() => {
@@ -1059,7 +1082,23 @@ export default function AdminFairReceptionPanel() {
                           </button>
                         );
                       }
-                      if (action.kind === "received") return <span className={styles.receivedState}>✓ {action.text}</span>;
+                      if (action.kind === "received") {
+                        return (
+                          <div className={styles.rowActions}>
+                            {!row.fullyNotSent && <span className={styles.receivedState}>✓ {action.text}</span>}
+                            {row.actions?.canCorrect && (
+                              <button
+                                type="button"
+                                className={styles.ghostBtn}
+                                onClick={() => setCorrectLineId(row.id)}
+                                aria-label={`Corectează recepția: ${row.title}`}
+                              >
+                                Corectează recepția
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
                       return "—";
                     })()}
                   </td>
@@ -1074,6 +1113,9 @@ export default function AdminFairReceptionPanel() {
         const row = receiveRowId ? rows.find((r) => r.id === receiveRowId) : null;
         return row ? <ReceiveDialog row={row} onDone={onRowReceived} onClose={() => setReceiveRowId(null)} /> : null;
       })()}
+      {correctLineId && (
+        <FairReceptionCorrectionDialog key={correctLineId} lineId={correctLineId} onSaved={onRowReceived} onClose={closeCorrection} />
+      )}
     </div>
   );
 }

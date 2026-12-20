@@ -10,6 +10,7 @@ export const SITUATION_LABEL = {
   AT_ARTFEST: "La Artfest",
   RETURN_IN_PROGRESS: "În retur către tine",
   RETURNED: "Returnat",
+  NOT_SENT: "Netrimis",
   CANCELLED: "Anulat",
 };
 
@@ -18,6 +19,7 @@ export const SITUATION_TONE = {
   AT_ARTFEST: "info",
   RETURN_IN_PROGRESS: "info",
   RETURNED: "success",
+  NOT_SENT: "danger",
   CANCELLED: "muted",
 };
 

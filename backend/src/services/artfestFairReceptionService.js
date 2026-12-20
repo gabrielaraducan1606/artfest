@@ -25,6 +25,8 @@ import { formatFairBarcode } from "./artfestFairInventoryService.js";
 import { FAIR_TX_OPTIONS, PARTICIPATION_CANCELLED_BLOCK_REASON } from "../config/artfestFair.js";
 import { accessoriesOf } from "../lib/artfestFairAccessories.js";
 import { isManualFairItem } from "../lib/artfestFairManualItem.js";
+import { loadReservationHolds } from "../lib/fairReservationHolds.js";
+import { CORRECTION_KIND, EMPTY_CORRECTIONS, isFullyNotSent, loadCorrections } from "../lib/fairReceptionCorrections.js";
 import { FINAL_PRICE_MESSAGES, labelStateFor, pricingView } from "../lib/artfestFairPricing.js";
 import { ARTFEST_OWNER_NAME, distinctIds, isArtfestOwned, lineCommissionBps } from "../lib/artfestFairOwner.js";
 
@@ -121,6 +123,34 @@ export async function lockLine(tx, lineId) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`artfest-fair-line:${lineId}`}))`;
 }
 
+// ACEEAȘI cheie ca POS-ul și rezervările /cadou: scăderea stocului se serializează cu ele.
+// Ordinea comună: înscriere → produs → târg (aici) → linie.
+export async function lockFairStock(tx, fairId) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`artfest-fair-pos:${fairId}`}))`;
+}
+
+/*
+ * Scoaterea a `quantity` bucăți din stoc lasă rezervări online fără acoperire => se cere confirmarea
+ * explicită a cantității rezervate ACUM (confirmedQty); o rezervare nouă apărută între timp cere altă
+ * confirmare. Nu anulează rezervări, nu atinge plăți și nu notifică pe nimeni.
+ * Întoarce { reservedQty, uncoveredQty } (0 = fără efect).
+ */
+export async function assertReservationsConfirmed(tx, line, { quantity, heldQty = 0, confirmedQty = null }) {
+  const hold = (await loadReservationHolds(tx, { fairId: line.fairId, itemIds: [line.id] })).get(line.id);
+  const reservedQty = hold?.qty || 0;
+  const uncoveredQty = Math.min(reservedQty, Math.max(0, reservedQty - Math.max(0, line.availableQty - heldQty - quantity)));
+  if (uncoveredQty > 0 && Number(confirmedQty) !== reservedQty) {
+    const refs = hold.reservations.map((r) => `${r.reference} (${r.quantity} buc.)`).join(", ");
+    throw new FairError(
+      409,
+      "reservations_affected",
+      `După această operațiune, ${uncoveredQty} buc. rezervate online nu mai au stoc. Rezervări: ${refs}. Confirmă explicit ca să continui; rezervările nu se anulează automat și clienții nu sunt anunțați.`,
+      { problems: [{ reason: "reserved_online", reservedQty, uncoveredQty, reservations: hold.reservations }] }
+    );
+  }
+  return { reservedQty, uncoveredQty };
+}
+
 export async function writeEvent(db, line, type, { before = null, after = null, note = null, actorUserId = null } = {}) {
   await db.artfestFairInventoryEvent.create({
     data: { inventoryItemId: line.id, fairId: line.fairId, vendorId: line.vendorId, type, before, after, note, actorUserId },
@@ -145,7 +175,7 @@ async function loadRelated(db, lines) {
   // liniile Artfest (stoc propriu): fără vânzător / înscriere
   const vendorIds = distinctIds(lines, "vendorId");
   const registrationIds = [...new Set(lines.map((l) => l.registrationId).filter(Boolean))];
-  const [products, vendors, registrations] = await Promise.all([
+  const [products, vendors, registrations, corrections] = await Promise.all([
     productIds.length ? db.product.findMany({ where: { id: { in: productIds } }, select: PRODUCT_SELECT }) : [],
     vendorIds.length ? db.vendor.findMany({ where: { id: { in: vendorIds } }, select: { id: true, displayName: true } }) : [],
     registrationIds.length
@@ -154,8 +184,10 @@ async function loadRelated(db, lines) {
           select: { id: true, status: true, pricingModel: true },
         })
       : [],
+    loadCorrections(db, lines.map((l) => l.id)),
   ]);
   return {
+    corrections,
     products: new Map(products.map((p) => [p.id, p])),
     vendors: new Map(vendors.map((v) => [v.id, v])),
     registrations: new Map(registrations.map((r) => [r.id, r.status])),
@@ -215,7 +247,7 @@ export function canReceiveLine(line, registrationStatus) {
 
 export function serializeAdminLine(
   line,
-  { product = null, vendor = null, movements = null, fairId = null, registrationStatus = "APPROVED", pricingModel = "COMMISSION", commissionBps = null } = {}
+  { product = null, vendor = null, movements = null, fairId = null, registrationStatus = "APPROVED", pricingModel = "COMMISSION", commissionBps = null, corrections = EMPTY_CORRECTIONS } = {}
 ) {
   // Artfest (stoc propriu): 100% Artfest la vânzare; participanții: comisionul târgului
   const pricing = pricingView(line, pricingModel, Number.isInteger(commissionBps) ? lineCommissionBps(line, commissionBps) : commissionBps);
@@ -248,6 +280,10 @@ export function serializeAdminLine(
     returnedQty: line.returnedQty,
     availableQty: line.availableQty,
     status: line.status,
+    // corecțiile recepției: netrimise (scoase din receivedQty) și linia din care nu a ajuns nimic
+    notSentQty: corrections.notSentQty,
+    fullyNotSent: isFullyNotSent(line),
+    correctionsCount: corrections.entries.length,
     isFragile: line.isFragile,
     isUnique: line.isUnique,
     isLimitedEdition: line.isLimitedEdition,
@@ -290,6 +326,8 @@ export function serializeAdminLine(
     actions: {
       canReceive: canReceiveLine(line, registrationStatus),
       canMarkDamaged: line.status === "RECEIVED" && line.availableQty > 0,
+      // doar liniile recepționate ale târgului activ; serverul reverifică totul la salvare
+      canCorrect: line.status === "RECEIVED" && (!fairId || line.fairId === fairId),
       canBlock: line.status === "RECEIVED" && !line.saleBlockedAt,
       canUnblock: Boolean(line.saleBlockedAt) && registrationStatus === "APPROVED",
       canCancel: line.status === "SUBMITTED",
@@ -302,7 +340,7 @@ export function serializeAdminLine(
 async function loadAdminLine(db, id, fairId) {
   const line = await db.artfestFairInventoryItem.findUnique({ where: { id: String(id || "") } });
   if (!line) throw new FairError(404, "inventory_item_not_found", "Linia de inventar nu a fost găsită.");
-  const { products, vendors, registrations, pricingModels, commissionBps } = await loadRelated(db, [line]);
+  const { products, vendors, registrations, pricingModels, commissionBps, corrections } = await loadRelated(db, [line]);
   const movements = await db.artfestFairStockMovement.findMany({
     where: { inventoryItemId: line.id },
     orderBy: { createdAt: "asc" },
@@ -315,6 +353,7 @@ async function loadAdminLine(db, id, fairId) {
     registrationStatus: registrations.get(line.registrationId),
     pricingModel: pricingModels.get(line.registrationId),
     commissionBps,
+    corrections: corrections.get(line.id),
   });
 }
 
@@ -344,14 +383,15 @@ export async function lookupByBarcode({ barcode, db = prisma }) {
 
 /* ===================== Listă + filtre ===================== */
 
-export const INVENTORY_FILTERS = Object.freeze(["all", "to_receive", "received", "discrepancy", "rejected", "blocked"]);
+export const INVENTORY_FILTERS = Object.freeze(["all", "to_receive", "received", "discrepancy", "rejected", "corrected", "blocked"]);
 
-function matchesFilter(line, filter) {
+function matchesFilter(line, filter, corrections = EMPTY_CORRECTIONS) {
   switch (filter) {
     case "to_receive":
       return line.status === "SUBMITTED";
     case "received":
-      return line.status === "RECEIVED";
+      // linia corectată integral ca netrimisă nu mai e recepționată fizic
+      return line.status === "RECEIVED" && !isFullyNotSent(line);
     case "discrepancy":
       return (
         (line.status === "RECEIVED" || line.status === "REJECTED") &&
@@ -359,6 +399,8 @@ function matchesFilter(line, filter) {
       );
     case "rejected":
       return line.status === "REJECTED" || line.rejectedQty > 0;
+    case "corrected":
+      return corrections.notSentQty > 0 || line.damagedQty > 0;
     case "blocked":
       return Boolean(line.saleBlockedAt);
     default:
@@ -375,7 +417,7 @@ export async function listAdminInventory({ filter = "all", q = "", db = prisma }
     where: { fairId: fair.id, status: { notIn: ["DRAFT", "CANCELLED"] } },
     orderBy: { submittedAt: "asc" },
   });
-  const { products, vendors, registrations, pricingModels, commissionBps } = await loadRelated(db, lines);
+  const { products, vendors, registrations, pricingModels, commissionBps, corrections } = await loadRelated(db, lines);
 
   const term = String(q || "").trim().toLowerCase();
   const searchable = term
@@ -388,9 +430,9 @@ export async function listAdminInventory({ filter = "all", q = "", db = prisma }
       })
     : lines;
 
-  const counts = Object.fromEntries(INVENTORY_FILTERS.map((f) => [f, searchable.filter((l) => matchesFilter(l, f)).length]));
+  const counts = Object.fromEntries(INVENTORY_FILTERS.map((f) => [f, searchable.filter((l) => matchesFilter(l, f, corrections.get(l.id))).length]));
   const items = searchable
-    .filter((l) => matchesFilter(l, filter))
+    .filter((l) => matchesFilter(l, filter, corrections.get(l.id)))
     .map((l) =>
       serializeAdminLine(l, {
         product: products.get(l.productId) || null,
@@ -399,6 +441,7 @@ export async function listAdminInventory({ filter = "all", q = "", db = prisma }
         registrationStatus: registrations.get(l.registrationId),
         pricingModel: pricingModels.get(l.registrationId),
         commissionBps,
+        corrections: corrections.get(l.id),
       })
     );
 
@@ -581,6 +624,7 @@ export async function markDamaged({ id, body = {}, idempotencyKey, adminId, phot
 
   const fair = await ensureFair(db);
   const replayed = await db.$transaction(async (tx) => {
+    await lockFairStock(tx, fair.id);
     await lockLine(tx, String(id));
 
     const previous = await tx.artfestFairStockMovement.findUnique({ where: { idempotencyKey: key }, select: { inventoryItemId: true } });
@@ -597,6 +641,9 @@ export async function markDamaged({ id, body = {}, idempotencyKey, adminId, phot
       throw new FairError(409, "not_in_stock", "Doar produsele recepționate (intrate în stoc) pot fi marcate deteriorate.");
     }
 
+    if (quantity <= line.availableQty) {
+      await assertReservationsConfirmed(tx, line, { quantity, confirmedQty: body.confirmedReservedQty });
+    }
     const res = await tx.artfestFairInventoryItem.updateMany({
       where: { id: line.id, status: "RECEIVED", availableQty: { gte: quantity } },
       data: { damagedQty: { increment: quantity }, availableQty: { decrement: quantity } },
@@ -605,7 +652,7 @@ export async function markDamaged({ id, body = {}, idempotencyKey, adminId, phot
       throw new FairError(409, "insufficient_available", `În stoc sunt doar ${line.availableQty} bucăți disponibile.`);
     }
 
-    await tx.artfestFairStockMovement.create({
+    const movement = await tx.artfestFairStockMovement.create({
       data: {
         inventoryItemId: line.id,
         fairId: line.fairId,
@@ -617,6 +664,21 @@ export async function markDamaged({ id, body = {}, idempotencyKey, adminId, phot
         actorUserId: adminId || null,
         idempotencyKey: key,
       },
+    });
+    // același istoric ca „Corectează recepția” (motiv Deteriorat), deci se poate anula de acolo
+    await writeEvent(tx, line, "UPDATED", {
+      before: { receivedQty: line.receivedQty, damagedQty: line.damagedQty, availableQty: line.availableQty },
+      after: {
+        kind: CORRECTION_KIND,
+        reason: "DAMAGED",
+        quantity,
+        movementId: movement.id,
+        receivedQty: line.receivedQty,
+        damagedQty: line.damagedQty + quantity,
+        availableQty: line.availableQty - quantity,
+      },
+      note: reason,
+      actorUserId: adminId || null,
     });
     return false;
   }, FAIR_TX_OPTIONS);
@@ -692,8 +754,14 @@ export async function unblockSale({ id, adminId, db = prisma }) {
  * lock pe produs). Restaurează doar dacă e sigur; altfel lasă produsul
  * neatins și scrie ONLINE_RESTORE_SKIPPED.
  */
-export async function releaseOnlineReservation(tx, line, { actorUserId, now }) {
+export async function releaseOnlineReservation(tx, line, options) {
+  return (await releaseOnlineStock(tx, line, options)).lineData;
+}
+
+// aceeași eliberare + câte bucăți au revenit efectiv online (0 = nu s-a putut restaura)
+export async function releaseOnlineStock(tx, line, { actorUserId, now }) {
   const lineData = {};
+  let releasedQty = 0;
 
   if (line.onlineReservationMode === "TRANSFERRED") {
     const qty = Math.max(0, (line.onlineReservedQty || 0) - (line.onlineReleasedQty || 0));
@@ -714,6 +782,7 @@ export async function releaseOnlineReservation(tx, line, { actorUserId, now }) {
     lineData.onlineReleasedAt = now;
 
     if (res.count === 1) {
+      releasedQty = qty;
       await writeEvent(tx, line, "ONLINE_STOCK_RELEASED", {
         before: { readyQty: product.readyQty, availability: product.availability },
         after: { readyQty: product.readyQty + qty, availability: "READY", releasedQty: qty },
@@ -750,6 +819,7 @@ export async function releaseOnlineReservation(tx, line, { actorUserId, now }) {
     lineData.onlineReleasedAt = now;
 
     if (res.count === 1) {
+      releasedQty = 1;
       await writeEvent(tx, line, "ONLINE_STOCK_RELEASED", {
         before: { availability: "SOLD_OUT", readyQty: forcedReadyQty },
         after: { availability: nextAvailability, readyQty: nextReadyQty, deferredRestored: deferred },
@@ -765,7 +835,7 @@ export async function releaseOnlineReservation(tx, line, { actorUserId, now }) {
     }
   }
 
-  return lineData;
+  return { lineData, releasedQty };
 }
 
 /*

@@ -37,6 +37,11 @@
 //   GET  /registrations/:id/cancellation-preview regula taxei / returului + ce se întâmplă cu inventarul
 //   POST /registrations/:id/cancel               Idempotency-Key; cause, reason, messageForVendor?, goodsAlreadyShipped
 //
+// Corecțiile recepției (linii deja recepționate; recepția inițială rămâne în istoric):
+//   GET  /inventory/:id/corrections                        cantități corectabile + istoric
+//   POST /inventory/:id/corrections                        Idempotency-Key; { quantity, reason: NOT_SENT|DAMAGED, note?, restockOnline? (doar NOT_SENT), confirmedReservedQty?, expectedReceivedQty?, expectedDamagedQty? }
+//   POST /inventory/:id/corrections/:correctionId/undo     Idempotency-Key; { note } - operațiunea inversă, o singură dată
+//
 // Returul către vendor:
 //   GET   /returns/candidates?registrationId=     ce poate pleca în retur
 //   GET   /returns?registrationId=&status=
@@ -106,6 +111,7 @@ import {
   receiveInventoryLine,
   unblockSale,
 } from "../services/artfestFairReceptionService.js";
+import { correctReception, getReceptionCorrections, undoReceptionCorrection } from "../services/artfestFairReceptionCorrectionService.js";
 import { createSale, getPosStatus, getSale, listSales, previewSale, scanBarcode, searchPosProducts, setSalesOpen } from "../services/artfestFairPosService.js";
 import { addPosProductStock, createPosProduct, listPosProductOwners } from "../services/artfestFairPosProductsService.js";
 import { buildPublicUrl, uploadToR2 } from "../services/r2Storage.js";
@@ -964,6 +970,41 @@ router.post(
       idempotencyKey: req.get("Idempotency-Key"),
       adminId: req.adminUser.id,
       photoPrefix: photoPrefix(),
+    });
+    res.json({ ok: true, ...result });
+  })
+);
+
+router.get(
+  "/inventory/:id/corrections",
+  handle(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json(await getReceptionCorrections({ id: req.params.id }));
+  })
+);
+
+router.post(
+  "/inventory/:id/corrections",
+  handle(async (req, res) => {
+    const result = await correctReception({
+      id: req.params.id,
+      body: req.body || {},
+      idempotencyKey: req.get("Idempotency-Key"),
+      adminId: req.adminUser.id,
+    });
+    res.json({ ok: true, ...result });
+  })
+);
+
+router.post(
+  "/inventory/:id/corrections/:correctionId/undo",
+  handle(async (req, res) => {
+    const result = await undoReceptionCorrection({
+      id: req.params.id,
+      correctionId: req.params.correctionId,
+      body: req.body || {},
+      idempotencyKey: req.get("Idempotency-Key"),
+      adminId: req.adminUser.id,
     });
     res.json({ ok: true, ...result });
   })

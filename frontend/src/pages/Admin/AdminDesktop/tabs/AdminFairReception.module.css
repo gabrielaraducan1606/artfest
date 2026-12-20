@@ -647,3 +647,69 @@
     min-height: 44px;
   }
 }
+
+/* ===================== Corectează recepția ===================== */
+
+.correctionSelect {
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+}
+
+.restockOption {
+  display: grid;
+  gap: 4px;
+}
+
+.reservationAlert {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-danger);
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.reservationAlert p,
+.reservationAlert ul {
+  margin: 0;
+}
+
+.reservationAlert ul {
+  padding-left: 18px;
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.correctionTag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-warning, var(--color-danger));
+}
+
+.history .correctionList {
+  gap: 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.correctionList li {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.correctionList li button {
+  justify-self: start;
+}
