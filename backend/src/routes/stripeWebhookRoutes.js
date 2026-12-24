@@ -1,4 +1,8 @@
 // src/routes/stripeWebhookRoutes.js
+import { createAiCreditPurchases } from "../services/ai/aiCreditPurchases.js";
+import { createAiCreditWallet } from "../services/ai/aiCreditWallet.js";
+import { createAiCreditPacks } from "../services/ai/aiCreditPacks.js";
+import { webhookSecrets } from "../config/localStripeTest.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { stripe } from "../lib/stripe.js";
@@ -33,6 +37,24 @@ import {
 } from "../services/orderPaymentGuards.js";
 
 import {
+  createOrderTransfer,
+  findOrderRefund,
+  OrderTransferBlockedError,
+} from "../services/orderFinance.js";
+import { notifyOwnStorePaymentConfirmed } from "../services/storefront/ownStoreOrderEmails.js";
+
+import {
+  alertAdmins,
+  applyFullRefund,
+} from "../services/orderRefundEffects.js";
+
+import {
+  chargeIdOfRefundEvent,
+  REFUND_EVENTS,
+  syncOrderRefunds,
+} from "../services/orderRefundSync.js";
+
+import {
   sendVendorDepositPaidEmail,
 } from "../lib/mailer.js";
 
@@ -46,28 +68,39 @@ import {
   computeVendorEarningForShipment,
 } from "./vendorOrdersRoutes.js";
 
+import {
+  subscriptionIdOfInvoice,
+  syncCheckoutSession,
+  syncStripeSubscription,
+} from "../payments/stripeSubscriptionSync.js";
+
+let aiCreditPurchasesInstance = null;
+const aiCreditPurchaseService = () =>
+  (aiCreditPurchasesInstance ||= createAiCreditPurchases({ db: prisma, stripe, wallet: createAiCreditWallet({ db: prisma }), packs: createAiCreditPacks({ db: prisma }) }));
+
 const router = Router();
 
-function stripeTsToDate(value, fallback = new Date()) {
-  return value ? new Date(value * 1000) : fallback;
-}
+const SUBSCRIPTION_INVOICE_EVENTS = new Set([
+  "invoice.paid",
+  "invoice.payment_succeeded",
+  "invoice.payment_failed",
+  "invoice.payment_action_required",
+  "invoice.voided",
+]);
+
+const SUBSCRIPTION_EVENTS = new Set([
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "customer.subscription.pending_update_applied",
+  "customer.subscription.pending_update_expired",
+]);
 
 function mergeMeta(oldMeta, nextMeta) {
   return {
     ...(oldMeta && typeof oldMeta === "object" ? oldMeta : {}),
     ...nextMeta,
   };
-}
-
-function mapStripeSubscriptionStatus(stripeStatus) {
-  if (stripeStatus === "trialing") return "active";
-  if (stripeStatus === "active") return "active";
-  if (stripeStatus === "past_due") return "past_due";
-  if (stripeStatus === "unpaid") return "unpaid";
-  if (stripeStatus === "canceled") return "canceled";
-  if (stripeStatus === "incomplete") return "pending";
-  if (stripeStatus === "incomplete_expired") return "expired";
-  return "active";
 }
 
 function isVendorCommissionInvoicePayment(obj) {
@@ -89,66 +122,6 @@ function getRequirementsDue(acct) {
     ...(acct.requirements?.currently_due || []),
     ...(acct.requirements?.past_due || []),
   ];
-}
-
-async function retrieveStripeSubscription(stripeSubscriptionId) {
-  return stripe.subscriptions.retrieve(stripeSubscriptionId, {
-    expand: ["latest_invoice", "default_payment_method"],
-  });
-}
-
-async function updateSubscriptionMeta(where, data, metaPatch) {
-  const existing = await prisma.vendorSubscription.findFirst({
-    where,
-    select: { id: true, meta: true },
-  });
-
-  if (!existing) return;
-
-  await prisma.vendorSubscription.update({
-    where: { id: existing.id },
-    data: {
-      ...data,
-      meta: mergeMeta(existing.meta, metaPatch),
-    },
-  });
-}
-
-async function syncStripeSubscription(stripeSub, extraMeta = {}) {
-  const stripeSubscriptionId = String(stripeSub.id || "");
-  if (!stripeSubscriptionId) return;
-
-  await updateSubscriptionMeta(
-    { stripeSubscriptionId },
-    {
-      status: mapStripeSubscriptionStatus(stripeSub.status),
-      endAt: stripeSub.current_period_end
-        ? stripeTsToDate(stripeSub.current_period_end)
-        : undefined,
-      trialStartsAt: stripeSub.trial_start ? stripeTsToDate(stripeSub.trial_start) : null,
-      trialEndsAt: stripeSub.trial_end ? stripeTsToDate(stripeSub.trial_end) : null,
-    },
-    {
-      stripeStatus: stripeSub.status,
-      cancelAtPeriodEnd: !!stripeSub.cancel_at_period_end,
-      canceledAt: stripeSub.canceled_at
-        ? stripeTsToDate(stripeSub.canceled_at).toISOString()
-        : null,
-      currentPeriodStart: stripeSub.current_period_start
-        ? stripeTsToDate(stripeSub.current_period_start).toISOString()
-        : null,
-      currentPeriodEnd: stripeSub.current_period_end
-        ? stripeTsToDate(stripeSub.current_period_end).toISOString()
-        : null,
-      trialStartsAt: stripeSub.trial_start
-        ? stripeTsToDate(stripeSub.trial_start).toISOString()
-        : null,
-      trialEndsAt: stripeSub.trial_end
-        ? stripeTsToDate(stripeSub.trial_end).toISOString()
-        : null,
-      ...extraMeta,
-    }
-  );
 }
 
 async function persistConnectAccountStatus(acct) {
@@ -208,7 +181,8 @@ async function getPaymentIntentChargeAndFee(pi) {
       : null);
 
   const chargeId = charge?.id || null;
-  let feeNet = 0;
+  // null = Stripe încă nu a calculat taxa (vezi requireStripeFee), NU zero
+  let feeNet = null;
 
   const balanceTransaction =
     typeof charge?.balance_transaction === "object"
@@ -225,120 +199,21 @@ async function getPaymentIntentChargeAndFee(pi) {
   return { paymentIntent, charge, chargeId, feeNet };
 }
 
-async function handleSubscriptionCheckoutCompleted(session) {
-  const vendorId = session?.metadata?.vendorId;
-  const planCode = session?.metadata?.planCode;
-  const period = session?.metadata?.period || "month";
-  const pendingId = session?.metadata?.pendingVendorSubscriptionId || null;
-  const stripeSubscriptionId = String(session.subscription || "");
-  const stripeCustomerId = String(session.customer || "");
+const FEE_RETRY_MS = [500, 1000, 1500, 2000];
 
-  if (!vendorId) throw new Error("missing_vendorId_metadata");
-  if (!planCode) throw new Error("missing_planCode_metadata");
-  if (!stripeSubscriptionId) throw new Error("missing_stripe_subscription_id");
-
-  const plan = await prisma.subscriptionPlan.findUnique({
-    where: { code: planCode },
-  });
-
-  if (!plan) throw new Error("subscription_plan_not_found");
-
-  const stripeSub = await retrieveStripeSubscription(stripeSubscriptionId);
-
-  const startAt = stripeTsToDate(
-    stripeSub.start_date || stripeSub.current_period_start,
-    new Date()
-  );
-
-  const trialStartsAt = stripeSub.trial_start ? stripeTsToDate(stripeSub.trial_start) : null;
-  const trialEndsAt = stripeSub.trial_end ? stripeTsToDate(stripeSub.trial_end) : null;
-
-  const endAt = stripeTsToDate(
-    stripeSub.current_period_end || stripeSub.trial_end,
-    trialEndsAt || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-  );
-
-  const status = mapStripeSubscriptionStatus(stripeSub.status);
-
-  await prisma.vendorSubscription.updateMany({
-    where: {
-      vendorId,
-      status: { in: ["active", "pending", "past_due", "unpaid"] },
-      ...(pendingId ? { id: { not: pendingId } } : {}),
-    },
-    data: {
-      status: "canceled",
-      endAt: new Date(),
-    },
-  });
-
-  const existingPending = pendingId
-    ? await prisma.vendorSubscription.findUnique({
-        where: { id: pendingId },
-      })
-    : null;
-
-  const data = {
-    vendorId,
-    planId: plan.id,
-    status,
-    startAt,
-    endAt,
-    trialDays: existingPending?.trialDays ?? plan.trialDays ?? null,
-    trialStartsAt,
-    trialEndsAt,
-    stripeCustomerId,
-    stripeSubscriptionId,
-    stripeCheckoutSessionId: String(session.id),
-    meta: mergeMeta(existingPending?.meta, {
-      activatedBy: "stripe_checkout_completed",
-      planCode,
-      period,
-      stripeStatus: stripeSub.status,
-      checkoutPaymentStatus: session.payment_status || null,
-      checkoutStatus: session.status || null,
-      stripeCheckoutSessionId: String(session.id),
-      stripeSubscriptionId,
-      stripeCustomerId,
-      cancelAtPeriodEnd: !!stripeSub.cancel_at_period_end,
-      trialStartsAt: trialStartsAt?.toISOString?.() || null,
-      trialEndsAt: trialEndsAt?.toISOString?.() || null,
-      currentPeriodStart: stripeSub.current_period_start
-        ? stripeTsToDate(stripeSub.current_period_start).toISOString()
-        : null,
-      currentPeriodEnd: stripeSub.current_period_end
-        ? stripeTsToDate(stripeSub.current_period_end).toISOString()
-        : null,
-    }),
-  };
-
-  if (pendingId) {
-    await prisma.vendorSubscription.update({
-      where: { id: pendingId },
-      data,
-    });
-  } else {
-    await prisma.vendorSubscription.create({ data });
+/**
+ * Taxa Stripe, obligatorie înainte de un transfer. Stripe o calculează după captură, deci poate lipsi când
+ * ajunge evenimentul: tratată ca zero, vânzătorul ar primi și taxa, iar transferul poate fi refuzat (din plată
+ * rămâne doar netul). Dacă tot lipsește, evenimentul eșuează și Stripe îl reia.
+ */
+async function requireStripeFee(chargeId, feeNet) {
+  if (feeNet != null) return feeNet;
+  for (const delay of FEE_RETRY_MS) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    const charge = await stripe.charges.retrieve(String(chargeId), { expand: ["balance_transaction"] });
+    if (charge.balance_transaction?.fee != null) return Math.abs(Number(charge.balance_transaction.fee)) / 100;
   }
-}
-
-async function handleCheckoutSessionExpired(session) {
-  const pendingId = session?.metadata?.pendingVendorSubscriptionId;
-
-  if (!pendingId) return;
-
-  await updateSubscriptionMeta(
-    { id: pendingId, status: "pending" },
-    {
-      status: "expired",
-      endAt: new Date(),
-    },
-    {
-      checkoutExpiredAt: new Date().toISOString(),
-      stripeCheckoutSessionId: String(session.id),
-      checkoutStatus: session.status || "expired",
-    }
-  );
+  throw new Error("stripe_fee_not_available");
 }
 
 async function handleOrderCheckoutCompleted(session) {
@@ -663,8 +538,9 @@ async function handleDepositPaymentIntentSucceeded(
    */
 
   const stripeFeeNet =
-    Number(
-      feeNet || 0
+    await requireStripeFee(
+      chargeId,
+      feeNet
     );
 
   const vendorTransferNet =
@@ -1127,7 +1003,7 @@ async function handleOrderPaymentIntentSucceeded(
    */
   const {
     chargeId,
-    feeNet,
+    feeNet: initialFeeNet,
   } =
     await getPaymentIntentChargeAndFee(
       pi
@@ -1198,6 +1074,27 @@ async function handleOrderPaymentIntentSucceeded(
     getOrderPaymentBlockReason({
       order,
     });
+
+  /*
+   * REVENIRE pe o plată deja marcată PAID: înainte de orice transfer, starea plății se recitește din
+   * Stripe. Rambursată între timp (anulare, Dashboard) -> doar se sincronizează, vânzătorii nu primesc bani.
+   */
+  const resumedCharge =
+    order.paidAt && order.stripeChargeId
+      ? await stripe.charges.retrieve(String(chargeId))
+      : null;
+
+  if (Number(resumedCharge?.amount_refunded || 0) > 0) {
+    await syncOrderRefunds({ prisma, stripe, chargeId: String(chargeId) });
+    console.warn("[order payment] plată deja rambursată -> niciun transfer:", orderId);
+    return;
+  }
+
+  // plată procesată deja, comandă anulată ulterior: rambursarea o decide anularea sau Admin, nu un
+  // eveniment Stripe retrimis
+  if (blockedAtRead && resumedCharge) {
+    throw new Error(`paid_order_cancelled_not_refunded:${blockedAtRead}`);
+  }
 
   if (blockedAtRead) {
     await refundBlockedOrderPayment({
@@ -1281,6 +1178,12 @@ async function handleOrderPaymentIntentSucceeded(
     }
   }
 
+  // site propriu: confirmarea plății cu identitatea magazinului (o singură dată, non-blocant)
+  await notifyOwnStorePaymentConfirmed({
+    orderId,
+    prisma,
+  });
+
   /*
    * ==========================================
    * CALCUL MARKETPLACE
@@ -1329,6 +1232,9 @@ async function handleOrderPaymentIntentSucceeded(
       "order_payment_amount_mismatch"
     );
   }
+
+  // plata e deja salvată ca PAID; abia transferurile așteaptă taxa
+  const feeNet = await requireStripeFee(chargeId, initialFeeNet);
 
   const vendorsWithFee =
     allocateStripeFee({
@@ -1615,15 +1521,23 @@ async function handleOrderPaymentIntentSucceeded(
      * source_transaction leagă
      * transferul de plata clientului.
      *
-     * idempotencyKey previne
-     * transferul dublu dacă Stripe
-     * retrimite webhook-ul.
+     * Intenția se salvează înainte de apel, sub blocarea comenzii
+     * (orderFinance.js): o rambursare sau o anulare începută oprește
+     * transferul, iar un transfer început oprește rambursarea.
      */
     const transfer =
       existingTransferId
         ? { id: String(existingTransferId) }
-        : await stripe.transfers.create(
-        {
+        : await createOrderTransfer({
+        prisma,
+        stripe,
+        order,
+        vendorId,
+        chargeId,
+        charge: resumedCharge,
+        idempotencyKey:
+          `order-transfer-${orderId}-${vendorId}-${pi.id}`,
+        params: {
           amount:
             amountCents,
 
@@ -1663,12 +1577,7 @@ async function handleOrderPaymentIntentSucceeded(
               ),
           },
         },
-
-        {
-          idempotencyKey:
-            `order-transfer-${orderId}-${vendorId}-${pi.id}`,
-        }
-      );
+      });
 
     /*
      * ==========================================
@@ -1708,6 +1617,12 @@ async function handleOrderPaymentIntentSucceeded(
             feeTotal: feeNet,
           }),
       });
+
+    // rambursarea integrală a început după transfer și a recuperat banii înainte să existe vânzarea
+    // în ledger: o anulăm acum, altfel vânzătorul ar datora comision pentru ea
+    if (await findOrderRefund(prisma, orderId, { scope: "FULL", status: { in: ["PENDING", "SUCCEEDED"] } })) {
+      await applyFullRefund({ prisma, orderId: String(orderId) });
+    }
 
     console.log(
       "[order payment] vendor transfer processed",
@@ -1831,7 +1746,7 @@ async function handleVendorCommissionInvoicePaymentSucceeded(pi) {
           stripeChargeId: chargeId ? String(chargeId) : null,
           stripeCustomerId: pi.customer ? String(pi.customer) : null,
           stripePaymentMethodId: pi.payment_method ? String(pi.payment_method) : null,
-          stripeFeeNet: feeNet,
+          stripeFeeNet: feeNet ?? 0,
           autoPay: enableAutoPay,
           paidAt: paidAt.toISOString(),
         }),
@@ -1863,179 +1778,29 @@ async function handleVendorCommissionInvoicePaymentSucceeded(pi) {
   });
 }
 
-async function handleSubscriptionInvoiceSucceeded(invoice) {
-  const stripeSubscriptionId = String(invoice.subscription || "");
-  if (!stripeSubscriptionId) return;
-
-  const stripeSub = await retrieveStripeSubscription(stripeSubscriptionId);
-
-  await syncStripeSubscription(stripeSub, {
-    lastInvoiceId: invoice.id,
-    lastPaymentAt: new Date().toISOString(),
-    billingReason: invoice.billing_reason || null,
-  });
-
-  const sub = await prisma.vendorSubscription.findFirst({
-    where: { stripeSubscriptionId },
-    include: {
-      plan: true,
-      vendor: {
-        include: {
-          billing: true,
-        },
-      },
-    },
-  });
-
-  if (!sub) return;
-
-  const amountGross = Number(invoice.amount_paid || 0) / 100;
-  const currency = String(invoice.currency || "ron").toUpperCase();
-  const paidAt = invoice.status_transitions?.paid_at
-    ? stripeTsToDate(invoice.status_transitions.paid_at)
-    : new Date();
-
-  await prisma.invoice.upsert({
-    where: {
-      provider_providerInvoiceId: {
-        provider: "STRIPE",
-        providerInvoiceId: String(invoice.id),
-      },
-    },
-    update: {
-      status: "PAID",
-      paidAt,
-      providerStatus: invoice.status || "paid",
-      providerPdfUrl: invoice.invoice_pdf || null,
-      paymentUrl: invoice.hosted_invoice_url || null,
-      stripePaymentIntentId: invoice.payment_intent
-        ? String(invoice.payment_intent)
-        : null,
-      stripePaymentStatus: invoice.status || "paid",
-      providerPayload: invoice,
-      providerSyncedAt: new Date(),
-      meta: {
-        stripeSubscriptionId,
-        billingReason: invoice.billing_reason || null,
-      },
-    },
-    create: {
-      vendorId: sub.vendorId,
-      direction: "PLATFORM_TO_VENDOR",
-      type: "SUBSCRIPTION",
-
-      provider: "STRIPE",
-      providerInvoiceId: String(invoice.id),
-      providerStatus: invoice.status || "paid",
-      providerPdfUrl: invoice.invoice_pdf || null,
-      providerPayload: invoice,
-      providerSyncedAt: new Date(),
-
-      number: invoice.number || String(invoice.id),
-      issueDate: invoice.created ? stripeTsToDate(invoice.created) : paidAt,
-      dueDate: invoice.due_date ? stripeTsToDate(invoice.due_date) : null,
-
-      currency,
-      totalNet: amountGross,
-      totalVat: 0,
-      totalGross: amountGross,
-
-      status: "PAID",
-      paidAt,
-
-      paymentUrl: invoice.hosted_invoice_url || null,
-      stripePaymentIntentId: invoice.payment_intent
-        ? String(invoice.payment_intent)
-        : null,
-      stripePaymentStatus: invoice.status || "paid",
-
-      clientName:
-        sub.vendor.billing?.companyName ||
-        sub.vendor.billing?.vendorName ||
-        sub.vendor.displayName ||
-        null,
-      clientEmail: sub.vendor.billing?.email || sub.vendor.email || null,
-      clientPhone: sub.vendor.billing?.phone || sub.vendor.phone || null,
-      clientAddress: sub.vendor.billing?.address || sub.vendor.address || null,
-
-      meta: {
-        stripeSubscriptionId,
-        stripeCustomerId: invoice.customer ? String(invoice.customer) : null,
-        billingReason: invoice.billing_reason || null,
-        planCode: sub.plan?.code || null,
-        planName: sub.plan?.name || null,
-      },
-
-      lines: {
-        create: [
-          {
-            type: "SUBSCRIPTION",
-            description: `Abonament ${sub.plan?.name || sub.plan?.code || ""}`,
-            quantity: 1,
-            unitNet: amountGross,
-            vatRate: 0,
-            totalNet: amountGross,
-            totalVat: 0,
-            totalGross: amountGross,
-            vendorId: sub.vendorId,
-          },
-        ],
-      },
-    },
-  });
-}
-
-async function handleSubscriptionInvoiceFailed(invoice) {
-  const stripeSubscriptionId = String(invoice.subscription || "");
-  if (!stripeSubscriptionId) return;
-
-  await updateSubscriptionMeta(
-    { stripeSubscriptionId },
-    { status: "past_due" },
-    {
-      lastInvoiceId: invoice.id,
-      lastPaymentFailedAt: new Date().toISOString(),
-      billingReason: invoice.billing_reason || null,
-    }
-  );
-}
-
-async function handleSubscriptionUpdated(stripeSub) {
-  await syncStripeSubscription(stripeSub, {
-    subscriptionUpdatedAt: new Date().toISOString(),
-  });
-}
-
-async function handleSubscriptionDeleted(stripeSub) {
-  await updateSubscriptionMeta(
-    { stripeSubscriptionId: String(stripeSub.id) },
-    {
-      status: "canceled",
-      endAt: new Date(),
-    },
-    {
-      stripeStatus: stripeSub.status,
-      canceledAt: new Date().toISOString(),
-      cancelAtPeriodEnd: !!stripeSub.cancel_at_period_end,
-    }
-  );
-}
-
 router.post("/", async (req, res) => {
   const sig = req.headers["stripe-signature"];
-  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  // secretul din .env; doar în mediul local DEV verificat și cel scris de `npm run stripe:listen`
+  const secrets = webhookSecrets();
 
-  if (!secret) {
+  if (!secrets.length) {
     return res.status(500).json({ error: "stripe_webhook_secret_missing" });
   }
 
   let event;
+  let lastError;
 
-  try {
-    event = stripe.webhooks.constructEvent(req.body, sig, secret);
-  } catch (err) {
-    console.error("[stripe webhook] signature fail:", err?.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
+  for (const secret of secrets) {
+    try {
+      event = stripe.webhooks.constructEvent(req.body, sig, secret);
+      break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (!event) {
+    console.error("[stripe webhook] signature fail:", lastError?.message);
+    return res.status(400).send(`Webhook Error: ${lastError?.message}`);
   }
 
   /*
@@ -2064,6 +1829,14 @@ router.post("/", async (req, res) => {
   }
 
   try {
+    // achizițiile de credite AI (services/ai/aiCreditPurchases.js): doar sesiunile / plățile lor;
+    // orice alt eveniment își continuă drumul neschimbat
+    const aiCredit = await aiCreditPurchaseService().handleStripeEvent(event);
+    if (aiCredit.handled) {
+      await markStripeEventCompleted({ prisma, eventId: event.id });
+      return res.json({ received: true });
+    }
+
     if (
   event.type ===
   "checkout.session.completed"
@@ -2083,7 +1856,7 @@ router.post("/", async (req, res) => {
     session.mode ===
     "subscription"
   ) {
-    await handleSubscriptionCheckoutCompleted(
+    await syncCheckoutSession(
       session
     );
   } else if (
@@ -2120,7 +1893,7 @@ router.post("/", async (req, res) => {
       session
     );
   } else {
-    await handleCheckoutSessionExpired(
+    await syncCheckoutSession(
       session
     );
   }
@@ -2151,26 +1924,38 @@ router.post("/", async (req, res) => {
   } else if (
     pi?.metadata?.orderId
   ) {
-    await handleOrderPaymentIntentSucceeded(
-      pi
-    );
+    try {
+      await handleOrderPaymentIntentSucceeded(
+        pi
+      );
+    } catch (error) {
+      // comanda se rambursează: vânzătorii nu mai primesc bani, iar reluarea evenimentului nu ajută
+      if (!(error instanceof OrderTransferBlockedError && error.code === "refund_exists")) {
+        await alertAdmins({
+          prisma,
+          orderId: String(pi.metadata.orderId),
+          key: "payment_incomplete",
+          body: "Plata cu cardul a fost încasată, dar procesarea ei nu s-a finalizat. Vezi „Plăți neprelucrate” în Comenzi.",
+        });
+        throw error;
+      }
+      console.warn("[order payment] comandă în rambursare -> niciun transfer:", pi.metadata.orderId);
+    }
   }
 }
 
-    if (event.type === "invoice.payment_succeeded") {
-      await handleSubscriptionInvoiceSucceeded(event.data.object);
+    if (REFUND_EVENTS.has(event.type)) {
+      const refundedChargeId = chargeIdOfRefundEvent(event.data.object);
+      if (refundedChargeId) await syncOrderRefunds({ prisma, stripe, chargeId: refundedChargeId });
     }
 
-    if (event.type === "invoice.payment_failed") {
-      await handleSubscriptionInvoiceFailed(event.data.object);
+    // starea se recitește din Stripe, deci ordinea și repetarea evenimentelor nu contează
+    if (SUBSCRIPTION_INVOICE_EVENTS.has(event.type)) {
+      await syncStripeSubscription(subscriptionIdOfInvoice(event.data.object));
     }
 
-    if (event.type === "customer.subscription.updated") {
-      await handleSubscriptionUpdated(event.data.object);
-    }
-
-    if (event.type === "customer.subscription.deleted") {
-      await handleSubscriptionDeleted(event.data.object);
+    if (SUBSCRIPTION_EVENTS.has(event.type)) {
+      await syncStripeSubscription(event.data.object.id);
     }
 
     if (event.type === "account.updated") {

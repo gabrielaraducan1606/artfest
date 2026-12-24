@@ -1,3 +1,4 @@
+import { isServiceInMarketplace } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
@@ -99,7 +100,8 @@ router.post("/store-reviews", authRequired, async (req, res) => {
       !service ||
       !service.isActive ||
       service.status !== "ACTIVE" ||
-      !service.vendor?.isActive
+      !service.vendor?.isActive ||
+      !(await isServiceInMarketplace(prisma, service.id))
     ) {
       return res.status(404).json({ error: "service_not_found_or_inactive" });
     }
@@ -275,6 +277,10 @@ router.get("/store-reviews", async (req, res) => {
 
     if (!serviceId) {
       return res.status(400).json({ error: "invalid_service_id" });
+    }
+    // magazin exclusiv independent / în evaluare: fără recenzii publice în marketplace
+    if (!(await isServiceInMarketplace(prisma, serviceId))) {
+      return res.status(404).json({ error: "store_not_found" });
     }
 
     const where = {

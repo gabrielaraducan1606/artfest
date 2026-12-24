@@ -26,6 +26,9 @@ import ProductPhotoUploader from "../../../../components/ProductPhotoUploader/Pr
 import { useProductImageQueue, useQueueFormImagesSync } from "../../../../lib/productImages/useProductImageQueue.js";
 import styles from "../components/css/ProductModal.module.css";
 import ProductGpsrSection from "./ProductModal/components/ProductGpsrSection.jsx";
+import StoreCategoryPicker from "../../../../features/storeCategories/StoreCategoryPicker.jsx";
+import { useStoreCategorySelection } from "../../../../features/storeCategories/useStoreCategorySelection.js";
+import { isIndependentStore } from "../../../../features/storeCategories/storeCategoriesLogic.js";
 
 // IMPORTURI CONSTANTE – la fel ca în ProductModal
 import {
@@ -572,6 +575,9 @@ function SingleTagComboField({
 
 /* ====== Component principal: ProductEditModal ====== */
 export default function ProductEditModal({ open, onClose, productId, onSaved }) {
+  // categoriile individuale ale magazinului (Pro / Business) + „Categorii Artfest” ascunse la INDEPENDENT_ONLY
+  const storeCategories = useStoreCategorySelection({ productId, enabled: Boolean(open && productId) });
+  const hideArtfestCategory = isIndependentStore(storeCategories.marketplaceStatus);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -1211,6 +1217,13 @@ export default function ProductEditModal({ open, onClose, productId, onSaved }) 
         /* noop */
       }
 
+      // categoriile individuale: separat, după produs (o eroare nu anulează salvarea produsului)
+      try {
+        await storeCategories.save(productId);
+      } catch {
+        window.alert("Produsul a fost salvat, dar categoriile magazinului nu. Încearcă din nou.");
+      }
+
       onSaved?.(updated);
     } catch (e) {
       const msg =
@@ -1221,7 +1234,7 @@ export default function ProductEditModal({ open, onClose, productId, onSaved }) 
     } finally {
       setSaving(false);
     }
-  }, [saving, validate, productId, form, onSaved]);
+  }, [saving, validate, productId, form, onSaved, storeCategories]);
 
   // PASTE (URL text)
  const onPaste = useCallback(
@@ -1357,22 +1370,29 @@ export default function ProductEditModal({ open, onClose, productId, onSaved }) 
                 <option value="EUR">EUR</option>
               </select>
 
-              <label className={styles.label} htmlFor="edit-category">
-                Categorie
-              </label>
-              <select
-                id="edit-category"
-                className={styles.input}
-                value={form.category}
-                onChange={onField("category")}
-              >
-                <option value="">(fără)</option>
-                {cats.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
+              {/* INDEPENDENT_ONLY: ascunsă; valoarea existentă se trimite neschimbată */}
+              {hideArtfestCategory ? null : (
+                <>
+                  <label className={styles.label} htmlFor="edit-category">
+                    Categorie
+                  </label>
+                  <select
+                    id="edit-category"
+                    className={styles.input}
+                    value={form.category}
+                    onChange={onField("category")}
+                  >
+                    <option value="">(fără)</option>
+                    {cats.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              <StoreCategoryPicker selection={storeCategories} />
 
               <label className={styles.label} htmlFor="edit-color">
                 Culoare principală

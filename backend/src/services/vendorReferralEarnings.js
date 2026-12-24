@@ -28,7 +28,7 @@
  *
  * Semantică IMPORTANTĂ, cerută explicit: pentru own-sale NU există un
  * "câștig" plătit separat - vendorul își vinde propriul produs, iar
- * singurul avantaj e comisionul Artfest REDUS (VENDOR_REFERRAL_OWN_SALE_COMMISSION_BPS
+ * singurul avantaj e comisionul Artfest REDUS (ownOrdersBps al planului
  * în loc de comisionul standard al planului). De aceea funcțiile de
  * mai jos NU întorc un "earningNet" ca la referral, ci un "benefitAmount" =
  * diferența (comisionul standard - comisionul redus efectiv reținut),
@@ -40,9 +40,10 @@
 import { prisma } from "../db.js";
 import {
   computeVendorEarningForShipment,
-  getActivePlanForVendor,
 } from "../routes/vendorOrdersRoutes.js";
+import { loadEffectivePlanResolver } from "./effectivePlan.js";
 import { computeCommissionBreakdown } from "./commissionCalc.js";
+import { sumRefundsByShipment } from "./refundLedger.js";
 import { collectionReferralItems, isOwnCollectionItem } from "./shipmentCommissionGroups.js";
 
 /*
@@ -101,6 +102,7 @@ export function computeOwnSaleBenefit({
   vatRate,
   standardCommissionBps,
   actualCommissionNet,
+  platformDiscountRule,
 }) {
   const subtotalGross =
     Number(commissionBaseGross || 0) -
@@ -115,6 +117,7 @@ export function computeOwnSaleBenefit({
     platformDiscountAmount: platformDiscountGross,
     commissionBps: standardCommissionBps,
     vatFraction,
+    platformDiscountRule,
   });
 
   return (
@@ -122,6 +125,12 @@ export function computeOwnSaleBenefit({
       (standardBreakdown.platformNet - Number(actualCommissionNet || 0)) * 100
     ) / 100
   );
+}
+
+// cât din vânzare a rămas după retururile parțiale (1 = nimic returnat)
+function keptShareOf(sale, refund) {
+  const total = Number(sale?.itemsNet || 0);
+  return refund && total > 0 ? Math.max(0, total + Number(refund.itemsNet || 0)) / total : 1;
 }
 
 /*
@@ -151,6 +160,7 @@ export function computeCollectionOwnSaleFigures({
     platformDiscountAmount: platformDiscountGross,
     commissionBps: Number(ownSaleCommissionBps || 0),
     vatFraction,
+    platformDiscountRule: base?.platformDiscountRule,
   });
 
   return {
@@ -164,6 +174,7 @@ export function computeCollectionOwnSaleFigures({
       vatRate,
       standardCommissionBps,
       actualCommissionNet: base?.actualCommissionNet,
+      platformDiscountRule: base?.platformDiscountRule,
     }),
   };
 }
@@ -342,7 +353,7 @@ export async function getVendorReferralEstimatedEarnings(referrerVendorId) {
         : earning.commissionNet;
 
       estimatedEarningsAmount +=
-        (Number(base || 0) * commissionBpsSnapshot) / 10000;
+        (Math.max(0, Number(base || 0)) * commissionBpsSnapshot) / 10000;
     } catch {
       /*
        * Shipment fără iteme încă / date incomplete - îl sărim, nu
@@ -432,11 +443,7 @@ export async function listVendorReferralAttributedOrders({
     },
   });
 
-  const refundByShipmentId = new Map(
-    refunds
-      .filter((r) => r?.meta?.refShipmentId)
-      .map((r) => [r.meta.refShipmentId, r])
-  );
+  const refundByShipmentId = sumRefundsByShipment(refunds);
 
   const items = [];
 
@@ -458,7 +465,7 @@ export async function listVendorReferralAttributedOrders({
       ? Number(confirmed.earningNet || 0) + Number(refund?.earningNet || 0)
       : null;
 
-    let earningStatus = confirmed ? (refund ? "REVERSED" : "CONFIRMED") : "PENDING";
+    let earningStatus = confirmed ? (refund?.isFull ? "REVERSED" : "CONFIRMED") : "PENDING";
 
     if (!confirmed && !NON_ESTIMABLE_SHIPMENT_STATUSES.has(shipment.status)) {
       try {
@@ -475,8 +482,9 @@ export async function listVendorReferralAttributedOrders({
         eligibleItemsNet = Number(
           (collectionBase ? collectionBase.itemsNet : live.itemsNet) || 0
         );
-        artfestCommissionNet = Number(
-          (collectionBase ? collectionBase.platformNet : live.commissionNet) || 0
+        artfestCommissionNet = Math.max(
+          0,
+          Number((collectionBase ? collectionBase.platformNet : live.commissionNet) || 0)
         );
         earningNet =
           Math.round(((artfestCommissionNet * bps) / 10000) * 100) / 100;
@@ -632,8 +640,7 @@ export async function listVendorOwnSaleAttributedOrders({
 
   const total = await prisma.shipment.count({ where });
 
-  const plan = await getActivePlanForVendor(vendorId);
-  const standardCommissionBps = Number(plan?.commissionBps || 0);
+  const planAt = await loadEffectivePlanResolver([vendorId]);
 
   const refunds = await prisma.vendorEarningEntry.findMany({
     where: { vendorId, type: "REFUND" },
@@ -645,17 +652,18 @@ export async function listVendorOwnSaleAttributedOrders({
     },
   });
 
-  const refundByShipmentId = new Map(
-    refunds
-      .filter((r) => r?.meta?.refShipmentId)
-      .map((r) => [r.meta.refShipmentId, r])
-  );
+  const refundByShipmentId = sumRefundsByShipment(refunds);
 
   const items = [];
 
   for (const shipment of shipments) {
     const confirmed = shipment.vendorEarningEntry;
     const refund = confirmed ? refundByShipmentId.get(shipment.id) : null;
+
+    // comisionul standard al planului de la data comenzii, nu al celui curent
+    let standardCommissionBps =
+      confirmed?.meta?.planCommissionBps ??
+      planAt(vendorId, shipment.order?.createdAt || shipment.createdAt).artfestOrdersBps;
 
     let eligibleItemsNet = confirmed
       ? Number(confirmed.itemsNet || 0) + Number(refund?.itemsNet || 0)
@@ -670,7 +678,7 @@ export async function listVendorOwnSaleAttributedOrders({
       ? Number(confirmed.vendorNet || 0) + Number(refund?.vendorNet || 0)
       : null;
 
-    let earningStatus = confirmed ? (refund ? "REVERSED" : "CONFIRMED") : "PENDING";
+    let earningStatus = confirmed ? (refund?.isFull ? "REVERSED" : "CONFIRMED") : "PENDING";
 
     /*
      * Beneficiu (economie de comision), NU un câștig plătit separat -
@@ -685,8 +693,10 @@ export async function listVendorOwnSaleAttributedOrders({
       shipment.vendorReferralCommissionOverrideBps || 0
     );
 
-    if (confirmed && !refund) {
+    if (confirmed && !refund?.isFull) {
       const meta = confirmed.meta || {};
+      // retur parțial: beneficiul rămâne pe partea păstrată de client
+      const keptShare = keptShareOf(confirmed, refund);
       // VendorCollection per item: valori + beneficiu DOAR pe itemii din colecție
       const collectionOwnSale = meta.vendorCollectionOwnSaleBase;
 
@@ -698,12 +708,14 @@ export async function listVendorOwnSaleAttributedOrders({
           standardCommissionBps,
         });
 
-        eligibleItemsNet = figures.itemsNet;
-        artfestCommissionNet = figures.commissionNet;
-        vendorNet = figures.vendorNet;
+        if (!refund) {
+          eligibleItemsNet = figures.itemsNet;
+          artfestCommissionNet = figures.commissionNet;
+          vendorNet = figures.vendorNet;
+        }
       }
 
-      benefitAmount = collectionOwnSale
+      const fullBenefit = collectionOwnSale
         ? computeOwnSaleBenefit({
             ...collectionOwnSale,
             vatRate: meta.vatRate,
@@ -716,7 +728,9 @@ export async function listVendorOwnSaleAttributedOrders({
             vatRate: meta.vatRate,
             standardCommissionBps,
             actualCommissionNet: confirmed.commissionNet,
+            platformDiscountRule: meta.platformDiscountRule,
           });
+      benefitAmount = Math.round(fullBenefit * keptShare * 100) / 100;
     } else if (confirmed && refund) {
       benefitAmount = 0;
     }
@@ -728,6 +742,7 @@ export async function listVendorOwnSaleAttributedOrders({
           shipmentId: shipment.id,
         });
 
+        standardCommissionBps = live.planCommissionBps;
         eligibleItemsNet = Number(live.itemsNet || 0);
         artfestCommissionNet = Number(live.commissionNet || 0);
         vendorNet = Number(live.vendorNet || 0);
@@ -758,6 +773,7 @@ export async function listVendorOwnSaleAttributedOrders({
               vatRate: live.vatRate,
               standardCommissionBps,
               actualCommissionNet: live.commissionNet,
+              platformDiscountRule: live.platformDiscountRule,
             });
       } catch {
         earningStatus = "UNAVAILABLE";
@@ -871,8 +887,10 @@ export async function getVendorOwnSaleAttributedTotals(vendorId) {
 export async function getVendorOwnSaleConfirmedTotals(vendorId) {
   const ownSaleShipments = await prisma.shipment.findMany({
     where: { vendorId, vendorReferralOwnSaleAttributedAt: { not: null } },
-    select: { id: true, vendorReferralCommissionOverrideBps: true },
+    select: { id: true, createdAt: true, vendorReferralCommissionOverrideBps: true },
   });
+
+  const placedAtByShipmentId = new Map(ownSaleShipments.map((s) => [s.id, s.createdAt]));
 
   const ownSaleBpsByShipmentId = new Map(
     ownSaleShipments.map((s) => [s.id, Number(s.vendorReferralCommissionOverrideBps || 0)])
@@ -884,7 +902,7 @@ export async function getVendorOwnSaleConfirmedTotals(vendorId) {
     return { ordersCount: 0, salesAmount: 0, confirmedBenefitAmount: 0 };
   }
 
-  const [saleEntries, refundEntries, plan] = await Promise.all([
+  const [saleEntries, refundEntries, planAt] = await Promise.all([
     prisma.vendorEarningEntry.findMany({
       where: {
         vendorId,
@@ -902,19 +920,13 @@ export async function getVendorOwnSaleConfirmedTotals(vendorId) {
 
     prisma.vendorEarningEntry.findMany({
       where: { vendorId, type: "REFUND" },
-      select: { meta: true },
+      select: { meta: true, itemsNet: true },
     }),
 
-    getActivePlanForVendor(vendorId),
+    loadEffectivePlanResolver([vendorId]),
   ]);
 
-  const standardCommissionBps = Number(plan?.commissionBps || 0);
-
-  const reversedShipmentIds = new Set(
-    refundEntries
-      .map((r) => r?.meta?.refShipmentId)
-      .filter((id) => id && ownSaleShipmentIds.has(id))
-  );
+  const refundByShipmentId = sumRefundsByShipment(refundEntries);
 
   const confirmedOrderIds = new Set();
   let salesAmount = 0;
@@ -925,11 +937,17 @@ export async function getVendorOwnSaleConfirmedTotals(vendorId) {
      * Reversat -> nu păstrează niciun beneficiu confirmat, la fel ca
      * la referral (unde vânzarea+refund-ul netuiesc la ~0).
      */
-    if (reversedShipmentIds.has(entry.shipmentId)) continue;
+    const refund = refundByShipmentId.get(entry.shipmentId);
+    if (refund?.isFull) continue;
+    const keptShare = keptShareOf(entry, refund);
 
     confirmedOrderIds.add(entry.orderId);
 
     const meta = entry.meta || {};
+
+    const standardCommissionBps =
+      meta.planCommissionBps ??
+      planAt(vendorId, placedAtByShipmentId.get(entry.shipmentId)).artfestOrdersBps;
 
     // VendorCollection per item: vânzări + beneficiu DOAR pe itemii din colecție
     if (meta.vendorCollectionOwnSaleBase) {
@@ -940,20 +958,21 @@ export async function getVendorOwnSaleConfirmedTotals(vendorId) {
         standardCommissionBps,
       });
 
-      salesAmount += figures.itemsNet;
-      confirmedBenefitAmount += figures.benefitAmount;
+      salesAmount += figures.itemsNet * keptShare;
+      confirmedBenefitAmount += figures.benefitAmount * keptShare;
       continue;
     }
 
-    salesAmount += Number(entry.itemsNet || 0);
+    salesAmount += Number(entry.itemsNet || 0) * keptShare;
 
-    confirmedBenefitAmount += computeOwnSaleBenefit({
+    confirmedBenefitAmount += keptShare * computeOwnSaleBenefit({
       commissionBaseGross: meta.commissionBaseGross,
       platformDiscountGross: meta.platformDiscountGross,
       vendorDiscountGross: meta.vendorDiscountGross,
       vatRate: meta.vatRate,
       standardCommissionBps,
       actualCommissionNet: entry.commissionNet,
+      platformDiscountRule: meta.platformDiscountRule,
     });
   }
 
@@ -983,9 +1002,6 @@ export async function getVendorOwnSaleEstimatedBenefit(vendorId) {
 
   if (!pendingShipments.length) return 0;
 
-  const plan = await getActivePlanForVendor(vendorId);
-  const standardCommissionBps = Number(plan?.commissionBps || 0);
-
   let estimatedBenefitAmount = 0;
 
   for (const shipment of pendingShipments) {
@@ -994,6 +1010,8 @@ export async function getVendorOwnSaleEstimatedBenefit(vendorId) {
         vendorId: shipment.vendorId,
         shipmentId: shipment.id,
       });
+
+      const standardCommissionBps = live.planCommissionBps;
 
       // VendorCollection per item: beneficiul DOAR pe itemii din colecție
       if (live.vendorCollectionOwnSaleBase) {
@@ -1012,6 +1030,7 @@ export async function getVendorOwnSaleEstimatedBenefit(vendorId) {
         vatRate: live.vatRate,
         standardCommissionBps,
         actualCommissionNet: live.commissionNet,
+        platformDiscountRule: live.platformDiscountRule,
       });
     } catch {
       /*

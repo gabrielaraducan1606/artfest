@@ -7,7 +7,7 @@
 // Câmpuri folosite (backend: GET /api/admin/orders/:id și GET /api/admin/orders):
 //  Shipment: influencerId, referrerVendorId, referrerVendorReferralCodeSnapshot
 //            ("COLLECTION:<slug>" = colecție), vendorReferralCommissionOverrideBps
-//            (own-sale 5%), campaignId (campanie legacy)
+//            (own-sale), campaignId (campanie legacy)
 //  ShipmentItem: vendorCollectionSlugSnapshot / vendorCollectionIdSnapshot,
 //            discountCodeId / discountCodeText
 
@@ -21,9 +21,9 @@ const isCollectionMarker = (shipment) =>
 
 export const SHIPMENT_SOURCE_LABELS = Object.freeze({
   DIRECT: "Direct",
-  OWN_SALE: "Own sale 5%",
+  OWN_SALE: "Own sale",
   VENDOR_REFERRAL: "Vendor referral",
-  VENDOR_COLLECTION_OWN_SALE: "VendorCollection (own sale 5%)",
+  VENDOR_COLLECTION_OWN_SALE: "VendorCollection (own sale)",
   VENDOR_COLLECTION_REFERRAL: "VendorCollection (referral)",
   INFLUENCER: "Influencer",
   INFLUENCER_CODE: "Influencer (cod de reducere)",

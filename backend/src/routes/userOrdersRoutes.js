@@ -15,9 +15,11 @@ import { findOrderCancelAwbBlock } from "../couriers/awb/activeAwbGuard.js";
 import {
   restoreStockFromItems,
 } from "../services/stockRestore.js";
+import { LOCK_TX, lockOrder } from "../services/orderFinance.js";
 import {
   refundCardOrderFully,
 } from "../services/orderRefundService.js";
+import { customerRefundStatus } from "../services/orderPaymentBlock.js";
 import {
   DEPOSIT_BLOCK_MESSAGES,
   DepositPaymentBlockedError,
@@ -27,6 +29,7 @@ import {
   expirePendingDepositsForOrder,
 } from "../services/depositInvalidation.js";
 import {
+  cardPaymentDeadline,
   guardUnpaidCardCancellation,
   isCardPaymentExpiredOrder,
   isUnpaidCardOrder,
@@ -363,6 +366,11 @@ function computeOrderPaymentState(
       isPaid,
 
     canRetryPayment,
+    // termenul de plată afișat clientului: doar când regula de expirare e activă (null în DRY_RUN / inactivă)
+    paymentDeadline:
+      canRetryPayment
+        ? cardPaymentDeadline(order)?.toISOString() || null
+        : null,
   };
 }
 
@@ -1138,6 +1146,10 @@ router.get(
               paymentState
                 .canRetryPayment,
 
+            paymentDeadline:
+              paymentState
+                .paymentDeadline,
+
             stripeCheckoutSessionId:
               order
                 .stripeCheckoutSessionId ||
@@ -1766,9 +1778,20 @@ router.get(
           paymentState
             .canRetryPayment,
 
+        paymentDeadline:
+          paymentState
+            .paymentDeadline,
+
         paidAt:
           order.paidAt ||
           null,
+
+        // rambursarea plății cu cardul: SUCCEEDED | PENDING | REVIEW | null
+        refundStatus:
+          await customerRefundStatus(
+            prisma,
+            order
+          ),
 
         stripeCheckoutSessionId:
           order
@@ -2474,7 +2497,7 @@ ${line}` : line,
       order: fresh,
       actor: `client:${userId}`,
       metaKind: "user_cancel_refund",
-      keyPrefix: "user-cancel-refund",
+      source: "CUSTOMER",
       prisma,
     });
 
@@ -2485,7 +2508,7 @@ ${line}` : line,
         );
       }
 
-      return { status: "REFUNDED" };
+      return { status: result.body?.refundStatus === "pending" ? "PROCESSING" : "REFUNDED" };
     }
 
     await appendAdminNote(
@@ -2641,6 +2664,9 @@ export async function cancelOwnOrder({
   try {
     await prisma.$transaction(
       async (tx) => {
+        // pe rând cu transferul din webhook și cu rambursarea
+        await lockOrder(tx, o.id);
+
         /*
          * Schimbăm condiționat shipment-urile.
          * Astfel doar prima anulare reușește.
@@ -2715,7 +2741,8 @@ export async function cancelOwnOrder({
             status: "CANCELLED",
           },
         });
-      }
+      },
+      LOCK_TX
     );
   } catch (error) {
     console.error(
@@ -2814,6 +2841,8 @@ export async function cancelOwnOrder({
   const message =
     refund.status === "REFUNDED"
       ? "Comanda a fost anulată, iar plata cu cardul a fost rambursată. Suma ajunge în cont în funcție de banca emitentă."
+      : refund.status === "PROCESSING"
+      ? "Comanda a fost anulată, iar rambursarea plății cu cardul a fost inițiată și este în curs de procesare."
       : refund.status === "PENDING"
       ? "Comanda a fost anulată. Rambursarea plății cu cardul nu a putut fi finalizată automat; echipa Artfest o va procesa manual."
       : null;

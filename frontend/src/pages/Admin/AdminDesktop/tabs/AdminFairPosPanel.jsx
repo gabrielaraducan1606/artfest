@@ -38,6 +38,8 @@ import {
 } from "./adminFairPos.js";
 import PosCameraScanner from "./PosCameraScanner.jsx";
 import { AddProductDialog, PosSearchDialog, ProductsDialog } from "./PosProductTools.jsx";
+import { PosReservedOnline } from "./PosReservedOnline.jsx";
+import { reservedInfoOf } from "./posReservedOnline.js";
 import { ReceiveDialog } from "./AdminFairReceptionPanel.jsx";
 import { downloadLabelsPdf } from "../../../Vendor/Fair/fairInventory.js";
 import { SaleReturnModal, SaleVoidModal } from "./AdminFairSaleReturn.jsx";
@@ -165,6 +167,13 @@ function SalePanel({ salesOpen, inventory }) {
   const [pendingScans, setPendingScans] = useState(0);
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState("");
+  // bucăți rezervate online (catalogul /cadou) pentru produsele scanate / din coș
+  const [reservedInfo, setReservedInfo] = useState([]);
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const rememberReserved = useCallback((info) => {
+    if (!info) return;
+    setReservedInfo((list) => [info, ...list.filter((x) => x.inventoryItemId !== info.inventoryItemId)].slice(0, 5));
+  }, []);
   const scanRef = useRef(null);
   // o cheie per coș + metodă: retry / dublu click => aceeași vânzare pe server
   const keyRef = useRef({ signature: "", key: "" });
@@ -245,7 +254,29 @@ function SalePanel({ salesOpen, inventory }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [signature, state.cart.length]);
+  }, [signature, state.cart.length, previewNonce]);
+
+  // preview: produse blocate de rezervări online => panoul „Rezervat online” cu rezervările afectate
+  useEffect(() => {
+    for (const p of preview?.problems || []) {
+      if ((p.reasons || []).includes("reserved_online")) rememberReserved(reservedInfoOf(p));
+    }
+  }, [preview, rememberReserved]);
+
+  useEffect(() => {
+    if (state.lastSale) setReservedInfo([]);
+  }, [state.lastSale]);
+
+  function handleReleased(entry, reservation, result) {
+    setReservedInfo((list) => list.filter((x) => x.inventoryItemId !== entry.inventoryItemId));
+    setPreviewNonce((n) => n + 1);
+    dispatch({
+      type: "NOTICE",
+      message: result?.canceled
+        ? `„${entry.title}” a fost eliberat; rezervarea ${reservation.reference} nu mai avea alte cadouri și a fost anulată. Anunță clientul. Scanează din nou produsul.`
+        : `„${entry.title}” a fost scos din rezervarea ${reservation.reference}. Anunță clientul (rezervarea e marcată „de comunicat”). Scanează din nou produsul.`,
+    });
+  }
 
   /*
    * O scanare = conținutul câmpului la Enter (sau Tab, dacă scannerul e setat cu Tab la final).
@@ -277,6 +308,7 @@ function SalePanel({ salesOpen, inventory }) {
       }
       const rejected = scanRejectMessage(cartRef.current, res.item);
       dispatch({ type: "SCANNED", item: res.item });
+      rememberReserved(reservedInfoOf(res.item));
       // din fișă: eticheta are alt preț => prețul final ca preț efectiv (fără retipărire)
       if (!rejected && effectivePriceCents && res.item.requiresPrice) {
         dispatch({ type: "SET_PRICE", inventoryItemId: res.item.inventoryItemId, value: (effectivePriceCents / 100).toFixed(2).replace(".", ",") });
@@ -489,6 +521,12 @@ function SalePanel({ salesOpen, inventory }) {
             {state.error}
           </div>
         )}
+        <PosReservedOnline
+          entries={reservedInfo}
+          busy={state.busy}
+          onReleased={handleReleased}
+          onDismiss={(id) => setReservedInfo((list) => list.filter((x) => x.inventoryItemId !== id))}
+        />
         {notFoundCode && (
           <div className={styles.notFoundBox}>
             <span className={shared.subtle}>Codul scanat nu devine cod AF și nu se asociază cu niciun produs.</span>

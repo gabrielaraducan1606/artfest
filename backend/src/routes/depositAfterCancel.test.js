@@ -149,6 +149,7 @@ function makeFakeDb() {
     },
 
     $transaction: async (cb) => cb(db),
+    $queryRaw: async () => [], // blocarea comenzii (services/orderFinance.js)
   };
 
   return db;

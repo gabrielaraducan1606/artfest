@@ -18,6 +18,7 @@
  * consolidat aici fără să depășească masiv pragul de mărime.
  */
 
+import { meterAiRoute } from "../services/ai/aiCreditMetering.js";
 import { Router } from "express";
 
 import {
@@ -377,6 +378,8 @@ Schema exactă a răspunsului:
 router.post(
   "/price-calculator/turn",
   costProfitAiAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("price_calculator_turn"),
   async (req, res) => {
     try {
       const message = String(
@@ -905,6 +908,8 @@ Schema exactă a răspunsului:
 router.post(
   "/costing/analyze-image",
   costProfitAiAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("costing_analyze_image"),
   async (req, res) => {
     try {
       const images = normalizeImageUrls(

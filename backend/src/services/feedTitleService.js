@@ -28,6 +28,7 @@ import {
   getColorLabel,
   getMaterialLabel,
 } from "../constants/productMerchantAttributes.js";
+import { aiResponsesCreate } from "./ai/aiUsageContext.js";
 
 export const FEED_TITLE_VERSION = "feed-title-v2";
 export const FEED_TITLE_MAX_LENGTH = 100;
@@ -223,7 +224,7 @@ export async function generateFeedTitle(product, { siblings = [], openai = defau
   });
 
   try {
-    const response = await openai.responses.create({
+    const response = await aiResponsesCreate(openai, "feed_title", {
       model,
       temperature: 0.2,
       text: { format: { type: "json_object" } },

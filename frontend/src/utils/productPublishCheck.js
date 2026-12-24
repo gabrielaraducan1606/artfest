@@ -174,7 +174,7 @@ function issue(code, message, target) {
   return { code, message, target };
 }
 
-function checkBasics(form, { knownCategories }, errors, recommendations) {
+function checkBasics(form, { knownCategories, artfestCategoryOptional = false }, errors, recommendations) {
   const images = Array.isArray(form.images) ? form.images.filter(Boolean) : [];
   if (!images.length) {
     errors.push(issue("IMAGES_MISSING", "Adaugă cel puțin o fotografie a produsului.", publishTarget("images")));
@@ -209,7 +209,10 @@ function checkBasics(form, { knownCategories }, errors, recommendations) {
   }
 
   const category = trimmed(form.category);
-  if (!category) {
+  // magazin INDEPENDENT_ONLY: categoria Artfest e opțională (aceeași regulă ca marketplaceCategoryRequired din backend)
+  if (!category && artfestCategoryOptional) {
+    // nimic: produsul se organizează prin categoriile individuale ale magazinului
+  } else if (!category) {
     errors.push(issue("CATEGORY_MISSING", "Alege o categorie pentru produs.", publishTarget("category")));
   } else if (knownCategories && !knownCategories.has(category)) {
     errors.push(
@@ -541,7 +544,14 @@ function dedupeIssues(list) {
  */
 export function checkProductForPublish(
   form = {},
-  { knownCategories = null, existingPublished = false, vendorGpsr = null, isNewProduct = false, samedayShipping = false } = {}
+  {
+    knownCategories = null,
+    existingPublished = false,
+    vendorGpsr = null,
+    isNewProduct = false,
+    samedayShipping = false,
+    artfestCategoryOptional = false,
+  } = {}
 ) {
   const draft = form && typeof form === "object" ? form : {};
   const categories =
@@ -555,7 +565,7 @@ export function checkProductForPublish(
   const errors = [];
   const recommendations = [];
 
-  checkBasics(draft, { knownCategories: categories }, errors, recommendations);
+  checkBasics(draft, { knownCategories: categories, artfestCategoryOptional }, errors, recommendations);
 
   if (!PUBLISH_ORDER_MODES.includes(rawMode)) {
     errors.push(issue("ORDER_MODE_INVALID", "Alege cum se comandă produsul.", publishTarget("mode")));

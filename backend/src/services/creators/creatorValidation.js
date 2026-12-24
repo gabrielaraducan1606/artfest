@@ -53,7 +53,7 @@ export function slugify(value) {
 }
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/;
-const RESERVED_SLUGS = new Set(["admin", "api", "creatori", "influencer", "nou", "noi", "configurare", "oferte", "artfest"]);
+const RESERVED_SLUGS = new Set(["admin", "api", "creatori", "influencer", "nou", "noi", "configurare", "oferte", "artfest", "colaborari"]);
 
 export function validateSlug(value) {
   const slug = String(value || "").trim().toLowerCase();

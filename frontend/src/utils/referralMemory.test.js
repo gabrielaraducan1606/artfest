@@ -518,7 +518,7 @@ const INF = "teo-31b637";
 
 // payload-ul cererii de ofertă (quoteApi: ...getReferralCheckoutFields()), fără timestamp-uri
 const payloadOf = (memory) => {
-  const f = memory.getCheckoutFields();
+  const { influencerCollectionReferralAt: _at, ...f } = memory.getCheckoutFields();
   return { ...f, referralCodes: f.referralCodes.map((e) => e.code), vendorCollectionSlugs: f.vendorCollectionSlugs.map((e) => e.slug) };
 };
 

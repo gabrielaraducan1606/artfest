@@ -328,7 +328,7 @@ export default function AccountPage() {
             <span className={styles.bannerSub}>
               Următorul pas:{" "}
               {onboarding.nextStep === "selectServices"
-                ? "Alege servicii"
+                ? "Creează magazinul"
                 : onboarding.nextStep === "profile"
                 ? "Completează profilul"
                 : "Continuă setup"}

@@ -1,0 +1,259 @@
+/*
+ * Creditele AI din antetul mov al Asistentului Artfest.
+ * Bara: o suprafață DESCHISĂ (text închis pe alb, contrast AA), compactă, cu soldul și cele două butoane.
+ * Detaliile: panou suspendat sub bară (nu împinge conversația), cu derulare proprie și înălțime limitată,
+ * ca zona de conversație și câmpul de mesaj să rămână accesibile.
+ */
+.panel {
+  position: relative;
+  margin-top: 8px;
+  color: #1f2937;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: auto;
+  touch-action: auto;
+  user-select: text;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.12);
+}
+
+.balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 6px 0 0;
+  border: 0;
+  background: none;
+  color: #1f2937;
+  font: inherit;
+  cursor: pointer;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+.balance:focus-visible,
+.actionButton:focus-visible,
+.buyButton:focus-visible,
+.closeButton:focus-visible,
+.pack:focus-within {
+  outline: 2px solid #5b21b6;
+  outline-offset: 2px;
+}
+.balanceIcon { color: #6d28d9; flex: none; }
+.balanceLabel { color: #4b5563; white-space: nowrap; }
+.balanceValue { font-size: 15px; font-weight: 700; color: #111827; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chevron { color: #4b5563; flex: none; }
+
+.actions { display: inline-flex; gap: 6px; flex: none; }
+.actionButton,
+.buyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.actionButton { border: 1px solid #d1d5db; background: #ffffff; color: #374151; }
+.actionButton:hover { background: #f3f4f6; }
+.buyButton { border: 1px solid #5b21b6; background: #5b21b6; color: #ffffff; }
+.buyButton:hover { background: #4c1d95; }
+
+/* mesajul de stare (credite insuficiente, revenirea din plată) */
+.notice {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1f2937;
+  border-left: 4px solid #b45309;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.12);
+}
+.noticeOk { border-left-color: #047857; }
+.noticeLink { padding: 0; border: 0; background: none; color: #5b21b6; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+/* detaliile: panou suspendat */
+.details {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: min(60vh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #1f2937;
+  box-shadow: 0 12px 28px rgba(17, 24, 39, 0.22);
+  display: grid;
+  gap: 12px;
+}
+.detailsHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.detailsTitle { margin: 0; font-size: 14px; font-weight: 700; color: #111827; }
+.closeButton { min-height: 28px; padding: 0 8px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; color: #374151; font: inherit; cursor: pointer; }
+
+.groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.group { margin: 0; padding: 10px; border-radius: 10px; background: #f5f3ff; display: grid; gap: 4px; min-width: 0; }
+.groupTitle { margin: 0 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: #5b21b6; }
+.row { display: flex; justify-content: space-between; gap: 8px; margin: 0; }
+.row dt { color: #4b5563; }
+.row dd { margin: 0; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; text-align: right; }
+
+.info { margin: 0; color: #374151; }
+.infoList { margin: 0; padding-left: 18px; color: #374151; display: grid; gap: 2px; }
+
+.prices summary {
+  cursor: pointer;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  color: #111827;
+}
+.priceTable { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.priceTable th, .priceTable td { padding: 6px 4px; border-top: 1px solid #e5e7eb; text-align: left; vertical-align: top; }
+.priceTable th { font-weight: 500; color: #374151; }
+.priceTable td { text-align: right; font-weight: 600; color: #111827; white-space: nowrap; }
+.priceSource { margin: 4px 0 0; font-size: 12px; color: #4b5563; }
+
+.free { margin: 0; padding: 8px 10px; border-radius: 8px; background: #ecfdf5; color: #065f46; }
+
+@media (max-width: 520px) {
+  .bar { flex-wrap: wrap; }
+  .balance { flex-basis: 100%; }
+  .actions { width: 100%; }
+  .actionButton, .buyButton { flex: 1 1 0; justify-content: center; }
+  .groups { grid-template-columns: 1fr; }
+  .details { max-height: 55vh; }
+}
+
+/* tema întunecată: aceeași structură, suprafață închisă cu text deschis */
+:global(html[data-theme="dark"]) .bar,
+:global(html[data-theme="dark"]) .details,
+:global(html[data-theme="dark"]) .notice { background: #1f1f23; color: #f3f4f6; border-color: #3f3f46; }
+:global(html[data-theme="dark"]) .balance,
+:global(html[data-theme="dark"]) .balanceValue,
+:global(html[data-theme="dark"]) .detailsTitle,
+:global(html[data-theme="dark"]) .row dd,
+:global(html[data-theme="dark"]) .prices summary,
+:global(html[data-theme="dark"]) .priceTable td { color: #f9fafb; }
+:global(html[data-theme="dark"]) .balanceLabel,
+:global(html[data-theme="dark"]) .chevron,
+:global(html[data-theme="dark"]) .row dt,
+:global(html[data-theme="dark"]) .info,
+:global(html[data-theme="dark"]) .infoList,
+:global(html[data-theme="dark"]) .priceTable th,
+:global(html[data-theme="dark"]) .priceSource { color: #d1d5db; }
+:global(html[data-theme="dark"]) .group { background: #2e2640; }
+:global(html[data-theme="dark"]) .groupTitle,
+:global(html[data-theme="dark"]) .balanceIcon,
+:global(html[data-theme="dark"]) .noticeLink { color: #c4b5fd; }
+:global(html[data-theme="dark"]) .actionButton,
+:global(html[data-theme="dark"]) .closeButton { background: #27272a; color: #f3f4f6; border-color: #52525b; }
+:global(html[data-theme="dark"]) .buyButton { background: #7c3aed; border-color: #7c3aed; }
+:global(html[data-theme="dark"]) .priceTable th,
+:global(html[data-theme="dark"]) .priceTable td { border-top-color: #3f3f46; }
+:global(html[data-theme="dark"]) .free { background: #064e3b; color: #d1fae5; }
+
+/* ---------- „Adaugă credite AI” ---------- */
+.overlay { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 16px; background: rgba(15, 18, 25, 0.55); }
+.dialog {
+  width: min(600px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  box-sizing: border-box;
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 16px;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dialogHead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.dialogTitle { margin: 0; font-size: 19px; color: #111827; }
+.dialogLead { margin: 2px 0 0; color: #4b5563; }
+
+.packGrid { margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; min-width: 0; }
+.packGrid legend { padding: 0; margin-bottom: 8px; font-weight: 700; color: #111827; }
+.pack {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  border: 2px solid #e5e7eb;
+  border-radius: 14px;
+  cursor: pointer;
+  background: #ffffff;
+  min-width: 0;
+}
+.pack:hover { border-color: #c4b5fd; }
+.pack input { position: absolute; opacity: 0; pointer-events: none; }
+.packSelected { border-color: #5b21b6; background: #f5f3ff; }
+.packCheck { position: absolute; top: 10px; right: 10px; color: #5b21b6; }
+.packCredits { font-size: 22px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+.packName { font-weight: 600; color: #374151; overflow-wrap: anywhere; }
+.packPrice { font-size: 16px; font-weight: 700; color: #111827; }
+.packUnit { font-size: 12px; color: #4b5563; }
+
+.summary { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: #f9fafb; border: 1px solid #e5e7eb; }
+.summaryRow { display: flex; justify-content: space-between; gap: 12px; margin: 0; }
+.summaryRow dt { color: #4b5563; }
+.summaryRow dd { margin: 0; font-weight: 600; color: #111827; text-align: right; }
+.summaryTotal dd { font-size: 18px; font-weight: 800; }
+
+.terms { margin: 0; padding-left: 18px; color: #374151; display: grid; gap: 2px; }
+.blocked { margin: 0; padding: 10px 12px; border-radius: 10px; background: #fffbeb; color: #78350f; border: 1px solid #fcd34d; }
+.error { margin: 0; padding: 10px 12px; border-radius: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+.dialogActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.primary, .secondary { min-height: 42px; padding: 0 18px; border-radius: 10px; font: inherit; font-weight: 700; cursor: pointer; }
+.primary { border: 1px solid #5b21b6; background: #5b21b6; color: #fff; }
+.primary:disabled { background: #a78bfa; border-color: #a78bfa; cursor: not-allowed; }
+.secondary { border: 1px solid #d1d5db; background: #fff; color: #374151; }
+
+.history { margin: 0; padding: 0; list-style: none; display: grid; }
+.historyItem { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid #e5e7eb; min-width: 0; }
+.historyItem:first-child { border-top: 0; }
+.historyTitle { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; color: #111827; }
+.historyDate { font-size: 12px; color: #4b5563; }
+.amount { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: #047857; }
+.amountMinus { color: #b91c1c; }
+
+:global(html[data-theme="dark"]) .dialog { background: #1f1f23; color: #f3f4f6; }
+:global(html[data-theme="dark"]) .dialogTitle,
+:global(html[data-theme="dark"]) .packCredits,
+:global(html[data-theme="dark"]) .packPrice,
+:global(html[data-theme="dark"]) .summaryRow dd,
+:global(html[data-theme="dark"]) .historyTitle,
+:global(html[data-theme="dark"]) .packGrid legend { color: #f9fafb; }
+:global(html[data-theme="dark"]) .dialogLead,
+:global(html[data-theme="dark"]) .packName,
+:global(html[data-theme="dark"]) .packUnit,
+:global(html[data-theme="dark"]) .summaryRow dt,
+:global(html[data-theme="dark"]) .terms,
+:global(html[data-theme="dark"]) .historyDate { color: #d1d5db; }
+:global(html[data-theme="dark"]) .pack { background: #27272a; border-color: #3f3f46; }
+:global(html[data-theme="dark"]) .packSelected { background: #2e2640; border-color: #a78bfa; }
+:global(html[data-theme="dark"]) .packCheck { color: #c4b5fd; }
+:global(html[data-theme="dark"]) .summary { background: #27272a; border-color: #3f3f46; }
+:global(html[data-theme="dark"]) .secondary { background: #27272a; color: #f3f4f6; border-color: #52525b; }
+:global(html[data-theme="dark"]) .historyItem { border-top-color: #3f3f46; }
+:global(html[data-theme="dark"]) .amount { color: #6ee7b7; }
+:global(html[data-theme="dark"]) .amountMinus { color: #fca5a5; }

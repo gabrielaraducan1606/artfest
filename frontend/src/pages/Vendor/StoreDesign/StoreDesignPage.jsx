@@ -13,8 +13,8 @@ import { VENDOR_SUBSCRIPTION_URL } from "../../../config/vendorNavigation.js";
 
 /*
  * „Design magazin” - prezentarea serviciilor de personalizare realizate de
- * echipa Artfest. Serviciile sunt SEPARATE de abonamente (disponibile și
- * pentru BASIC). Nu există editor vizual: pagina nu are niciun control
+ * echipa Artfest. Serviciile sunt SEPARATE de abonamente; publicarea pe
+ * domeniu propriu cere însă un abonament activ. Pagina nu are niciun control
  * care să pretindă că salvează, publică sau comandă ceva.
  */
 export default function StoreDesignPage() {
@@ -41,10 +41,10 @@ export default function StoreDesignPage() {
             ) : view.state === "active" ? (
               <>
                 Planul tău actual: <strong>{view.planName}</strong>. Serviciile de
-                personalizare sunt disponibile pentru toate planurile, inclusiv BASIC.
+                personalizare sunt opționale și se plătesc separat, o singură dată.
               </>
             ) : (
-              <>Serviciile de personalizare sunt disponibile pentru toate planurile, inclusiv BASIC.</>
+              <>Serviciile de personalizare sunt opționale și se plătesc separat, o singură dată.</>
             )}
           </p>
         </div>

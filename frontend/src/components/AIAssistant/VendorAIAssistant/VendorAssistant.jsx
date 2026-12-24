@@ -51,6 +51,16 @@ import VendorProductWizard, {
   getMissingFields,
 } from "./components/VendorProductWizard.jsx";
 import VendorProductBatchWizard from "./components/VendorProductBatchWizard.jsx";
+import CreditConfirmationCard from "./components/CreditConfirmationCard.jsx";
+import AiCreditsAssistantPanel from "../../../features/aiCredits/AiCreditsAssistantPanel.jsx";
+import { reportAiCreditsNeeded } from "../../../features/aiCredits/aiCreditsEvents.js";
+import {
+  CREDIT_CANCELLED_MESSAGE,
+  CREDIT_EXPIRED_MESSAGE,
+  creditConfirmationContext,
+  creditConfirmationFromResult,
+  isCreditConfirmationExpired,
+} from "./creditConfirmationView.js";
 import {
   detectVendorIntent,
   detectVendorQuoteOfferIntent,
@@ -205,6 +215,13 @@ import {
   applyRecommendedPrice as applyPersistedRecommendedPrice,
   recalculateProductsBatch,
 } from "../../../pages/Vendor/CostsProfit/productCostingApi.js";
+import { useStoreCategorySelection } from "../../../features/storeCategories/useStoreCategorySelection.js";
+import {
+  artfestCategoryFromAi,
+  isIndependentStore,
+  storeCategoryErrorMessage,
+} from "../../../features/storeCategories/storeCategoriesLogic.js";
+import { persistFormStoreCategories } from "../../../features/storeCategories/persistStoreCategories.js";
 
 /* =========================================================
    Configurare
@@ -1223,6 +1240,80 @@ const [
   setWizardPublishing,
 ] = useState(false);
 
+/*
+ * Categoriile individuale ale magazinului (Pro / Business) în wizard-ul de
+ * creare: același magazin ca la publicare (resolveVendorStoreSlug); pe Basic
+ * selectorul e doar informativ (backend 403), pentru INDEPENDENT_ONLY
+ * categoria Artfest nu e cerută. Se salvează DUPĂ crearea produsului.
+ */
+const [
+  wizardStoreServiceId,
+  setWizardStoreServiceId,
+] = useState(null);
+
+/*
+ * Magazin INDEPENDENT_ONLY: analiza AI NU completează categoria Artfest (câmp
+ * ascuns): produsele existente își păstrează valoarea, cele noi rămân fără.
+ * Statutul vine din /api/vendors/me/services (marketplaceStatus), pentru
+ * același magazin ca la publicare; o eroare = comportamentul obișnuit.
+ */
+const defaultStoreIndependentRef = useRef(null);
+
+async function resolveDefaultStoreIndependence() {
+  if (defaultStoreIndependentRef.current != null) {
+    return defaultStoreIndependentRef.current;
+  }
+
+  try {
+    const [catalog, services] = await Promise.all([
+      api("/api/vendor/catalog/products"),
+      api("/api/vendors/me/services"),
+    ]);
+    const slug = catalog?.defaultStoreSlug || catalog?.stores?.[0]?.slug || null;
+    const store = (catalog?.stores || []).find((item) => item.slug === slug);
+    const service = (services?.items || []).find((item) => item.id === store?.id);
+
+    if (!service) return false;
+
+    defaultStoreIndependentRef.current = isIndependentStore(service.marketplaceStatus);
+  } catch {
+    return false;
+  }
+
+  return defaultStoreIndependentRef.current;
+}
+
+const wizardStoreCategories =
+  useStoreCategorySelection({
+    serviceId: wizardStoreServiceId,
+    enabled:
+      activeVendorView === "product-wizard" &&
+      Boolean(wizardStoreServiceId),
+  });
+
+useEffect(() => {
+  if (activeVendorView !== "product-wizard" || wizardStoreServiceId) {
+    return undefined;
+  }
+
+  let alive = true;
+
+  api("/api/vendor/catalog/products")
+    .then((data) => {
+      if (!alive) return;
+      const slug = data?.defaultStoreSlug || data?.stores?.[0]?.slug || null;
+      const store = (data?.stores || []).find((s) => s.slug === slug);
+      if (store?.id) setWizardStoreServiceId(store.id);
+    })
+    .catch(() => {
+      // fără magazin rezolvat: selectorul nu apare; publicarea raportează separat
+    });
+
+  return () => {
+    alive = false;
+  };
+}, [activeVendorView, wizardStoreServiceId]);
+
 const [
   wizardPublishError,
   setWizardPublishError,
@@ -1231,6 +1322,16 @@ const [
 const [
   wizardPublishSuccess,
   setWizardPublishSuccess,
+] = useState(null);
+
+/*
+ * Confirmarea costului în credite AI (creditConfirmationView.js): apare
+ * doar când serverul răspunde resultType "credit_confirmation" - azi
+ * niciodată (AI_CREDITS_CONFIRM_ACTIONS oprit pe server).
+ */
+const [
+  creditConfirmation,
+  setCreditConfirmation,
 ] = useState(null);
 
 /*
@@ -2804,6 +2905,13 @@ const [
 
       setChatEditingProduct(saved);
 
+      // categoriile individuale (Pro / Business), după produs; o eroare nu anulează salvarea
+      const storeCategoriesResult = await persistFormStoreCategories(id, chatEditDraft);
+
+      if (storeCategoriesResult.error) {
+        setChatEditSaveError(storeCategoriesResult.error);
+      }
+
       setChatEditSaveSuccess({
         productId: id,
         title: saved?.title || title,
@@ -3626,6 +3734,7 @@ if (resetBatch) {
     setIsSubmitting(true);
 
     try {
+      await resolveDefaultStoreIndependence();
       const { analysis, imageUrls } =
         await analyzeVendorProduct({
           images: uploadedImages,
@@ -3635,7 +3744,9 @@ if (resetBatch) {
         analysis?.title &&
           `Titlu sugerat: ${analysis.title}`,
 
-        analysis?.category &&
+        // magazin independent: categoria Artfest nu se propune
+        defaultStoreIndependentRef.current !== true &&
+          analysis?.category &&
           `Categorie: ${getCanonicalLabel("category", analysis.category)}`,
 
         analysis?.materialMain &&
@@ -3692,9 +3803,12 @@ if (resetBatch) {
           analysis?.description ||
           current.description,
 
-        category:
-          analysis?.category ||
-          current.category,
+        category: artfestCategoryFromAi({
+          current: current.category,
+          suggested: analysis?.category,
+          independent: defaultStoreIndependentRef.current === true,
+          onlyIfEmpty: false,
+        }),
 
         materialMain:
           analysis?.materialMain ||
@@ -4115,10 +4229,26 @@ if (resetBatch) {
     setCostingCommandResults(null);
     setCostingCommandResultsTotal(0);
     setCostingDisambiguation(null);
+    setCreditConfirmation(null);
   }
 
   function processCostingCommandResult(result) {
     clearCostingCommandUiState();
+
+    // acțiune AI taxabilă: mesajul cu costul se afișează mai jos, ca de obicei,
+    // iar butoanele Confirmă / Anulează apar sub conversație
+    const creditOffer = creditConfirmationFromResult(result);
+    if (creditOffer) setCreditConfirmation(creditOffer);
+
+    // acțiunea nu a rulat: fără credite sau portofel neverificabil -> panoul de credite (mesaj + cumpărare)
+    if (result?.resultType === "credits_unavailable") {
+      const temporary = result.credits?.reason === "ai_credits_temporarily_unavailable";
+      reportAiCreditsNeeded(temporary ? 503 : 409, {
+        error: temporary ? "ai_credits_temporarily_unavailable" : "ai_credits_unavailable",
+        message: result.message,
+        available: result.credits?.available,
+      });
+    }
 
     /*
      * ACTIONABLE RECOMMENDATIONS (VENDOR_INSIGHTS) - prezent DOAR
@@ -4657,6 +4787,62 @@ if (resetBatch) {
     }
 
     return handleCostingAssistantCommand(text);
+  }
+
+  /*
+   * Confirmă acțiunea taxabilă: retrimite ACELAȘI mesaj cu jetonul semnat de
+   * server. Serverul verifică utilizatorul, mesajul și costul curent - dacă
+   * prețul s-a schimbat, cere din nou confirmarea.
+   */
+  async function handleConfirmCreditAction() {
+    const offer = creditConfirmation;
+    if (!offer || costingCommandBusy) return;
+
+    setCreditConfirmation(null);
+
+    if (isCreditConfirmationExpired(offer)) {
+      addMessage(createMessage("assistant", CREDIT_EXPIRED_MESSAGE));
+      return;
+    }
+
+    setCostingCommandBusy(true);
+
+    try {
+      const result = await sendCopilotAsk({
+        message: offer.pendingMessage,
+        history,
+        currentPage: effectivePage,
+        currentEntity: resolvedCurrentEntity,
+        conversationContext: creditConfirmationContext(
+          {
+            ...(toGenericConversationContext() || {}),
+            lastCategory: topicTracking.lastCategory,
+            topicChangeStreak: topicTracking.topicChangeStreak,
+          },
+          offer
+        ),
+      });
+
+      if (result?.handled) {
+        processCostingCommandResult(result);
+      } else {
+        addMessage(createMessage("assistant", "Nu am putut continua acțiunea. Încearcă din nou."));
+      }
+    } catch (err) {
+      addMessage(
+        createMessage(
+          "assistant",
+          err instanceof Error ? err.message : "Nu am putut continua acțiunea."
+        )
+      );
+    } finally {
+      setCostingCommandBusy(false);
+    }
+  }
+
+  function handleCancelCreditAction() {
+    setCreditConfirmation(null);
+    addMessage(createMessage("assistant", CREDIT_CANCELLED_MESSAGE));
   }
 
   async function handleCostingDisambiguationSelect(
@@ -7675,9 +7861,13 @@ if (
         analysis?.description ||
         current.description,
 
-      category:
-        analysis?.category ||
-        current.category,
+      // INDEPENDENT_ONLY: categoria Artfest rămâne exact cum era (fără completare din AI)
+      category: artfestCategoryFromAi({
+        current: current.category,
+        suggested: analysis?.category,
+        independent: defaultStoreIndependentRef.current === true,
+        onlyIfEmpty: false,
+      }),
 
       materialMain:
         analysis?.materialMain ||
@@ -7803,6 +7993,7 @@ if (
       "analysis"
     );
 
+    await resolveDefaultStoreIndependence();
     const {
       analysis,
       imageUrls,
@@ -8318,10 +8509,25 @@ async function handlePublishProductFromWizard() {
       }
     }
 
+    // categoriile individuale (Pro / Business): după creare; un eșec nu anulează produsul
+    let storeCategoriesWarning = null;
+
+    if (wizardStoreCategories.dirty) {
+      try {
+        await wizardStoreCategories.save(created.id);
+      } catch (err) {
+        storeCategoriesWarning = storeCategoryErrorMessage(
+          err,
+          "Nu am putut salva categoriile magazinului pentru acest produs."
+        );
+      }
+    }
+
     setWizardPublishSuccess({
       productId: created.id,
       title: created.title || draft.title,
       costingWarning,
+      storeCategoriesWarning,
     });
 
     addMessage(
@@ -8761,6 +8967,7 @@ async function handleAnalyzeGroupProducts(
       const group = targetGroups[index];
 
       try {
+        await resolveDefaultStoreIndependence();
         const { analysis, imageUrls } =
           await analyzeVendorProduct({
             images: group.images,
@@ -9370,6 +9577,7 @@ async function handleAnalyzeGroupEditorProduct() {
       "analysis"
     );
 
+    await resolveDefaultStoreIndependence();
     const { analysis, imageUrls } =
       await analyzeVendorProduct({
         images: imagesToAnalyze,
@@ -10635,6 +10843,8 @@ function handleResetBatch() {
               >
                 Produse, comenzi și magazinul tău
               </p>
+              {/* creditele AI centralizate aici: sold, consum, istoric, cumpărare (doar dacă portofelul e activat) */}
+              <AiCreditsAssistantPanel refreshKey={messages.length} />
             </header>
 
             <div
@@ -10695,6 +10905,9 @@ function handleResetBatch() {
     }
     onPublish={
       handlePublishProductFromWizard
+    }
+    storeCategories={
+      wizardStoreCategories
     }
     publishing={
       wizardPublishing
@@ -11021,6 +11234,13 @@ function handleResetBatch() {
         )}
       </div>
     )}
+
+    <CreditConfirmationCard
+      confirmation={creditConfirmation}
+      busy={costingCommandBusy}
+      onConfirm={handleConfirmCreditAction}
+      onCancel={handleCancelCreditAction}
+    />
 
     {costingDisambiguation &&
       (costingDisambiguation.products ? (

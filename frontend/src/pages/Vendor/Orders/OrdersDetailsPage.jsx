@@ -20,6 +20,8 @@ import VendorReturnRequestsSection from "./VendorReturnRequestsSection.jsx";
 import AwbPanel from "./components/AwbPanel.jsx";
 import { AWB_GENERATION_ENABLED, COURIER_SOON_SHORT } from "../../../config/features.js";
 import { isArtfestLabel } from "./utils/awbPanelLogic.js";
+import { salesChannelLabel } from "./salesChannelView.js";
+import VendorInvoiceActions from "../../../components/Invoicing/VendorInvoiceActions.jsx";
 
 // curierat centralizat: fără programarea ridicării; „Generează AWB” duce la
 // secțiunea „Livrare” (AwbPanel, #awb) cu previzualizarea datelor expedierii
@@ -847,6 +849,11 @@ const contactPerson =
 
         <h1 className={styles.h1}>
           Comanda <code>{order.orderNumber || order.shortId || order.id}</code>
+          {salesChannelLabel(order.salesChannel) && (
+            <span className={styles.badge} title="Canalul de vânzare" style={{ marginLeft: 8, fontSize: "0.6em", verticalAlign: "middle" }}>
+              {salesChannelLabel(order.salesChannel)}
+            </span>
+          )}
         </h1>
 
         <div className={styles.headerActions}>
@@ -1023,6 +1030,13 @@ const contactPerson =
               {addr.county && <div>{addr.county}</div>}
             </div>
           </div>
+
+          {String(addr.notes || "").trim() && (
+            <div className={styles.kv} data-testid="customer-notes">
+              <span>Observații client</span>
+              <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{String(addr.notes).trim()}</div>
+            </div>
+          )}
 
           <div className={styles.kv}>
             <span>Creată</span>
@@ -1650,6 +1664,12 @@ const contactPerson =
       <section className={styles.card}>
         <h3>Calcul financiar</h3>
 
+        {vf?.isPartiallyRefunded && (
+          <div className={styles.muted} role="status" style={{ marginBottom: 10 }}>
+            Retur parțial: baza de calcul, comisionul net și netul magazinului sunt afișate după scăderea
+            produselor returnate. Celelalte valori descriu comanda inițială.
+          </div>
+        )}
         {vf?.isReversed && (
           <div
             role="status"
@@ -1842,13 +1862,12 @@ const contactPerson =
 
               {hasPlatformPromotionCost && (
                 <div>
-                  Parte din costul promoției dedusă din comision:{" "}
+                  Reducere suportată de Artfest:{" "}
                   <strong>{formatMoney(vf.platformSubsidyAmount)}</strong>
                   <div className={styles.muted}>
-                    Partea din reducerea finanțată de Artfest pe care
-                    Artfest o acoperă din comisionul calculat (sumă fără
-                    TVA; restul reducerii e deja reflectat în baza de
-                    calcul redusă).
+                    {Number(vf.commissionNet) < 0
+                      ? "Reducerea finanțată de Artfest depășește comisionul. Diferența (comisionul net negativ) ți se scade din următoarele comisioane."
+                      : "Suma, fără TVA, scăzută din comisionul calculat pentru reducerea finanțată de Artfest."}
                   </div>
                 </div>
               )}
@@ -2242,7 +2261,7 @@ function InvoiceModal({ order, onClose, onSaved }) {
     };
   }
 
-  async function handleSaveAndSend() {
+  async function handleSaveAndSend(action = "issue") {
     if (!invoice) return;
     setSaving(true);
     setErr("");
@@ -2254,9 +2273,16 @@ function InvoiceModal({ order, onClose, onSaved }) {
         },
         body: JSON.stringify({
           invoice,
-          sendEmail: true,
+          sendEmail: action === "issue",
+          action,
         }),
       });
+
+      if (res?.draft) {
+        setInvoice((prev) => ({ ...prev, status: "DRAFT", editable: true, issued: false }));
+        setErr("Ciorna a fost salvată. Factura nu este încă emisă.");
+        return;
+      }
 
       if (res?.pdfUrl) {
         window.open(res.pdfUrl, "_blank");
@@ -2613,6 +2639,10 @@ function InvoiceModal({ order, onClose, onSaved }) {
           {err && <p className={styles.error}>{err}</p>}
         </div>
 
+        {order?.id && (
+          <VendorInvoiceActions orderId={order.id} invoice={invoice} onChanged={() => onSaved?.(order.id)} />
+        )}
+
         <div className={styles.modalActions}>
           <button
             className={styles.secondaryBtn}
@@ -2621,10 +2651,21 @@ function InvoiceModal({ order, onClose, onSaved }) {
           >
             Închide
           </button>
+          {invoice?.issued ? (
+            <p className={styles.muted} role="status">Factura a fost emisă și nu mai poate fi modificată.</p>
+          ) : (
+          <button
+            className={styles.secondaryBtn}
+            onClick={() => handleSaveAndSend("draft")}
+            disabled={saving || loading || !invoice}
+          >
+            Salvează ciorna
+          </button>
+          )}
           <button
             className={styles.primaryBtn}
-            onClick={handleSaveAndSend}
-            disabled={saving || loading || !invoice}
+            onClick={() => handleSaveAndSend("issue")}
+            disabled={saving || loading || !invoice || invoice?.issued}
           >
             {saving ? (
               <>
@@ -2633,7 +2674,7 @@ function InvoiceModal({ order, onClose, onSaved }) {
               </>
             ) : (
               <>
-                <Send size={16} /> Salvează & trimite factura
+                <Send size={16} /> Emite factura
               </>
             )}
           </button>
@@ -2708,8 +2749,9 @@ function CancelOrderModal({ order, onClose, onCancelled }) {
         <div className={styles.modalBody}>
           <p className={styles.muted}>
             Comanda va fi marcată ca <strong>„Anulată”</strong>. Clientul va
-            primi automat un mesaj în inbox și un email cu motivul selectat mai
-            sus.
+            fi anunțat automat prin email, cu motivul selectat mai jos. Dacă are
+            cont, primește și un mesaj în inbox. Comenzile adăugate manual nu
+            trimit notificări.
           </p>
 
           <fieldset className={styles.fieldset}>

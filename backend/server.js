@@ -15,6 +15,13 @@ import {
   createIncidentLoggingMiddleware,
 } from "./src/lib/routeIncidentLogging.js";
 import { createAiImageSearchLimiter } from "./src/middleware/aiImageSearchRateLimit.js";
+import { mountAiRouteProtection } from "./src/middleware/aiRouteProtection.js";
+import adminAiUsageRoutes, { aiCostAlerts } from "./src/routes/adminAiUsageRoutes.js";
+import vendorAiCreditsRoutes from "./src/routes/vendorAiCreditsRoutes.js";
+import { createAiCreditWallet, createMonthlyGrantScheduler, loadPlanAllowances } from "./src/services/ai/aiCreditWallet.js";
+import { isAiCreditDebitActive, isAiCreditWalletVisible } from "./src/services/ai/aiCreditFlags.js";
+import { aiUsageMonitor } from "./src/services/ai/aiUsageMonitor.js";
+import { aiSettings } from "./src/services/ai/aiSettings.js";
 
 /* ---------------- IMPORT RUTE EXISTENTE ---------------- */
 import authRouter from "./src/routes/authRoutes.js";
@@ -34,6 +41,10 @@ import publicCollectionsRoutes from "./src/routes/publicCollectionsRoutes.js";
 import favoritesRoutes, { mountWishlistCountAlias } from "./src/routes/favoritesRoutes.js";
 import cartRoutes from "./src/routes/cartRoutes.js";
 import productCommentsRouter from "./src/routes/commentProductRoutes.js";
+import vendorStoreBuilderRoutes from "./src/routes/vendorStoreBuilderRoutes.js";
+import vendorSalesChannelsRoutes from "./src/routes/vendorSalesChannelsRoutes.js";
+import vendorStoreCategoriesRoutes from "./src/routes/vendorStoreCategoriesRoutes.js";
+import vendorOnboardingRoutes from "./src/routes/vendorOnboardingRoutes.js";
 import vendorVisitorsRoutes from "./src/routes/vendorVisitorsRoutes.js";
 import vendorVisitorsPublicRoutes from "./src/routes/vendorVisitorsPublicRoutes.js";
 import checkoutRoutes from "./src/routes/chekoutRoutes.js";
@@ -100,6 +111,22 @@ import adminPolicyNotificationsRoutes from "./src/routes/adminPolicyNotification
 import marketplaceWaitlistRouter from "./src/routes/waitlistMarketplaceRoutes.js";
 import adminMarketplaceWaitlistRouter from "./src/routes/adminMarketplaceWaitlistRoutes.js";
 import adminSubscriptions from "./src/routes/adminSubscriptionRoutes.js";
+import adminSubscriptionBillingRoutes from "./src/routes/adminSubscriptionBillingRoutes.js";
+import adminOnboardingChoicesRoutes from "./src/routes/adminOnboardingChoicesRoutes.js";
+// Pro/Business: abonamente efective, solicitări de domeniu, discuții telefonice (services/planServices)
+import adminPlanServicesRoutes from "./src/routes/adminPlanServicesRoutes.js";
+// Administrare domenii (Admin) + rezolvarea publică domeniu -> magazin independent publicat
+import adminDomainsRoutes from "./src/routes/adminDomainsRoutes.js";
+// Admin „Marketplace și magazine” (eligibilitate per magazin, motiv obligatoriu + istoric)
+import adminMarketplaceRoutes from "./src/routes/adminMarketplaceRoutes.js";
+import storefrontRoutes from "./src/routes/storefrontRoutes.js";
+import storefrontAccountRoutes, { createStoreCustomerDocumentsRouter } from "./src/routes/storefrontAccountRoutes.js";
+import vendorStoreCustomersRoutes from "./src/routes/vendorStoreCustomersRoutes.js";
+import { isDevStorefrontOrigin } from "./src/lib/devStorefrontOrigin.js";
+import { createStorefrontOriginCheck, isStorefrontOriginPath, storefrontCorsEnabled } from "./src/lib/storefrontOrigin.js";
+import { resolveStorefrontHost } from "./src/services/storefront/artfestStoreAddress.js";
+import vendorPlanServicesRoutes from "./src/routes/vendorPlanServicesRoutes.js";
+import { runPlanServiceJobs } from "./src/services/planServices/planServiceJobs.js";
 import adminPickupsRoutes from "./src/routes/adminPickupsRoutes.js";
 import adminCouriersRoutes from "./src/routes/adminCouriersRoutes.js";
 import adminSamedayDeliveryRoutes from "./src/routes/adminSamedayDeliveryRoutes.js";
@@ -110,7 +137,13 @@ import adminInfluencersRoutes from "./src/routes/adminInfluencersRoutes.js";
 // Artfest Creators (etapa 1a) - disponibil permanent (rute autentificate, fără API public)
 import creatorRoutes from "./src/routes/creatorRoutes.js";
 import adminCreatorsRoutes from "./src/routes/adminCreatorsRoutes.js";
+// Artfest Creators (etapa 1b) - catalogul influencerilor pentru vânzători (doar citire)
+import vendorCreatorsCatalogRoutes from "./src/routes/vendorCreatorsCatalogRoutes.js";
+// Artfest Creators (etapa 2a) - colaborări în schimbul produselor (vânzător <-> influencer)
+import vendorCreatorCollaborationsRoutes from "./src/routes/vendorCreatorCollaborationsRoutes.js";
+import creatorCollaborationRoutes from "./src/routes/creatorCollaborationRoutes.js";
 import { retryCreatorProfileEmails } from "./src/services/creators/creatorProfileService.js";
+import { retryCreatorCollaborationEmails } from "./src/services/creators/creatorCollaborationService.js";
 import adminInfluencerTermsRoutes from "./src/routes/adminInfluencerTermsRoutes.js";
 import adminLegalRoutes from "./src/routes/adminLegalRoutes.js";
 import adminInfluencerPayoutRoutes from "./src/routes/adminInfluencerPayoutRoutes.js";
@@ -119,6 +152,13 @@ import adminInfluencerResourcesRoutes from "./src/routes/adminInfluencerResource
 import adminVendorDiscountCodesRoutes from "./src/routes/adminVendorDiscountCodesRoutes.js";
 import adminVendorCampaignsRoutes from "./src/routes/adminVendorCampaignsRoutes.js";
 import adminArtfestFairRoutes from "./src/routes/adminArtfestFairRoutes.js";
+import { adminVendorCostsRouter, vendorCostsRouter } from "./src/routes/vendorCostsRoutes.js";
+import { adminCodSettlementRouter, vendorCodSettlementRouter } from "./src/routes/codSettlementRoutes.js";
+import vendorInvoicingRoutes from "./src/routes/vendorInvoicingRoutes.js";
+// catalogul public al târgului (artfest.ro/cadou) + rezervări online
+import publicFairCatalogRoutes from "./src/routes/publicFairCatalogRoutes.js";
+import adminFairCatalogRoutes from "./src/routes/adminFairCatalogRoutes.js";
+import fairCatalogShareRoutes from "./src/routes/fairCatalogShareRoutes.js";
 import vendorArtfestFairRoutes from "./src/routes/vendorArtfestFairRoutes.js";
 import vendorArtfestFairInventoryRoutes from "./src/routes/vendorArtfestFairInventoryRoutes.js";
 import vendorArtfestFairDeliveryNoteRoutes from "./src/routes/vendorArtfestFairDeliveryNoteRoutes.js";
@@ -146,6 +186,7 @@ import vendorQuotesRouter from "./src/routes/assistantRoutes/assistant/vendorQuo
 import adminProductsEditRoutes
   from "./src/routes/adminProductEditRoutes.js";
 import cookiesRoutes from "./src/routes/cookiesRoutes.js";
+import ownAttributionRoutes from "./src/routes/ownAttributionRoutes.js";
 import metaCatalogFeedRoutes from "./src/routes/metaCatalogFeedRoutes.js";
 import vendorCatalogImportRoutes from "./src/routes/vendorCatalogImportRoutes.js";
 import vendorIntegrationsRoutes from "./src/routes/vendorIntegrationsRoutes.js";
@@ -167,6 +208,10 @@ import { runPlatformStatusSync } from "./src/couriers/tracking/statusSyncStore.j
 import { createStatusSyncNotifier } from "./src/couriers/tracking/statusSyncNotifications.js";
 import { createVendorNotification } from "./src/services/notifications.js";
 // 🔔 JOB: reconcilierea ledger-ului SALE / influencer / referral - OPRIT implicit
+import { runSubscriptionMaintenance } from "./src/payments/stripe.subscriptions.js";
+import { invoicingEnabled } from "./src/config/subscriptionInvoicing.js";
+import { processInvoiceRequests } from "./src/services/subscriptionInvoices.js";
+import { aiCreditInvoicingSettings, processAiCreditInvoiceRequests } from "./src/services/ai/aiCreditInvoices.js";
 import { startShipmentLedgerReconcileJob } from "./src/services/shipmentLedgerReconcile.js";
 import { startProductModerationWorker } from "./src/services/productModerationQueue.js";
 import { openai as productModerationOpenai } from "./src/lib/openai.js";
@@ -226,6 +271,8 @@ const isAllowed = (origin) => {
   if (!origin) return true; // healthchecks/curl etc
   const o = String(origin).replace(/\/$/, "").toLowerCase();
   if (allowedOrigins.includes(o)) return true;
+  // doar local (nu în producție): magazinele independente pe subdomenii *.localhost (domenii simulate)
+  if (isDevStorefrontOrigin(o, { allowedOrigins })) return true;
 
   if (
     allowNetlifyPreviewsFor &&
@@ -238,6 +285,8 @@ const isAllowed = (origin) => {
 };
 
 app.set("trust proxy", 1);
+
+const isApprovedStorefrontOrigin = createStorefrontOriginCheck({ resolve: ({ host }) => resolveStorefrontHost({ host }) });
 
 // CORS middleware
 app.use((req, res, next) => {
@@ -255,6 +304,26 @@ app.use((req, res, next) => {
 
     if (req.method === "OPTIONS") return res.sendStatus(204);
     return next();
+  }
+
+  // domeniile proprii ale magazinelor (oprit implicit, STOREFRONT_DOMAIN_CORS=on): doar rutele magazinului,
+  // doar domenii conectate + aprobate ale unor magazine live, fără cookie-uri (src/lib/storefrontOrigin.js)
+  if (origin && storefrontCorsEnabled() && isStorefrontOriginPath(req.path)) {
+    return isApprovedStorefrontOrigin(origin)
+      .then((ok) => {
+        if (!ok) {
+          res.locals.__skipIncidentLog = true;
+          return res.status(403).json({ error: "cors_blocked" });
+        }
+        res.header("Access-Control-Allow-Origin", origin);
+        res.header("Vary", "Origin");
+        const reqHeaders = req.headers["access-control-request-headers"];
+        if (reqHeaders) res.header("Access-Control-Allow-Headers", reqHeaders);
+        res.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+        if (req.method === "OPTIONS") return res.sendStatus(204);
+        return next();
+      })
+      .catch(next);
   }
 
   // ✅ ca să NU logăm cors_blocked ca incident (zgomot)
@@ -295,6 +364,23 @@ app.use("/api", ...apiChain);
 
 // căutare vizuală AI a Asistentului: 10 / oră / IP (înainte de app.use("/api/assistant", ...))
 app.use("/api/assistant/products/search-by-image", createAiImageSearchLimiter());
+
+// AI: atribuirea funcționalității (monitorizare) + limite anti-abuz pentru asistentul gratuit și
+// căutările AI publice (implicit „observe”: nu blochează) - src/middleware/aiRouteProtection.js
+aiSettings.setDb(() => prisma);
+mountAiRouteProtection(app);
+aiUsageMonitor.setDb(() => prisma);
+aiUsageMonitor.startPersistence();
+aiCostAlerts.start();
+app.use("/api/admin/ai-usage", adminAiUsageRoutes);
+// „Creditele tale AI” (doar cu AI_CREDIT_WALLET_UI; implicit local da, producție nu) + alocarea lunară
+// (Europe/Bucharest, idempotentă). Debitarea rămâne oprită (AI_CREDIT_DEBIT, imposibilă în producție).
+app.use("/api/vendor/ai-credits", vendorAiCreditsRoutes);
+createMonthlyGrantScheduler({
+  wallet: createAiCreditWallet({ db: prisma, limits: () => aiSettings.get().wallet }),
+  loadPlans: (ids) => loadPlanAllowances(ids, { db: prisma }),
+  isEnabled: () => isAiCreditWalletVisible() || isAiCreditDebitActive(),
+}).start();
 
 // Preseturi pentru variante (culori / materiale / arome) - liste statice, publice.
 // Înaintea routerelor cu /products/:id (altfel „option-presets” e tratat ca id).
@@ -432,6 +518,11 @@ app.use(
   cookiesRoutes
 );
 
+app.use(
+  "/api/attribution",
+  ownAttributionRoutes
+);
+
 app.use(adminEmailLogsRoutes);
 
 app.use("/api/admin/influencers", adminInfluencersRoutes);
@@ -446,7 +537,16 @@ app.use(
   adminVendorCampaignsRoutes
 );
 // Târgul de Crăciun Artfest: înscrieri + invitație (doar manual, din Admin)
+// Costuri nerecuperabile per vânzător (evidență; recuperarea efectivă oprită până la aprobarea regulilor)
+app.use("/api/admin/vendor-costs", adminVendorCostsRouter);
+app.use("/api/vendor/costs", vendorCostsRouter);
+// Rambursuri Sameday + decontări către furnizori (oprit: COD_SETTLEMENT_ENABLED)
+app.use("/api/admin/cod-settlements", adminCodSettlementRouter);
+app.use("/api/vendor/cod-settlements", vendorCodSettlementRouter);
+// Setări -> Facturare: programul de facturare al furnizorului (separat de contul SmartBill al Artfest)
+app.use("/api/vendor/invoicing", vendorInvoicingRoutes);
 app.use("/api/admin/artfest-fair", adminArtfestFairRoutes);
+app.use("/api/admin/fair-catalog", adminFairCatalogRoutes);
 app.use("/api/admin/secret-santa", secretSantaAdminRoutes);
 app.use(
   "/api/admin/influencer-payouts",
@@ -488,11 +588,23 @@ app.use("/api/admin", userConsentsRoutes);
 app.use("/api/admin", adminVendorAcceptancesRoutes);
 app.use("/api/admin", adminCitiesRouter);
 app.use("/api/admin/monitor", adminIncidentsRoutes);
+app.use("/api/public/cadou", publicFairCatalogRoutes);
 app.use("/api/public", digitalWaitlistRoutes);
 app.use("/api/admin", adminDigitalWaitlistRoutes);
 app.use("/api", marketplaceWaitlistRouter);
 app.use("/api/admin", adminMarketplaceWaitlistRouter);
 app.use("/api/admin", adminSubscriptions);
+// oferta de lansare Pro + cererile de factură pentru abonamente (doar ADMIN)
+app.use("/api/admin", adminSubscriptionBillingRoutes);
+app.use("/api/admin", adminOnboardingChoicesRoutes);
+app.use("/api/admin", adminPlanServicesRoutes);
+app.use("/api/admin", adminDomainsRoutes);
+app.use("/api/admin", adminMarketplaceRoutes);
+// conturile clienților magazinelor independente (Business; STOREFRONT_CUSTOMER_ACCOUNTS_ENABLED) - înaintea rutelor magazinului
+app.use("/api/storefront/account", storefrontAccountRoutes);
+app.use("/api/store-customer-documents", createStoreCustomerDocumentsRouter());
+app.use("/api/vendors/me/store-customers", vendorStoreCustomersRoutes);
+app.use("/api/storefront", storefrontRoutes);
 // Admin „Curieri”: starea integrărilor (Sameday) + verificare read-only (doar ADMIN)
 app.use("/api/admin/couriers", adminCouriersRoutes);
 // livrarea Sameday prin Artfest per magazin: restricția Admin (nu atinge magazinul)
@@ -503,6 +615,8 @@ app.use("/api/admin", adminProductsRoutes);
 // evidența GPSR (doar citire, doar ADMIN)
 app.use("/api/admin/gpsr", adminGpsrRoutes);
 app.use("/api/admin", adminCollectionsRoutes);
+// Creators 2a: cererile de colaborare ale influencerului (înaintea rutelor /api/creator)
+app.use("/api/creator/collaborations", creatorCollaborationRoutes);
 app.use("/api/creator", creatorRoutes);
 app.use("/api/influencer", influencerRoutes);
 app.use("/api/influencer", influencerPayoutsRoutes);
@@ -570,6 +684,12 @@ app.use("/api/product-contact", productContactRoutes);
 app.use("/api/account", accountSettingsRouter);
 app.use("/api", unsubscribeRouter);
 app.use("/api/vendors/me/visitors", vendorVisitorsRoutes);
+app.use("/api/vendors/me/store-builder", vendorStoreBuilderRoutes);
+// „Canale de vânzare”: participarea fiecărui magazin în marketplace (preferința furnizorului)
+app.use("/api/vendors/me/sales-channels", vendorSalesChannelsRoutes);
+app.use("/api/vendors/me/store-categories", vendorStoreCategoriesRoutes);
+app.use("/api/vendors/me/onboarding-choice", vendorOnboardingRoutes);
+app.use("/api/vendors/me/plan-services", vendorPlanServicesRoutes);
 app.use("/api/visitors", vendorVisitorsPublicRoutes);
 app.use("/api", productCommentsRouter);
 // Retururi guest (prin tokenul comenzii / token de urmărire) - /:id/returns*.
@@ -640,6 +760,10 @@ app.use("/api/me", userAddressesRoutes);
 // Târgul de Crăciun Artfest - înscrierea vendorului autentificat
 app.use("/api/vendor/artfest-fair", vendorArtfestFairRoutes);
 app.use("/api/vendor/secret-santa", secretSantaVendorRoutes);
+// Artfest Creators 1b: catalogul influencerilor aprobați (vânzători autentificați)
+app.use("/api/vendor/creators", vendorCreatorsCatalogRoutes);
+// Artfest Creators 2a: colaborările vânzătorului (fără comenzi / plăți / AWB)
+app.use("/api/vendor/creator-collaborations", vendorCreatorCollaborationsRoutes);
 // inventarul vendorului pentru târg (etichete PDF, rezervarea stocului online)
 app.use("/api/vendor/fair/inventory", vendorArtfestFairInventoryRoutes);
 // avize de însoțire a mărfii (doar documente; nu modifică inventarul / stocurile)
@@ -708,6 +832,8 @@ app.use("/api/vendors/stripe/connect", vendorsStripeConnectRoutes);
 // 👇 aici folosim authRequired din ./src/api/auth.js
 app.use("/api", accountDeleteRoutes);
 
+// Open Graph pentru crawlerele care deschid linkurile /cadou (rescriere Vercel după user-agent)
+app.use("/og", fairCatalogShareRoutes);
 app.use("/share", shareRoutes);
 
 // fix redirect string
@@ -890,6 +1016,95 @@ startCourierStatusSyncJob({
 startShipmentLedgerReconcileJob();
 
 /*
+ * Abonamente: recuperează webhook-urile pierdute și oprește în Stripe abonamentele neplătite după
+ * grația de 3 zile. Accesul nu depinde de job. Pornește DOAR cu SUBSCRIPTION_MAINTENANCE_ENABLED=true;
+ * fără el, planurile plătite nu pot fi cumpărate (payments/stripe.subscriptions.js).
+ */
+if (process.env.SUBSCRIPTION_MAINTENANCE_ENABLED === "true") {
+  let running = false;
+  const runMaintenance = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const result = await runSubscriptionMaintenance();
+      if (result.checked) console.log("[subscription maintenance]", result);
+    } catch (err) {
+      console.error("subscriptionMaintenance failed:", err);
+    } finally {
+      running = false;
+    }
+  };
+  runMaintenance();
+  setInterval(runMaintenance, 30 * 60 * 1000);
+}
+
+/*
+ * Pro/Business: reamintirea dinaintea discuției telefonice, reluarea emailurilor eșuate și
+ * recuperarea solicitărilor de domeniu (services/planServices/planServiceJobs.js), la 10 minute.
+ * PORNEȘTE DOAR cu PLAN_SERVICES_JOBS_ENABLED=true; fără migrația 20261210180000 nu face nimic.
+ */
+if (process.env.PLAN_SERVICES_JOBS_ENABLED === "true") {
+  let running = false;
+  const runPlanServices = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const result = await runPlanServiceJobs();
+      if (result?.reminders?.sent || result?.retries?.retried || result?.domains?.created) console.log("[plan services]", result);
+    } catch (err) {
+      console.error("planServiceJobs failed:", err);
+    } finally {
+      running = false;
+    }
+  };
+  setInterval(runPlanServices, 10 * 60 * 1000);
+}
+
+/*
+ * Facturile fiscale pentru abonamente (services/subscriptionInvoices.js). Pornește DOAR cu
+ * SUBSCRIPTION_INVOICING_MODE setat; facturi reale doar cu „live” și regimul fiscal completat.
+ */
+if (invoicingEnabled()) {
+  let running = false;
+  const runInvoicing = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const result = await processInvoiceRequests();
+      if (Object.keys(result).length) console.log("[subscription invoices]", result);
+    } catch (err) {
+      console.error("subscriptionInvoices failed:", err);
+    } finally {
+      running = false;
+    }
+  };
+  runInvoicing();
+  setInterval(runInvoicing, 5 * 60 * 1000);
+}
+
+/*
+ * Documentele fiscale ale pachetelor de credite AI (services/ai/aiCreditInvoices.js): comutator PROPRIU,
+ * AI_CREDIT_INVOICING_MODE, implicit oprit; independent de facturarea abonamentelor și a comisioanelor.
+ */
+if (aiCreditInvoicingSettings().mode !== "off") {
+  let runningAiInvoices = false;
+  const runAiInvoices = async () => {
+    if (runningAiInvoices) return;
+    runningAiInvoices = true;
+    try {
+      const result = await processAiCreditInvoiceRequests();
+      if (Object.keys(result).length) console.log("[ai credit invoices]", result);
+    } catch (err) {
+      console.error("aiCreditInvoices failed:", err?.message || err);
+    } finally {
+      runningAiInvoices = false;
+    }
+  };
+  runAiInvoices();
+  setInterval(runAiInvoices, 5 * 60 * 1000);
+}
+
+/*
  * Moderarea AI a produselor în coadă (services/productModerationQueue.js).
  * Pornește DOAR cu PRODUCT_MODERATION_ASYNC=on sau PRODUCT_MODERATION_WORKER=on și
  * procesează doar dacă tabelele migrației 20261122120000 există. Un job per
@@ -919,6 +1134,10 @@ setInterval(() => {
   retryCreatorProfileEmails().catch((err) =>
     console.error("creatorProfileEmailRetry (interval) failed:", err?.message || err)
   );
+  // colaborări Creators: emailurile evenimentelor (cheie de idempotență = eveniment + destinatar)
+  retryCreatorCollaborationEmails().catch((err) =>
+    console.error("creatorCollabEmailRetry (interval) failed:", err?.message || err)
+  );
 }, 10 * 60 * 1000);
 
 });
@@ -942,5 +1161,11 @@ must("STRIPE_WEBHOOK_SECRET");
 must("APP_ORIGIN");
 must("TRIAL_DEFAULT_DAYS");
 
-process.on("SIGTERM", () => server.close(() => process.exit(0)));
-process.on("SIGINT", () => server.close(() => process.exit(0)));
+// înainte de ieșire: ultima scriere a statisticilor AI (max 3 s; aiUsageStore.js)
+// (pornește imediat, în paralel cu închiderea serverului; ieșirea rămâne după server.close, ca înainte)
+const shutdown = () => {
+  const flushed = aiUsageMonitor.flushOnShutdown(3000);
+  server.close(() => flushed.finally(() => process.exit(0)));
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

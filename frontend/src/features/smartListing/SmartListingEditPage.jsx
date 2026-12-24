@@ -5,8 +5,10 @@
 // fără fereastră în fereastră. Regulile de siguranță a datelor stau în smartListingEdit.js:
 //   - formularul pornește din produs cu maparea editorului actual (productFormFromApi);
 //   - la salvare pleacă DOAR câmpurile modificate, prin PUT /api/vendors/products/:id;
-//   - variantele, personalizarea, cererea de ofertă și livrarea se păstrează neatinse
-//     (se editează în „Editorul avansat”);
+//   - zona principală: fotografii, denumire, descriere, categorii (principală + suplimentare),
+//     modalitatea de vânzare + preț + disponibilitate + variante + personalizare (ProductOrderModeSection,
+//     aceeași ca în editorul avansat / Admin) și GPSR compact; restul în secțiuni închise implicit;
+//   - livrarea se păstrează neatinsă (editorul avansat);
 //   - AI-ul doar propune text; fiecare propunere se acceptă separat.
 // Componente reutilizate: ProductGpsrSection (formularul GPSR simplificat), GpsrConfirmation,
 // SmartListingCollections, regulile gpsrConfirmationRule, stilurile Smart Listing.
@@ -14,15 +16,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CATEGORIES_DETAILED, CATEGORY_LABELS } from "../../../../backend/src/constants/categories.js";
+import StoreCategoryPicker from "../storeCategories/StoreCategoryPicker.jsx";
+import { useStoreCategorySelection } from "../storeCategories/useStoreCategorySelection.js";
+import { isIndependentStore } from "../storeCategories/storeCategoriesLogic.js";
 import GpsrConfirmation from "../../components/GpsrConfirmation.jsx";
 import ProductPhotoUploader from "../../components/ProductPhotoUploader/ProductPhotoUploader.jsx";
 import { prepareProductImage } from "../../lib/productImages/prepareProductImage.js";
 import { useProductImageQueue } from "../../lib/productImages/useProductImageQueue.js";
-import ProductGpsrSection from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/ProductGpsrSection.jsx";
+import AdditionalCategoriesField from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/AdditionalCategoriesField.jsx";
+import ArtfestReviewRequest from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/ArtfestReviewRequest.jsx";
+import ProductClientPreviewModal from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/ProductClientPreviewModal.jsx";
+import ProductOrderModeSection from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/ProductOrderModeSection.jsx";
+import { useQuoteSchemaEditor } from "../../pages/Vendor/ProfilMagazin/modals/productEditorShared.js";
+import { useAiPhotoEditor } from "../aiImageEditor/useAiPhotoEditor.jsx";
+import SmartListingGpsrCompact from "./SmartListingGpsrCompact.jsx";
 import { dispatchProductSaved } from "../../pages/Vendor/ProfilMagazin/utils/productEditing.js";
 import { gpsrConfirmationRule } from "../../utils/gpsrConfirmationRule.js";
 import { createDefaultServices, uploadWithServices } from "./smartListingServices.js";
 import { analyzeProductPhotos } from "./smartListingAiClient.js";
+import { ARTFEST_CATEGORY_FIELDS } from "./smartListingProposal.js";
 import { describeSaveError } from "./smartListingSave.js";
 import SmartListingCollections from "./SmartListingCollections.jsx";
 import {
@@ -30,11 +42,26 @@ import {
   acceptEditSuggestion,
   buildEditPayload,
   changedSinceLoaded,
+  describeEditSaveError,
   editFormFromProduct,
   editSuggestionsFromProposal,
   hasEditChanges,
 } from "./smartListingEdit.js";
 import { applyProductCollectionChanges, loadProductCollectionMembership } from "./smartListingProductCollections.js";
+import { checkProductForPublish } from "../../utils/productPublishCheck.js";
+import AiCreditCostNote from "../aiCredits/AiCreditCostNote.jsx";
+import {
+  EditorActionBar,
+  EditorCard,
+  EditorFold,
+  EditorLayout,
+  ProductPreviewCard,
+  ProductReadinessCard,
+  SaveStatus,
+} from "../productEditor/ProductEditorLayout.jsx";
+import ed from "../productEditor/ProductEditorLayout.module.css";
+import { anchorsForTarget, isSellTarget, readinessGroups, revealElement } from "../productEditor/productEditorNav.js";
+import { useBeforeUnloadGuard, useKeyboardOpen } from "../productEditor/useEditorGuards.js";
 import styles from "./SmartListing.module.css";
 import edit from "./SmartListingEdit.module.css";
 
@@ -43,20 +70,16 @@ const CATEGORY_GROUPS = CATEGORIES_DETAILED.reduce((groups, item) => {
   return groups;
 }, {});
 
-const AVAILABILITY_OPTIONS = [
-  { value: "READY", label: "Gata de livrare" },
-  { value: "MADE_TO_ORDER", label: "Realizat la comandă" },
-  { value: "PREORDER", label: "Precomandă" },
-  { value: "SOLD_OUT", label: "Stoc epuizat" },
-];
-
-const SECTIONS = [
-  { id: "sle-photos", label: "Fotografii" },
-  { id: "sle-details", label: "Detalii" },
-  { id: "sle-sell", label: "Preț și disponibilitate" },
-  { id: "sle-safety", label: "Producător și siguranță" },
-  { id: "sle-collections", label: "Colecții" },
-  { id: "sle-save", label: "Salvare" },
+const ADDITIONAL_CATEGORY_OPTIONS = CATEGORIES_DETAILED.map((item) => ({ key: item.key, label: item.label, group: item.group, groupLabel: item.groupLabel }));
+// ferestrele deschise din editor stau peste fereastra Smart Listing (z-index 1000000)
+const ABOVE_SMART_LISTING = 1000100;
+const EXTRA_FIELDS = [
+  ["color", "Culoare"],
+  ["materialMain", "Material principal"],
+  ["technique", "Tehnică"],
+  ["dimensions", "Dimensiuni"],
+  ["styleTags", "Stil (separate prin virgulă)"],
+  ["occasionTags", "Ocazii (separate prin virgulă)"],
 ];
 
 const AI_FIELD_LABELS = {
@@ -70,6 +93,22 @@ const AI_FIELD_LABELS = {
 
 const productUrl = (id) => `/api/vendors/products/${encodeURIComponent(id)}`;
 
+const KNOWN_CATEGORIES = CATEGORIES_DETAILED.map((item) => item.key);
+
+// ancorele verificării comune (editorul vechi) -> câmpurile acestui formular
+const ANCHOR_ALIASES = {
+  "product-step-images": "sle-photos",
+  "product-title": "sle-title",
+  "product-description": "sle-description",
+  "category-combobox-input": "sle-category",
+  "product-material": "sle-materialMain",
+  "product-dimensions": "sle-dimensions",
+  "product-gpsr": "sle-safety",
+};
+const STEP_FALLBACKS = { images: "sle-photos", details: "sle-general", customization: "sle-sell" };
+// sugestiile AI apar lângă câmpul lor (nu într-o listă separată)
+const AI_TAG_FIELDS = ["styleTags", "occasionTags", "careInstructions"];
+
 function statusChips(product) {
   const chips = [];
   const visible = product?.isActive !== false && !product?.isHidden;
@@ -80,26 +119,6 @@ function statusChips(product) {
   else if (moderation === "REJECTED") chips.push({ tone: "warn", text: "Respins" });
   else if (moderation === "APPROVED") chips.push({ tone: "ok", text: "Aprobat" });
   return chips;
-}
-
-/** Ce rămâne exact cum este (nu se editează aici). */
-function keptConfiguration(form) {
-  const lines = [];
-  const options = Array.isArray(form.optionsSchema) ? form.optionsSchema : [];
-  const custom = Array.isArray(form.customSchema) ? form.customSchema : [];
-  const groups = Array.isArray(form.repeatedGroups) ? form.repeatedGroups : [];
-  const quote = Array.isArray(form.quoteSchema) ? form.quoteSchema : [];
-  if (options.length) {
-    lines.push(`Variante: ${options.map((field) => `${field.label || "fără nume"} (${(field.options || field.values || []).length} valori)`).join(", ")}`);
-  }
-  if (custom.length) lines.push(`Personalizare: ${custom.map((field) => field.label || "câmp").join(", ")}`);
-  if (groups.length) lines.push(`Grupuri repetate: ${groups.length}`);
-  if (form.orderMode === "QUOTE_ONLY") lines.push(`Cerere de ofertă${quote.length ? `: ${quote.length} întrebări` : ""}`);
-  if (Array.isArray(form.additionalCategories) && form.additionalCategories.length) {
-    lines.push(`Categorii suplimentare: ${form.additionalCategories.map((key) => CATEGORY_LABELS[key] || key).join(", ")}`);
-  }
-  if (form.videoUrl) lines.push("Video de prezentare");
-  return lines;
 }
 
 export default function SmartListingEditPage({
@@ -123,7 +142,12 @@ export default function SmartListingEditPage({
   const [saveOk, setSaveOk] = useState(null);
   const [conflict, setConflict] = useState(false);
   const [ai, setAi] = useState({ status: "idle", suggestions: [], error: "" });
+  // categoriile individuale ale magazinului (Pro / Business) + „Categorii Artfest” ascunse la INDEPENDENT_ONLY
+  const storeCategories = useStoreCategorySelection({ productId, enabled: Boolean(productId) });
+  const hideArtfestCategory = isIndependentStore(storeCategories.marketplaceStatus);
   const [confirmLeave, setConfirmLeave] = useState(null); // "close" | "advanced" | null
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const quoteEditor = useQuoteSchemaEditor(setForm);
   const saveLockRef = useRef(false);
 
   /*
@@ -138,6 +162,8 @@ export default function SmartListingEditPage({
     prepare: (file, info) => (servicesRef.current.prepareImage || prepareProductImage)(file, info),
   });
   const uploading = photoState.pendingCount;
+  // „Editează cu AI” pe fiecare fotografie încărcată (rezultatul acceptat intră în coadă, lângă original)
+  const photoAi = useAiPhotoEditor({ queue: photoQueue, state: photoState, resolveUrl });
   const photosReadyRef = useRef(false); // coada a primit imaginile produsului
 
   const vendorGpsrState = services.gpsr.useState({ enabled: true });
@@ -206,8 +232,46 @@ export default function SmartListingEditPage({
           vendorGpsrState,
         })
       : { required: false, reason: "" };
-  const kept = form ? keptConfiguration(form) : [];
-  const hasOrderConfiguration = Boolean(form && (form.orderMode === "OPTIONS" || form.orderMode === "QUOTE_ONLY"));
+  const extraFilled = form ? [...EXTRA_FIELDS.map(([field]) => field), "careInstructions", "specialNotes"].filter((field) => String(form[field] || "").trim()).length : 0;
+
+  /* verificarea comună (aceeași ca la publicare): doar afișare, nu schimbă regulile salvării */
+  const existingPublished = String(load.product?.moderationStatus || "").toUpperCase() === "APPROVED";
+  const vendorGpsrForCheck = form?.isOwnManufacturer === true ? services.gpsr.forCheck?.(vendorGpsrState) ?? null : null;
+  const check = useMemo(
+    () =>
+      form
+        ? checkProductForPublish(form, {
+            knownCategories: KNOWN_CATEGORIES,
+            existingPublished,
+            vendorGpsr: vendorGpsrForCheck,
+            isNewProduct: false,
+            samedayShipping: false,
+            artfestCategoryOptional: hideArtfestCategory,
+          })
+        : null,
+    [form, existingPublished, vendorGpsrForCheck, hideArtfestCategory]
+  );
+  const saveBlockers = [];
+  if (form && !form.images?.length) saveBlockers.push({ code: "SAVE_NO_PHOTO", message: "Produsul trebuie să aibă cel puțin o fotografie.", target: { step: "images", anchors: ["sle-photos"] } });
+  if (photoState.failedCount) saveBlockers.push({ code: "SAVE_PHOTO_FAILED", message: "O fotografie nu s-a încărcat: reîncearc-o sau elimin-o.", target: { step: "images", anchors: ["sle-photos"] } });
+  if (gpsrRule.required && form?.gpsrConfirmed !== true) saveBlockers.push({ code: "SAVE_GPSR_CONFIRM", message: "Bifează confirmarea GPSR înainte de salvare.", target: { step: "details", anchors: ["sle-gpsr-confirm"] } });
+  const readiness = readinessGroups(check, saveBlockers);
+
+  /* „Corectează”: secțiunile vânzării se deschid prin ProductOrderModeSection, restul prin derulare */
+  const [sellFocus, setSellFocus] = useState(null);
+  const goToTarget = useCallback((target, item) => {
+    if (!target) return;
+    // precomandă fără dată: câmpul propriu (nu timpul de realizare)
+    if (item?.code === "NEXT_SHIP_DATE_MISSING" && revealElement(["sle-next-ship"])) return;
+    if (isSellTarget(target)) setSellFocus({ ...target, nonce: Date.now() });
+    const ids = anchorsForTarget(target, { aliases: ANCHOR_ALIASES, stepFallbacks: STEP_FALLBACKS });
+    // după deschiderea secțiunii (un cadru), elementul există în pagină
+    setTimeout(() => revealElement(ids), isSellTarget(target) ? 80 : 0);
+  }, []);
+
+  const keyboardOpen = useKeyboardOpen();
+  useBeforeUnloadGuard(dirty);
+  const aiFor = (field) => ai.suggestions.find((item) => item.field === field) || null;
 
   const set = (field) => (value) => {
     setSaveOk(null);
@@ -243,8 +307,11 @@ export default function SmartListingEditPage({
     if (ai.status === "loading") return;
     setAi({ status: "loading", suggestions: [], error: "" });
     try {
-      const { proposal } = await analyzeProductPhotos({ imageUrls: form.images, api, resolveUrl });
-      const suggestions = editSuggestionsFromProposal(form, proposal);
+      const { proposal } = await analyzeProductPhotos({ imageUrls: form.images, api, resolveUrl, productId });
+      // magazin INDEPENDENT_ONLY: fără propuneri pentru categoria Artfest (câmpul e ascuns; valoarea rămâne)
+      const suggestions = editSuggestionsFromProposal(form, proposal).filter(
+        (item) => !(hideArtfestCategory && ARTFEST_CATEGORY_FIELDS.includes(item.field))
+      );
       setAi({ status: "ready", suggestions, error: suggestions.length ? "" : "AI-ul nu are propuneri diferite de ce ai deja." });
     } catch (error) {
       setAi({ status: "error", suggestions: [], error: error?.message || "Sugestiile AI nu sunt disponibile acum." });
@@ -289,7 +356,7 @@ export default function SmartListingEditPage({
       setSaveError({ message: error?.message || "Verifică datele produsului." });
       return;
     }
-    if (!built.changed.length && !collectionChanges) {
+    if (!built.changed.length && !collectionChanges && !storeCategories.dirty) {
       setSaveError({ message: "Nu ai modificat nimic." });
       return;
     }
@@ -326,6 +393,13 @@ export default function SmartListingEditPage({
         if (result.failed.length) lines.push("Unele colecții nu s-au putut actualiza. Produsul a fost salvat.");
       }
 
+      // categoriile individuale ale magazinului: separat (o eroare nu anulează restul salvării)
+      try {
+        await storeCategories.save(id);
+      } catch {
+        lines.push("Categoriile magazinului nu s-au putut salva. Produsul a fost salvat.");
+      }
+
       // starea nouă vine de la server (fără presupuneri locale)
       const fresh = await api(productUrl(id)).catch(() => null);
       if (saved || fresh) dispatchProductSaved(fresh || saved, { isEdit: true });
@@ -343,7 +417,7 @@ export default function SmartListingEditPage({
       setSaveOk({ title: "Modificările au fost salvate.", lines });
     } catch (error) {
       // formularul rămâne exact cum l-a lăsat vânzătorul
-      setSaveError(describeSaveError(error));
+      setSaveError(describeEditSaveError(describeSaveError(error)));
     } finally {
       saveLockRef.current = false;
       setSaving(false);
@@ -394,65 +468,192 @@ export default function SmartListingEditPage({
     );
   }
 
-  return (
-    <div className={`${styles.page} ${embedded ? styles.pageEmbedded : ""}`} data-testid="sl-edit" data-product-id={load.product.id}>
-      {embedded && header}
-      <Body className={embedded ? styles.modalBody : styles.main}>
-        <div className={styles.main}>
-          <div className={edit.chips}>
-            {statusChips(load.product).map((chip) => (
-              <span key={chip.text} className={chip.tone === "ok" ? edit.chipOk : edit.chipWarn}>
-                {chip.text}
-              </span>
-            ))}
+  const setFormTracked = (updater) => {
+    setSaveOk(null);
+    setForm(updater);
+  };
+
+  // propunerea AI pentru un câmp, chiar lângă el; nimic nu se schimbă până la „Acceptă”
+  const renderSuggestion = (field) => {
+    const suggestion = aiFor(field);
+    if (!suggestion) return null;
+    const show = (value) => (field === "category" ? CATEGORY_LABELS[value] || value : value);
+    return (
+      <div className={ed.aiSuggestion} data-ai-field={field}>
+        <span>
+          <strong>✨ Propunere AI · {AI_FIELD_LABELS[field] || field}:</strong> {show(suggestion.proposed)}
+        </span>
+        {suggestion.current ? <span className={ed.muted}>Acum: {show(suggestion.current)}</span> : null}
+        <div className={ed.aiSuggestionActions}>
+          <button type="button" className={styles.secondaryBtn} onClick={() => resolveAi(suggestion, true)}>
+            Acceptă
+          </button>
+          <button type="button" className={styles.ghostBtn} onClick={() => resolveAi(suggestion, false)}>
+            Ignoră
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const aiButton = (label) => (
+    <button
+      type="button"
+      className={ed.aiBtn}
+      onClick={askAi}
+      disabled={ai.status === "loading" || !form.images.length}
+      title="O singură analiză a fotografiilor propune denumire, descriere și categorie. Nimic nu se schimbă fără acordul tău."
+    >
+      {ai.status === "loading" ? "AI analizează…" : label}
+    </button>
+  );
+
+  /* ---------- coloana principală ---------- */
+  const main = (
+    <>
+      <EditorCard
+        id="sle-general"
+        icon="✏️"
+        title="Informații generale"
+        actions={aiButton("✨ Sugestii AI")}
+      >
+        {/* costul analizei AI, înaintea operațiunii (tariful vine de pe server) */}
+        <AiCreditCostNote feature="product_analyze" style={{ textAlign: "left" }} tail="Se consumă doar dacă pornești analiza; completarea manuală e gratuită." />
+        {ai.error ? (
+          <p className={ai.status === "error" ? styles.inlineError : styles.hint} role={ai.status === "error" ? "alert" : "status"}>
+            {ai.error}
+          </p>
+        ) : null}
+        {ai.status === "ready" && ai.suggestions.length > 0 ? (
+          <p className={styles.hint} data-testid="sle-ai-suggestions" role="status">
+            Propunerile AI apar lângă câmpurile lor. Nimic nu se schimbă până nu accepți.
+          </p>
+        ) : null}
+
+        <div className={styles.field}>
+          <label className={styles.label} htmlFor="sle-title">
+            Denumire
+          </label>
+          <input id="sle-title" className={styles.input} value={form.title} maxLength={200} onChange={(event) => set("title")(event.target.value)} />
+          {renderSuggestion("title")}
+        </div>
+
+        <div className={styles.field}>
+          <label className={styles.label} htmlFor="sle-description">
+            Descriere
+          </label>
+          <textarea id="sle-description" className={styles.textarea} rows={6} value={form.description} onChange={(event) => set("description")(event.target.value)} />
+          {renderSuggestion("description")}
+        </div>
+      </EditorCard>
+
+      {/* galeria: comună cu adăugarea (ordine prin tragere, principală, eliminare, previzualizare mare, AI pe fiecare fotografie) */}
+      <EditorCard id="sle-photos" icon="🖼️" title="Fotografii">
+        <ProductPhotoUploader
+          queue={photoQueue}
+          state={photoState}
+          resolveUrl={resolveUrl}
+          minPhotos={1}
+          idPrefix="sle-photos"
+          renderItemExtra={photoAi.renderItemExtra}
+        />
+      </EditorCard>
+
+      {/* preț, disponibilitate, variante, personalizare: aceeași secțiune ca editorul avansat / Admin */}
+      <section id="sle-sell" className={`${styles.card} ${edit.sellCard}`} aria-label="Preț, disponibilitate, variante și personalizare">
+        <ProductOrderModeSection
+          form={form}
+          setForm={setFormTracked}
+          quoteSchema={form.quoteSchema}
+          {...quoteEditor}
+          nestedModalZIndex={ABOVE_SMART_LISTING}
+          focusRequest={sellFocus}
+          compact
+        />
+        {/* precomandă (status setat de Admin / editorul avansat): data de livrare rămâne editabilă */}
+        {String(form.availability || "").toUpperCase() === "PREORDER" ? (
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="sle-next-ship">
+              Data estimată de livrare (precomandă)
+            </label>
+            <input id="sle-next-ship" type="date" className={styles.input} value={form.nextShipDate || ""} onChange={(event) => set("nextShipDate")(event.target.value)} />
           </div>
+        ) : null}
+        <p className={ed.muted}>
+          Configurare complexă?{" "}
+          <button type="button" className={styles.linkBtn} onClick={openAdvanced}>
+            Deschide editorul avansat
+          </button>{" "}
+          sau cere ajutorul echipei Artfest mai jos.
+        </p>
+      </section>
 
-          <nav className={edit.nav} aria-label="Secțiunile produsului">
-            {SECTIONS.map((section) => (
-              <a key={section.id} href={`#${section.id}`}>
-                {section.label}
-              </a>
-            ))}
-          </nav>
+      <EditorFold id="sle-help" icon="🤝" title="Cere ajutorul Adminului" meta="echipa Artfest verifică variantele și personalizarea">
+        <ArtfestReviewRequest productId={load.product.id} form={form} />
+      </EditorFold>
 
-          {/* ---------- fotografii ---------- */}
-          <section id="sle-photos" className={styles.card} aria-labelledby="sle-photos-title">
-            <h2 id="sle-photos-title" className={styles.cardTitle}>
-              Fotografii
-            </h2>
-            {/* selectorul COMUN: imaginile existente rămân până le elimini; cel puțin o fotografie */}
-            <ProductPhotoUploader
-              queue={photoQueue}
-              state={photoState}
-              resolveUrl={resolveUrl}
-              minPhotos={1}
-              idPrefix="sle-photos"
-            />
-          </section>
-
-          {/* ---------- detalii + AI ---------- */}
-          <section id="sle-details" className={styles.card} aria-labelledby="sle-details-title">
-            <h2 id="sle-details-title" className={styles.cardTitle}>
-              Detalii
-            </h2>
-
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="sle-title">
-                Titlu
+      <EditorFold id="sle-extra" icon="📋" title="Informații suplimentare" meta={extraFilled ? `${extraFilled} completate` : "material, dimensiuni, îngrijire…"} defaultOpen={extraFilled > 0}>
+        <div className={styles.grid2}>
+          {EXTRA_FIELDS.map(([field, label]) => (
+            <div key={field} className={styles.field}>
+              <label className={styles.label} htmlFor={`sle-${field}`}>
+                {label}
               </label>
-              <input id="sle-title" className={styles.input} value={form.title} maxLength={200} onChange={(event) => set("title")(event.target.value)} />
+              <input id={`sle-${field}`} className={styles.input} value={form[field] || ""} onChange={(event) => set(field)(event.target.value)} />
+              {AI_TAG_FIELDS.includes(field) ? renderSuggestion(field) : null}
             </div>
+          ))}
+        </div>
+        {[
+          ["careInstructions", "Instrucțiuni de îngrijire"],
+          ["specialNotes", "Mențiuni speciale"],
+        ].map(([field, label]) => (
+          <div key={field} className={styles.field}>
+            <label className={styles.label} htmlFor={`sle-${field}`}>
+              {label}
+            </label>
+            <textarea id={`sle-${field}`} className={styles.textarea} rows={2} value={form[field] || ""} onChange={(event) => set(field)(event.target.value)} />
+            {AI_TAG_FIELDS.includes(field) ? renderSuggestion(field) : null}
+          </div>
+        ))}
+      </EditorFold>
 
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="sle-description">
-                Descriere
-              </label>
-              <textarea id="sle-description" className={styles.textarea} rows={6} value={form.description} onChange={(event) => set("description")(event.target.value)} />
-            </div>
+      <EditorFold id="sle-collections" icon="🗂️" title="Colecții" meta={collections.selected.length ? `${collections.selected.length} alese` : "opțional"}>
+        <SmartListingCollections
+          api={api}
+          enabled={collections.status === "ready"}
+          selectedIds={collections.selected}
+          lockedIds={collections.unknown}
+          intro="Bifează colecțiile în care apare produsul."
+          onChange={(ids) => {
+            setSaveOk(null);
+            // o colecție necunoscută nu se poate schimba; iar o colecție ștearsă între timp nu se poate „scoate”
+            setCollections((current) => ({ ...current, selected: ids }));
+          }}
+        />
+        {collections.error ? <p className={styles.hint}>{collections.error}</p> : null}
+      </EditorFold>
+    </>
+  );
 
+  /* ---------- coloana secundară ---------- */
+  const aside = (
+    <>
+      <ProductPreviewCard
+        form={form}
+        resolveUrl={resolveUrl}
+        chips={statusChips(load.product)}
+        onOpenPreview={() => setPreviewOpen(true)}
+        previewLabel="Vezi cum vede clientul · simulează comanda"
+        buttonClassName={styles.secondaryBtn}
+      />
+
+      <EditorCard id="sle-categories" icon="🏷️" title="Categorii">
+        {hideArtfestCategory ? null : (
+          <>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="sle-category">
-                Categorie
+                Categorie principală
               </label>
               <select id="sle-category" className={styles.input} value={form.category} onChange={(event) => set("category")(event.target.value)}>
                 <option value="">Alege categoria</option>
@@ -467,246 +668,130 @@ export default function SmartListingEditPage({
                   </optgroup>
                 ))}
               </select>
-            </div>
-
-            <div className={edit.suggestionActions}>
-              <button type="button" className={styles.secondaryBtn} onClick={askAi} disabled={ai.status === "loading" || !form.images.length}>
-                {ai.status === "loading" ? "AI analizează…" : "✨ Sugestii AI pentru prezentare"}
-              </button>
-            </div>
-            <p className={styles.hint}>
-              AI-ul propune doar titlul, descrierea, categoria, etichetele și îngrijirea. Nimic nu se schimbă până nu accepți. Prețul,
-              stocul, variantele, fotografiile, materialele, dimensiunile și datele de siguranță nu sunt modificate de AI.
-            </p>
-            {ai.error ? (
-              <p className={ai.status === "error" ? styles.inlineError : styles.hint} role={ai.status === "error" ? "alert" : "status"}>
-                {ai.error}
-              </p>
-            ) : null}
-            {ai.suggestions.length > 0 && (
-              <ul className={edit.suggestions} data-testid="sle-ai-suggestions">
-                {ai.suggestions.map((suggestion) => (
-                  <li key={suggestion.field} className={edit.suggestion} data-ai-field={suggestion.field}>
-                    <strong>{AI_FIELD_LABELS[suggestion.field] || suggestion.field}</strong>
-                    <div className={edit.suggestionValues}>
-                      {suggestion.current ? (
-                        <span>
-                          Acum: <del>{suggestion.field === "category" ? CATEGORY_LABELS[suggestion.current] || suggestion.current : suggestion.current}</del>
-                        </span>
-                      ) : null}
-                      <span>
-                        Propunere: <b>{suggestion.field === "category" ? CATEGORY_LABELS[suggestion.proposed] || suggestion.proposed : suggestion.proposed}</b>
-                      </span>
-                    </div>
-                    <div className={edit.suggestionActions}>
-                      <button type="button" className={styles.secondaryBtn} onClick={() => resolveAi(suggestion, true)}>
-                        Acceptă
-                      </button>
-                      <button type="button" className={styles.ghostBtn} onClick={() => resolveAi(suggestion, false)}>
-                        Ignoră
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <details className={styles.details}>
-              <summary>Materiale, dimensiuni, etichete și îngrijire</summary>
-              {[
-                ["color", "Culoare"],
-                ["materialMain", "Material principal"],
-                ["technique", "Tehnică"],
-                ["dimensions", "Dimensiuni"],
-                ["styleTags", "Stil (separate prin virgulă)"],
-                ["occasionTags", "Ocazii (separate prin virgulă)"],
-              ].map(([field, label]) => (
-                <div key={field} className={styles.field}>
-                  <label className={styles.label} htmlFor={`sle-${field}`}>
-                    {label}
-                  </label>
-                  <input id={`sle-${field}`} className={styles.input} value={form[field] || ""} onChange={(event) => set(field)(event.target.value)} />
+              {renderSuggestion("category")}
+              {!aiFor("category") && ai.status !== "loading" ? (
+                <div className={ed.labelRow}>
+                  {aiButton("✨ Sugerează categoria")}
+                  <AiCreditCostNote feature="product_analyze" style={{ textAlign: "left", fontSize: "0.78rem" }} tail="Aceeași analiză propune și denumirea și descrierea." />
                 </div>
-              ))}
-              {[
-                ["careInstructions", "Instrucțiuni de îngrijire"],
-                ["specialNotes", "Mențiuni speciale"],
-              ].map(([field, label]) => (
-                <div key={field} className={styles.field}>
-                  <label className={styles.label} htmlFor={`sle-${field}`}>
-                    {label}
-                  </label>
-                  <textarea id={`sle-${field}`} className={styles.textarea} rows={3} value={form[field] || ""} onChange={(event) => set(field)(event.target.value)} />
-                </div>
-              ))}
-            </details>
-          </section>
-
-          {/* ---------- preț + disponibilitate ---------- */}
-          <section id="sle-sell" className={styles.card} aria-labelledby="sle-sell-title">
-            <h2 id="sle-sell-title" className={styles.cardTitle}>
-              Preț și disponibilitate
-            </h2>
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="sle-price">
-                {form.orderMode === "QUOTE_ONLY" ? "Preț orientativ" : hasOrderConfiguration ? "Preț de bază" : "Preț"}
-              </label>
-              <div className={styles.unitInput}>
-                <input id="sle-price" className={styles.input} inputMode="decimal" value={form.price} onChange={(event) => set("price")(event.target.value.replace(",", "."))} />
-                <span>lei</span>
-              </div>
+              ) : null}
             </div>
             <div className={styles.field}>
-              <label className={styles.label} htmlFor="sle-availability">
-                Disponibilitate
-              </label>
-              <select id="sle-availability" className={styles.input} value={form.availability} onChange={(event) => set("availability")(event.target.value)}>
-                {AVAILABILITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              <AdditionalCategoriesField
+                inputId="sle-additional-categories"
+                value={form.additionalCategories}
+                onChange={(next) => set("additionalCategories")(next)}
+                options={ADDITIONAL_CATEGORY_OPTIONS}
+                primaryCategory={form.category || ""}
+              />
             </div>
-            {form.availability === "READY" && (
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="sle-stock">
-                  Stoc
-                </label>
-                <div className={styles.unitInput}>
-                  <input id="sle-stock" className={styles.input} inputMode="numeric" value={form.readyQty} onChange={(event) => set("readyQty")(event.target.value)} />
-                  <span>buc.</span>
-                </div>
-              </div>
-            )}
-            {form.availability === "MADE_TO_ORDER" && (
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="sle-lead">
-                  În câte zile îl realizezi?
-                </label>
-                <div className={styles.unitInput}>
-                  <input id="sle-lead" className={styles.input} inputMode="numeric" value={form.leadTimeDays} onChange={(event) => set("leadTimeDays")(event.target.value)} />
-                  <span>zile</span>
-                </div>
-              </div>
-            )}
-            {form.availability === "PREORDER" && (
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="sle-ship">
-                  Data livrării
-                </label>
-                <input id="sle-ship" type="date" className={styles.input} value={form.nextShipDate} onChange={(event) => set("nextShipDate")(event.target.value)} />
-              </div>
-            )}
+          </>
+        )}
+        <StoreCategoryPicker selection={storeCategories} />
+      </EditorCard>
 
-            {kept.length > 0 && (
-              <>
-                <p className={styles.hint}>Se păstrează exact cum sunt (le modifici din editorul avansat):</p>
-                <ul className={edit.keepList} data-testid="sle-kept">
-                  {kept.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-                <div className={styles.rowActions}>
-                  <button type="button" className={styles.linkBtn} onClick={openAdvanced}>
-                    Modifică variantele sau personalizarea în editorul avansat
-                  </button>
-                </div>
-              </>
-            )}
-          </section>
+      <ProductReadinessCard errors={readiness.errors} recommendations={readiness.recommendations} onGo={goToTarget} />
 
-          {/* ---------- producător și siguranță (formularul GPSR simplificat, același ca în editorul actual) ---------- */}
-          <section id="sle-safety" className={styles.card}>
-            <div className={edit.gpsrWrap}>
-              <ProductGpsrSection form={form} setForm={(updater) => {
-                setSaveOk(null);
-                setForm(updater);
-              }} productId={load.product.id} />
-            </div>
-          </section>
-
-          {/* ---------- colecții ---------- */}
-          <div id="sle-collections">
-            <SmartListingCollections
-              api={api}
-              enabled={collections.status === "ready"}
-              selectedIds={collections.selected}
-              lockedIds={collections.unknown}
-              intro="Colecțiile în care produsul este deja inclus sunt bifate. Poți adăuga sau scoate produsul din colecții."
-              onChange={(ids) => {
-                setSaveOk(null);
-                // o colecție necunoscută nu se poate schimba; iar o colecție ștearsă între timp nu se poate „scoate”
-                setCollections((current) => ({ ...current, selected: ids }));
-              }}
-            />
-            {collections.error ? <p className={styles.hint}>{collections.error}</p> : null}
+      <section id="sle-safety" className={styles.card} aria-label="Siguranța produsului (GPSR)">
+        <SmartListingGpsrCompact
+          form={form}
+          setForm={setFormTracked}
+          productId={load.product.id}
+          vendorGpsrState={vendorGpsrState}
+          forceOpen={Boolean(saveError) && gpsrRule.required && !form.gpsrConfirmed}
+        />
+        {gpsrRule.required && (
+          <div id="sle-gpsr-confirm" tabIndex={-1}>
+            <GpsrConfirmation checked={form.gpsrConfirmed === true} onChange={set("gpsrConfirmed")} reason={gpsrRule.reason} showError={Boolean(saveError) && !form.gpsrConfirmed} />
           </div>
+        )}
+      </section>
+    </>
+  );
 
-          {/* ---------- salvare ---------- */}
-          <section id="sle-save" className={styles.card} aria-label="Salvare">
-            {gpsrRule.required && (
-              <GpsrConfirmation checked={form.gpsrConfirmed === true} onChange={set("gpsrConfirmed")} reason={gpsrRule.reason} showError={Boolean(saveError) && !form.gpsrConfirmed} />
-            )}
-
-            {saveError && (
-              <div className={styles.alert} role="alert">
-                <strong>{saveError.message}</strong>
-                {conflict && (
-                  <button type="button" className={styles.linkBtn} onClick={loadProduct}>
-                    Reîncarcă produsul (modificările nesalvate se pierd)
-                  </button>
-                )}
-              </div>
-            )}
-
-            {saveOk && (
-              <div className={edit.success} role="status">
-                <strong>{saveOk.title}</strong>
-                {saveOk.lines.map((line) => (
-                  <p key={line} className={styles.hint}>
-                    {line}
-                  </p>
-                ))}
-              </div>
-            )}
-
-            {confirmLeave && (
-              <div className={edit.confirmBar} role="alertdialog" aria-label="Modificări nesalvate">
-                <strong>Ai modificări nesalvate.</strong>
-                <span className={styles.hint}>{confirmLeave === "advanced" ? "Editorul avansat se deschide cu produsul salvat, fără modificările de aici." : "Dacă închizi acum, modificările se pierd."}</span>
-                <div className={styles.rowActions}>
-                  <button type="button" className={styles.secondaryBtn} onClick={() => setConfirmLeave(null)}>
-                    Rămân în editor
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.ghostBtn}
-                    onClick={() => {
-                      const target = confirmLeave;
-                      setConfirmLeave(null);
-                      if (target === "advanced") onOpenAdvanced?.(productId);
-                      else onClose?.();
-                    }}
-                  >
-                    {confirmLeave === "advanced" ? "Deschide fără să salvez" : "Închide fără să salvez"}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <button type="button" className={styles.primaryBtnWide} onClick={save} disabled={saving || uploading > 0}>
-              {saving ? "Se salvează…" : "Salvează modificările"}
-            </button>
-            <p className={styles.hint}>Se salvează doar ce ai modificat; restul produsului rămâne neschimbat.</p>
-            <div className={styles.rowActions}>
-              <button type="button" className={styles.linkBtn} onClick={openAdvanced}>
-                Deschide în editorul avansat
-              </button>
-            </div>
-          </section>
+  return (
+    <div className={`${styles.page} ${styles.pageWide} ${embedded ? styles.pageEmbedded : ""}`} data-testid="sl-edit" data-product-id={load.product.id}>
+      {embedded && header}
+      <Body className={embedded ? styles.modalBody : styles.main}>
+        <div className={styles.compactForm}>
+          <EditorLayout main={main} aside={aside} testId="sle-layout" />
         </div>
       </Body>
+
+      {/* bara de jos: mereu vizibilă (ascunsă pe telefon cât e deschisă tastatura) */}
+      <div className={edit.barWrap}>
+        {saveError && (
+          <div className={styles.alert} role="alert">
+            <strong>{saveError.message}</strong>
+            {conflict && (
+              <button type="button" className={styles.linkBtn} onClick={loadProduct}>
+                Reîncarcă produsul (modificările nesalvate se pierd)
+              </button>
+            )}
+          </div>
+        )}
+
+        {saveOk && saveOk.lines.length > 0 && (
+          <div className={edit.success} role="status">
+            {saveOk.lines.map((line) => (
+              <p key={line} className={styles.hint}>
+                {line}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {confirmLeave && (
+          <div className={edit.confirmBar} role="alertdialog" aria-label="Modificări nesalvate">
+            <strong>Ai modificări nesalvate.</strong>
+            <span className={styles.hint}>{confirmLeave === "advanced" ? "Editorul avansat se deschide cu produsul salvat, fără modificările de aici." : "Dacă închizi acum, modificările se pierd."}</span>
+            <div className={styles.rowActions}>
+              <button type="button" className={styles.secondaryBtn} onClick={() => setConfirmLeave(null)}>
+                Rămân în editor
+              </button>
+              <button
+                type="button"
+                className={styles.ghostBtn}
+                onClick={() => {
+                  const target = confirmLeave;
+                  setConfirmLeave(null);
+                  if (target === "advanced") onOpenAdvanced?.(productId);
+                  else onClose?.();
+                }}
+              >
+                {confirmLeave === "advanced" ? "Deschide fără să salvez" : "Închide fără să salvez"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <EditorActionBar
+          hidden={keyboardOpen && !confirmLeave}
+          status={<SaveStatus saving={saving} dirty={dirty} savedText={saveOk ? saveOk.title : ""} />}
+        >
+          <button type="button" className={`${styles.secondaryBtn} ${ed.barSecondaryOnDesktop}`} onClick={() => setPreviewOpen(true)}>
+            Vezi cum vede clientul
+          </button>
+          <button type="button" className={styles.primaryBtn} onClick={save} disabled={saving || uploading > 0} data-testid="sle-save">
+            {saving ? "Se salvează…" : uploading > 0 ? "Se încarcă fotografiile…" : "Salvează modificările"}
+          </button>
+        </EditorActionBar>
+      </div>
+
+      {/* previzualizarea pentru client + simularea comenzii (variante / personalizare), configurația nesalvată */}
+      <ProductClientPreviewModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        form={form}
+        resolveProductImageUrl={resolveUrl}
+        productId={load.product.id}
+        zIndex={ABOVE_SMART_LISTING}
+        onResolve={(target) => {
+          setPreviewOpen(false);
+          goToTarget(target);
+        }}
+      />
+      {photoAi.modal}
     </div>
   );
 }

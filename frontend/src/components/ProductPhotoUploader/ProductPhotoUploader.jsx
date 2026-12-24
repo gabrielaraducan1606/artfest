@@ -5,8 +5,11 @@
 // per fotografie (în așteptare / se pregătește / se încarcă N% / încărcată /
 // eroare), „Reîncearcă” individual, eliminare, mutare, fotografie principală.
 // Eșecul unei fotografii nu blochează restul formularului.
+// Editorul vizual: contor N/limită, reordonare prin tragere (desktop) sau săgeți (tastatură / telefon),
+// previzualizare mare la apăsarea pe fotografie (fără a schimba fișierul).
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ACCEPTED_FORMATS_LABEL,
   MAX_PRODUCT_IMAGE_BYTES,
@@ -52,6 +55,51 @@ function Thumb({ item, resolveUrl }) {
   return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />;
 }
 
+/* previzualizarea mare: peste fereastra editorului (Smart Listing are z-index 1000000) */
+function Lightbox({ items, index, resolveUrl, onClose, onNavigate, zIndex }) {
+  const item = items[index];
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      } else if (event.key === "ArrowRight") onNavigate(1);
+      else if (event.key === "ArrowLeft") onNavigate(-1);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose, onNavigate]);
+  if (!item || typeof document === "undefined") return null;
+  const src = item.status === "done" && item.url ? resolveUrl(item.url) : item.previewUrl;
+  return createPortal(
+    <div className={styles.lightbox} style={{ zIndex }} role="dialog" aria-modal="true" aria-label={`Fotografia ${index + 1} din ${items.length}`} onClick={onClose}>
+      <div className={styles.lightboxInner} onClick={(event) => event.stopPropagation()}>
+        <div className={styles.lightboxHead}>
+          <strong>
+            Fotografia {index + 1} din {items.length}
+            {index === 0 ? " · principală" : ""}
+          </strong>
+          <button type="button" className={styles.lightboxClose} onClick={onClose} aria-label="Închide previzualizarea" autoFocus>
+            ×
+          </button>
+        </div>
+        {src ? <img className={styles.lightboxImg} src={src} alt="" /> : <p className={styles.muted}>Previzualizarea nu este disponibilă pentru acest fișier.</p>}
+        {items.length > 1 ? (
+          <div className={styles.lightboxNav}>
+            <button type="button" onClick={() => onNavigate(-1)} disabled={index === 0}>
+              ‹ Anterioara
+            </button>
+            <button type="button" onClick={() => onNavigate(1)} disabled={index === items.length - 1}>
+              Următoarea ›
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 /**
  * @param {{
  *   queue: ReturnType<import("../../lib/productImages/productImageQueue.js").createProductImageQueue>,
@@ -73,8 +121,13 @@ export default function ProductPhotoUploader({
   showCamera = true,
   idPrefix = "photos",
   renderItemExtra = null, // acțiuni suplimentare per fotografie (ex. AI în editorul de produs)
+  lightboxZIndex = 1000150,
+  allowAdd = true, // Admin: doar fotografiile existente (fără adăugare)
 }) {
   const [dragging, setDragging] = useState(false);
+  const [dragId, setDragId] = useState(null); // fotografia trasă pentru reordonare
+  const [dropIndex, setDropIndex] = useState(null);
+  const [zoomIndex, setZoomIndex] = useState(null);
   const [messages, setMessages] = useState([]);
   const [announce, setAnnounce] = useState("");
 
@@ -105,10 +158,24 @@ export default function ProductPhotoUploader({
   });
 
   const canRemove = items.length > minPhotos;
+  const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+  const endDrag = () => {
+    setDragId(null);
+    setDropIndex(null);
+  };
 
   return (
     <div className={styles.root}>
-      <div className={styles.pickers}>
+      <div className={styles.galleryHead}>
+        <span className={styles.counter} aria-live="polite">
+          <strong>{items.length}</strong>/{maxPhotos} fotografii
+        </span>
+        {items.length > 1 ? <span className={styles.muted}>Trage fotografiile pentru a schimba ordinea.</span> : null}
+      </div>
+
+      {allowAdd ? (
+      <>
+      <div className={`${styles.pickers} ${items.length ? styles.pickersCompact : ""}`}>
         <label
           className={`${styles.dropzone} ${dragging ? styles.dropzoneActive : ""} ${full || disabled ? styles.dropzoneDisabled : ""}`}
           onDragOver={(event) => {
@@ -149,6 +216,8 @@ export default function ProductPhotoUploader({
         fotografie aleasă. Fotografiile mari sunt optimizate automat (trimise la maximum{" "}
         {formatBytes(MAX_PRODUCT_IMAGE_BYTES)}), fără să le micșorezi tu.
       </p>
+      </>
+      ) : null}
 
       <p className={styles.visuallyHidden} aria-live="polite">
         {announce}
@@ -164,6 +233,7 @@ export default function ProductPhotoUploader({
 
       {items.length ? (
         <>
+          {allowAdd ? (
           <p className={styles.summary} aria-live="polite">
             {doneCount} din {items.length} încărcate
             {pendingCount ? ` · ${pendingCount} în lucru` : ""}
@@ -174,6 +244,7 @@ export default function ProductPhotoUploader({
               </button>
             ) : null}
           </p>
+          ) : null}
 
           <ul className={styles.grid}>
             {items.map((item, index) => {
@@ -182,13 +253,52 @@ export default function ProductPhotoUploader({
               return (
                 <li
                   key={item.id}
-                  className={`${styles.card} ${item.status === "error" ? styles.cardError : ""}`}
+                  className={`${styles.card} ${item.status === "error" ? styles.cardError : ""} ${index === 0 ? styles.cardMain : ""} ${dragId === item.id ? styles.cardDragging : ""} ${dropIndex === index && dragId && dragId !== item.id ? styles.cardDropTarget : ""}`}
                   data-status={item.status}
+                  draggable={!disabled && items.length > 1}
+                  onDragStart={(event) => {
+                    setDragId(item.id);
+                    event.dataTransfer.effectAllowed = "move";
+                    try {
+                      event.dataTransfer.setData("text/plain", item.id);
+                    } catch {
+                      /* unele browsere nu permit */
+                    }
+                  }}
+                  onDragOver={(event) => {
+                    if (!dragId || hasFiles(event)) return;
+                    event.preventDefault();
+                    if (dropIndex !== index) setDropIndex(index);
+                  }}
+                  onDrop={(event) => {
+                    if (hasFiles(event)) {
+                      event.preventDefault();
+                      handleFiles(event.dataTransfer?.files);
+                      endDrag();
+                      return;
+                    }
+                    if (!dragId) return;
+                    event.preventDefault();
+                    if (dragId !== item.id) {
+                      queue.moveTo(dragId, index);
+                      setAnnounce(`Fotografia a fost mutată pe poziția ${position}.`);
+                    }
+                    endDrag();
+                  }}
+                  onDragEnd={endDrag}
                 >
                   <div className={styles.media}>
-                    <Thumb item={item} resolveUrl={resolveUrl} />
+                    <button
+                      type="button"
+                      className={styles.zoomBtn}
+                      onClick={() => setZoomIndex(index)}
+                      aria-label={`Vezi mare fotografia ${position}`}
+                      title="Vezi mare"
+                    >
+                      <Thumb item={item} resolveUrl={resolveUrl} />
+                    </button>
 
-                    {index === 0 ? <span className={styles.mainBadge}>Principală</span> : null}
+                    {index === 0 ? <span className={styles.mainBadge}>★ Principală</span> : null}
 
                     {busy ? (
                       <span className={styles.overlay} role="status">
@@ -250,8 +360,9 @@ export default function ProductPhotoUploader({
                         className={styles.mainBtn}
                         onClick={() => queue.makeMain(item.id)}
                         aria-label={`Fă fotografia ${position} principală`}
+                        title="Fă fotografia principală"
                       >
-                        Principală
+                        ★<span className={styles.mainText}> Principală</span>
                       </button>
                     ) : (
                       <span className={styles.spacer} />
@@ -273,6 +384,17 @@ export default function ProductPhotoUploader({
           </ul>
           <p className={styles.hint}>Prima fotografie este cea principală: apare pe card și în căutări.</p>
         </>
+      ) : null}
+
+      {zoomIndex !== null && items[zoomIndex] ? (
+        <Lightbox
+          items={items}
+          index={zoomIndex}
+          resolveUrl={resolveUrl}
+          zIndex={lightboxZIndex}
+          onClose={() => setZoomIndex(null)}
+          onNavigate={(delta) => setZoomIndex((current) => Math.max(0, Math.min(items.length - 1, (current ?? 0) + delta)))}
+        />
       ) : null}
     </div>
   );

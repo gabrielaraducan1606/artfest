@@ -10,6 +10,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
+import { persistFormStoreCategories } from "../../../features/storeCategories/persistStoreCategories.js";
 import styles from "./CatalogProduse.module.css";
 import CatalogImports from "./imports/CatalogImports.jsx";
 import { useAuth } from "../../Auth/Context/context.js";
@@ -1800,6 +1801,13 @@ async function handleSaveProductFromWizard(event) {
      * salvare, iar noul snapshot devine baseline pentru dirty state.
      */
     setEditingProduct(saved);
+
+    // categoriile individuale (Pro / Business), după produs; o eroare nu anulează salvarea
+    const storeCategoriesResult = await persistFormStoreCategories(id, prodForm);
+
+    if (storeCategoriesResult.error) {
+      setEditSaveError(storeCategoriesResult.error);
+    }
 
     setEditSaveSuccess({
       productId: id,

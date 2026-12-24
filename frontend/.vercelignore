@@ -1,0 +1,5 @@
+# frontend/.vercelignore - Root Directory Vercel = frontend (vercel.json, middleware.js și api/ sunt aici).
+# Testele automate rămân în GitHub și rulează local (node --test), dar nu intră în deploymentul Vercel:
+# fiecare fișier din api/ ar deveni altfel o funcție serverless.
+api/**/*.test.js
+api/**/*.test.mjs

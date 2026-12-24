@@ -143,6 +143,7 @@ function baseProduct(overrides = {}) {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE",
       vendor: { isActive: true, displayName: "Vendor Test" },
       profile: { displayName: "Magazin Test" },
       type: { code: "products" },
@@ -381,6 +382,7 @@ test("H. service non-products => exclus din feed", async (t) => {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE",
       vendor: { isActive: true, displayName: "Vendor Test" },
       profile: { displayName: "Magazin Test" },
       type: { code: "workshops" },
@@ -393,6 +395,24 @@ test("H. service non-products => exclus din feed", async (t) => {
 });
 
 /* =========================================================
+   H2. separarea marketplace: doar magazinele ELIGIBLE intră în feed
+========================================================= */
+
+test("H2. magazin INDEPENDENT_ONLY / PENDING_REVIEW => exclus; ELIGIBLE => inclus", async (t) => {
+  const svc = (marketplaceStatus) => ({ ...baseProduct().service, marketplaceStatus });
+  const { xml, cleanup } = await fetchFeed([
+    baseProduct({ id: "prod-h2-eligible", service: svc("ELIGIBLE") }),
+    baseProduct({ id: "prod-h2-independent", service: svc("INDEPENDENT_ONLY") }),
+    baseProduct({ id: "prod-h2-review", service: svc("PENDING_REVIEW") }),
+  ]);
+  t.after(cleanup);
+
+  assert.notEqual(itemBlockFor(xml, "prod-h2-eligible"), null);
+  assert.equal(itemBlockFor(xml, "prod-h2-independent"), null);
+  assert.equal(itemBlockFor(xml, "prod-h2-review"), null);
+});
+
+/* =========================================================
    I. vendor / service / produs inactiv -> absent
 ========================================================= */
 
@@ -402,6 +422,7 @@ test("I. vendor inactiv => exclus din feed", async (t) => {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE",
       vendor: { isActive: false, displayName: "Vendor Vechi" },
       profile: { displayName: "Magazin Vechi" },
       type: { code: "products" },

@@ -22,6 +22,9 @@ import ProductPublishCheck from "./components/ProductPublishCheck";
 import GpsrConfirmation from "../../../../../components/GpsrConfirmation.jsx";
 import { gpsrConfirmationRule } from "../../../../../utils/gpsrConfirmationRule.js";
 import ArtfestReviewRequest from "./components/ArtfestReviewRequest";
+import StoreCategoryPicker from "../../../../../features/storeCategories/StoreCategoryPicker.jsx";
+import { useStoreCategorySelection } from "../../../../../features/storeCategories/useStoreCategorySelection.js";
+import { isIndependentStore } from "../../../../../features/storeCategories/storeCategoriesLogic.js";
 
 const PRODUCT_STEPS = [
   { key: "images", label: "Poze" },
@@ -153,7 +156,30 @@ export default function ProductModalWizard({
   setPriceSuggestion,
   setPriceWarningConfirmed,
 
+  // magazinul (pentru un produs NOU); la editare se deduce din produs
+  serviceId = null,
 }) {
+  // categoriile individuale ale magazinului (Pro / Business) + statusul marketplace (doar citire)
+  const editingId = editingProduct?.id || editingProduct?._id || null;
+  const storeCategories = useStoreCategorySelection({ serviceId: editingId ? null : serviceId, productId: editingId });
+  const artfestCategoryOptional = isIndependentStore(storeCategories.marketplaceStatus);
+  // selecția ajunge în form; părintele o salvează după produs (features/storeCategories/persistStoreCategories.js)
+  useEffect(() => {
+    if (storeCategories.status !== "ready") return;
+    setForm((s) => {
+      const next = {
+        storeCategoryIds: storeCategories.selected,
+        storeCategoryIdsChanged: storeCategories.dirty,
+        artfestCategoryOptional,
+      };
+      const same =
+        s.storeCategoryIdsChanged === next.storeCategoryIdsChanged &&
+        s.artfestCategoryOptional === next.artfestCategoryOptional &&
+        JSON.stringify(s.storeCategoryIds) === JSON.stringify(next.storeCategoryIds);
+      return same ? s : { ...s, ...next };
+    });
+  }, [storeCategories.status, storeCategories.selected, storeCategories.dirty, artfestCategoryOptional, setForm]);
+
   const [
     clientPreviewOpen,
     setClientPreviewOpen,
@@ -169,6 +195,8 @@ export default function ProductModalWizard({
   const [aiCheck, setAiCheck] =
     useState({ status: "idle", key: "", recommendations: [] });
   const aiRequestRef = useRef(0);
+  // conținutul produsului EXISTENT la deschidere: nemodificat -> fără apel AI nou (a fost deja verificat)
+  const initialAiKeyRef = useRef(null);
 
   const normalizedOrderMode =
     normalizeOrderMode(
@@ -233,8 +261,16 @@ export default function ProductModalWizard({
   });
 
   const publishCheck = useMemo(
-    () => checkProductForPublish(form, { knownCategories, existingPublished, vendorGpsr, isNewProduct, samedayShipping }),
-    [form, knownCategories, existingPublished, vendorGpsr, isNewProduct, samedayShipping]
+    () =>
+      checkProductForPublish(form, {
+        knownCategories,
+        existingPublished,
+        vendorGpsr,
+        isNewProduct,
+        samedayShipping,
+        artfestCategoryOptional,
+      }),
+    [form, knownCategories, existingPublished, vendorGpsr, isNewProduct, samedayShipping, artfestCategoryOptional]
   );
 
   const errorsByStep =
@@ -281,6 +317,10 @@ export default function ProductModalWizard({
         .find(Boolean);
       if (!element) return;
 
+      // câmp dintr-o secțiune pliabilă („Informații suplimentare”): o deschidem întâi
+      const folded = element.closest("details");
+      if (folded && !folded.open) folded.open = true;
+
       element.scrollIntoView({ behavior: "smooth", block: "center" });
       if (FOCUSABLE.has(element.tagName)) {
         element.focus({ preventScroll: true });
@@ -322,8 +362,19 @@ export default function ProductModalWizard({
   };
 
   useEffect(() => {
+    initialAiKeyRef.current = editingProduct ? aiKey : null;
+    // doar la deschiderea altui produs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingProduct?.id || editingProduct?._id || null]);
+
+  useEffect(() => {
     if (activeStep !== "review" || aiCheck.key === aiKey) return undefined;
     if (!aiDraft.title.trim() || !aiDraft.description.trim()) return undefined;
+    // produs existent, text neschimbat: verificarea AI nu se repetă (verificările deterministe rămân)
+    if (initialAiKeyRef.current && initialAiKeyRef.current === aiKey) {
+      setAiCheck({ status: "unchanged", key: aiKey, recommendations: [] });
+      return undefined;
+    }
 
     const timer = window.setTimeout(() => runAiCheck(aiKey, aiDraft), 400);
     return () => window.clearTimeout(timer);
@@ -629,13 +680,21 @@ quoteSchema: [],
           colorOptions={
             colorOptions
           }
-          categoryProps={{
-            options,
-          }}
+          // magazin din „alte domenii” (INDEPENDENT_ONLY): „Categorii Artfest” ascunse; valoarea existentă
+          // rămâne în formular și se trimite neschimbată (nu se șterge nimic)
+          categoryProps={
+            artfestCategoryOptional
+              ? null
+              : {
+                  options,
+                }
+          }
           isExistingProduct={
             !!editingProduct
           }
         />
+
+        <StoreCategoryPicker selection={storeCategories} />
 
         <ProductGpsrSection
           form={form}
@@ -1307,6 +1366,11 @@ quoteSchema: [],
       resolveProductImageUrl={
         resolveProductImageUrl
       }
+      productId={editingProduct?.id || editingProduct?._id || null}
+      onResolve={(target) => {
+        setClientPreviewOpen(false);
+        resolveIssue(target);
+      }}
     />
     </>
   );

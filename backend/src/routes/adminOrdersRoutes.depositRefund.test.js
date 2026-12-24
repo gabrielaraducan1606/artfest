@@ -137,6 +137,7 @@ function makeFakeDb() {
     },
 
     $transaction: async (cb) => cb(db),
+    $queryRaw: async () => [], // blocarea comenzii (services/orderFinance.js)
   };
 
   return db;
@@ -159,6 +160,7 @@ function makeFakeStripe({ transferAmounts = {}, chargeAmounts = {} }) {
   const reversalCreateCalls = [];
 
   return {
+    balance: { retrieve: async () => ({ available: [{ currency: "ron", amount: 1e9 }], pending: [] }) },
     transfers: {
       retrieve: async (id) => ({ ...transferState.get(id) }),
       createReversal: async (id, opts) => {

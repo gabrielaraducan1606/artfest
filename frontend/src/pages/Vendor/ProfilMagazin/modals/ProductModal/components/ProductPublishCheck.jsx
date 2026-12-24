@@ -24,6 +24,14 @@ function AiStatus({ ai, onRetry }) {
     );
   }
 
+  if (ai.status === "unchanged") {
+    return (
+      <p className={styles.aiNote} role="status">
+        Textul produsului nu s-a schimbat, așa că verificarea automată nu se repetă. Verificările de bază de mai sus sunt complete.
+      </p>
+    );
+  }
+
   if (ai.status === "unavailable") {
     return (
       <p className={styles.aiNote} role="status">

@@ -1,3 +1,4 @@
+import { productLimitMessage } from "./productLimitText.js";
 import { useParams, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./ProfilMagazin.module.css";
@@ -17,6 +18,8 @@ import StoreHero from "./components/StoreHero";
 import StoreSections from "./components/StoreSections";
 import StoreModals from "./modals/StoreModals";
 import StoreCampaignCollections from "./components/StoreCampaignCollections";
+import StoreOwnerViewBar, { ClientViewBanner } from "./components/StoreOwnerViewBar.jsx";
+import { CLIENT_VIEW_PARAM, CLIENT_VIEW_VALUE } from "../../../config/vendorNavigation.js";
 import { api } from "../../../lib/api";
 import { buildProductPayload } from "./utils/productPayload";
 
@@ -52,6 +55,7 @@ import {
   showProductSaveReport,
   updateVendorProduct,
 } from "./utils/productEditing.js";
+import { persistFormStoreCategories } from "../../../features/storeCategories/persistStoreCategories.js";
 
 /*
  * Instrumentare minimă de timing, doar în dev, doar în consolă - ca
@@ -115,6 +119,8 @@ export default function ProfilMagazinPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  // „Vezi cum vede clientul magazinul”: proprietarul vede pagina ca un client (fără instrumente de administrare)
+  const clientView = searchParams.get(CLIENT_VIEW_PARAM) === CLIENT_VIEW_VALUE;
 
   /*
    * Summary trimis de un card/link (StoresPage, ProductDetails "Vândut
@@ -163,7 +169,7 @@ const heroActionsRef = useRef(null);
     prodForm,
     setProdForm,
     openNewProduct,
-  } = useProfilMagazin(slug, { me });
+  } = useProfilMagazin(slug, { me, clientView });
 
   const firstPaintMarkedRef = useRef(false);
   const firstProductMarkedRef = useRef(false);
@@ -839,7 +845,7 @@ const [gateState, setGateState] = useState({
 
     if (owner.prodLimits?.canAdd === false) {
       alert(
-        `Ai atins limita de produse (${owner.prodLimits.currentProducts}/${owner.prodLimits.maxProducts}). Upgradează planul ca să adaugi mai multe.`
+        productLimitMessage(owner.prodLimits) || "Ai atins limita de produse a planului."
       );
       navigate("/setari?tab=subscription");
       return;
@@ -924,6 +930,9 @@ async function handleAcceptGate() {
   openNewProductEntry();
 }
 
+  // formularul produsului cum a fost încărcat: la salvare se trimit doar diferențele
+  const editOriginalFormRef = useRef(null);
+
   async function openEditProduct(p, options = {}) {
     if (!p) return;
 
@@ -940,7 +949,9 @@ async function handleAcceptGate() {
     try {
       const full = await fetchVendorProduct(id);
 
-      setProdForm(productFormFromApi(full));
+      const loadedForm = productFormFromApi(full);
+      editOriginalFormRef.current = loadedForm;
+      setProdForm(loadedForm);
 
       setEditingOverride(full);
       setProductModalStep(options?.step || "images");
@@ -976,7 +987,8 @@ async function handleAcceptGate() {
       if (isEdit) {
         saved = await updateVendorProduct(
           editingOverride.id || editingOverride._id,
-          prodForm
+          prodForm,
+          editOriginalFormRef.current
         );
       } else {
         if (!createStore) throw new Error("Slug lipsă la creare produs.");
@@ -993,9 +1005,16 @@ async function handleAcceptGate() {
         clearCreateOperationKey(localStorage, createKeyScope);
       }
 
+      // categoriile individuale ale magazinului (Pro / Business): după produs, separat; o eroare aici nu
+      // anulează salvarea produsului
+      const savedId = saved?.id || saved?.product?.id || (isEdit ? editingOverride.id || editingOverride._id : null);
+      const storeCategoriesResult = await persistFormStoreCategories(savedId, prodForm);
+
       dispatchProductSaved(saved, { isEdit, shopId: currentShopId });
 
       closeProductModal();
+
+      if (storeCategoriesResult.error) window.alert(storeCategoriesResult.error);
 
       showProductSaveReport(saved);
     } catch (er) {
@@ -1152,6 +1171,14 @@ async function handleAcceptGate() {
       />
 
       <div className={styles.wrapper}>
+      {clientView ? <ClientViewBanner pathname={location.pathname} /> : null}
+      {isOwner ? (
+        <StoreOwnerViewBar
+          pathname={location.pathname}
+          serviceId={serviceId}
+          marketplaceStatus={owner.ownerStores?.find((s) => s.id === serviceId)?.marketplaceStatus}
+        />
+      ) : null}
       <StoreHero
   isOwner={isOwner}
   isUser={isUser}
@@ -1233,6 +1260,7 @@ async function handleAcceptGate() {
             saveInfoNow={saveInfoNow}
             trackCTA={trackCTA}
             products={products}
+            storeSlug={storeSlug}
             productsLoading={loading}
             shopId={currentShopId}
             serviceId={serviceId}
@@ -1271,6 +1299,7 @@ async function handleAcceptGate() {
         categories={categories}
         handleSaveProduct={handleSaveProduct}
         storeSlug={storeSlug}
+        serviceId={serviceId}
         sellerData={_sellerData}
         productModalStep={productModalStep}
       />

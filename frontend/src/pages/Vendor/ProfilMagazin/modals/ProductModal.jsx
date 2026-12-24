@@ -24,6 +24,7 @@ export default function ProductModal({
   onSave,
   uploadFile,
   storeSlug,
+  serviceId = null,
   initialStep = "images",
 }) {
   const controller = useProductEditorController({
@@ -143,6 +144,7 @@ export default function ProductModal({
         }
       >
         <ProductModalWizard
+          serviceId={serviceId}
           form={form}
           setForm={setForm}
           quoteSchema={

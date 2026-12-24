@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { api } from "../../lib/api.js";
+import { OWN_ATTRIBUTION_ENABLED } from "../../config/features.js";
 import {
   REF_PARAM,
   VENDOR_COLLECTION_PARAM,
@@ -88,17 +89,22 @@ export default function PublicVendorCollectionPage() {
   // în afara intervalului startsAt / endsAt (isLive=false) nu pornim atribuirea
   const collectionSlug = collection?.isLive === false ? null : collection?.slug || null;
 
-  // colecția validă (serverul a răspuns 200) -> memoria aplicației, doar fără ?ref= explicit
-  useEffect(() => {
-    if (urlRef || !collectionSlug) return;
-    captureVendorCollectionSlug(collectionSlug);
-  }, [urlRef, collectionSlug]);
+  // ?ref= al proprietarului (linkul copiat din panoul lui) nu oprește reducerea colecției
+  const isOwnerRef =
+    OWN_ATTRIBUTION_ENABLED && Boolean(urlRef) && urlRef === (collection?.vendor?.referralCode || null);
+  const collectionApplies = Boolean(collectionSlug) && (!urlRef || isOwnerRef);
 
-  const productLinkQuery = urlRef
-    ? `${REF_PARAM}=${encodeURIComponent(urlRef)}`
-    : collectionSlug
-      ? `${VENDOR_COLLECTION_PARAM}=${encodeURIComponent(collectionSlug)}`
-      : "";
+  // colecția validă (serverul a răspuns 200) -> memoria aplicației, doar fără ?ref= explicit al altcuiva
+  useEffect(() => {
+    if (collectionApplies) captureVendorCollectionSlug(collectionSlug);
+  }, [collectionApplies, collectionSlug]);
+
+  const productLinkQuery = [
+    urlRef ? `${REF_PARAM}=${encodeURIComponent(urlRef)}` : "",
+    collectionApplies ? `${VENDOR_COLLECTION_PARAM}=${encodeURIComponent(collectionSlug)}` : "",
+  ]
+    .filter(Boolean)
+    .join("&");
 
   const viewMode = me ? "user" : "guest";
   const products = useMemo(

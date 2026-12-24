@@ -71,6 +71,8 @@ function errorMessage(err, fallback, action = "action") {
 function OnlineReservation({ item }) {
   const { online } = item;
 
+  if (online.state === "released" || online.state === "restored") return <p className={styles.hint}>{onlineStateText(online)}</p>;
+
   if (online.forcedUnavailable) {
     return (
       <p className={styles.reserved}>
@@ -141,6 +143,12 @@ function ReceptionResult({ reception }) {
           <dt>Primit</dt>
           <dd>{reception.receivedQty}</dd>
         </div>
+        {reception.notSentQty > 0 && (
+          <div>
+            <dt>Netrimis</dt>
+            <dd>{reception.notSentQty}</dd>
+          </div>
+        )}
         <div>
           <dt>Refuzat</dt>
           <dd>{reception.rejectedQty}</dd>
@@ -161,6 +169,18 @@ function ReceptionResult({ reception }) {
           <li key={message}>{message}</li>
         ))}
       </ul>
+      {reception.corrections?.length > 0 && (
+        <>
+          <p className={styles.muted}>Corecții făcute de Artfest după recepție:</p>
+          <ul className={styles.receptionMessages}>
+            {reception.corrections.map((c, i) => (
+              <li key={`${c.at}-${i}`}>
+                {c.reasonLabel}: {c.quantity} buc. ({formatDateTime(c.at)})
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {photos.length > 0 && (
         <div className={styles.receptionPhotos}>
           {photos.map((url) => (
@@ -1277,7 +1297,7 @@ export default function FairInventorySection() {
                     {item.variantLabel && <span>{item.variantLabel}</span>}
                     {item.isManual && <span className={styles.manualTag}>Adăugat manual</span>}
                   </div>
-                  {readOnly ? (
+                  {readOnly || item.situation === "NOT_SENT" ? (
                     <span className={`${styles.badge} ${styles[`tone_${SITUATION_TONE[item.situation] || "muted"}`]}`}>
                       {SITUATION_LABEL[item.situation] || item.situation}
                     </span>

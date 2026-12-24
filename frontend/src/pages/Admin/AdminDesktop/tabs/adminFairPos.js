@@ -150,8 +150,13 @@ export const initialPosState = Object.freeze({
 export function scanRejectMessage(cart, item) {
   if (!item?.sellable) return unsellableMessage(item);
   const existing = (cart || []).find((l) => l.inventoryItemId === item.inventoryItemId);
-  if (existing && existing.quantity >= item.availableQty) {
-    return `${item.title}: stoc insuficient (disponibil ${item.availableQty}).`;
+  // bucățile rezervate online (catalogul /cadou) nu se vând direct: limita e stocul LIBER
+  const reservedQty = Number(item.reservedQty) || 0;
+  const limit = reservedQty && Number.isFinite(Number(item.freeQty)) ? Number(item.freeQty) : item.availableQty;
+  if (existing && existing.quantity >= limit) {
+    return reservedQty
+      ? `${item.title}: doar ${limit} buc. libere pentru vânzare (${reservedQty} rezervate online).`
+      : `${item.title}: stoc insuficient (disponibil ${item.availableQty}).`;
   }
   return "";
 }
@@ -515,7 +520,9 @@ export function searchItemAction(item) {
     };
   }
   if (item.sellable) {
-    if (!item.requiresPrice) return { kind: "add", tone: "wait", text: "" };
+    const reserved = Number(item.reservedQty) || 0;
+    const reservedText = reserved ? `Rezervat online: ${reserved} buc. · libere: ${item.freeQty ?? "?"}.` : "";
+    if (!item.requiresPrice) return { kind: "add", tone: "wait", text: reservedText };
     return {
       kind: "add",
       tone: "wait",

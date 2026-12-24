@@ -1,4 +1,5 @@
 // src/lib/api.js
+import { reportAiCreditsNeeded } from "../features/aiCredits/aiCreditsEvents.js";
 import { reportPolicyRequired } from "./policyRequired.js";
 
 // ================================
@@ -119,6 +120,8 @@ export async function api(path, opts = {}) {
   // 428/412 de acceptare de documente => `policy:required` (gate-urile din
   // UI afișează imediat documentele de acceptat; cererea tot eșuează)
   reportPolicyRequired(res.status, data);
+  // credite AI insuficiente / neverificabile => panoul de credite din Asistent (features/aiCredits)
+  reportAiCreditsNeeded(res.status, data);
 
   err.status = res.status;
   err.code =
@@ -143,3 +146,6 @@ export const __API_BASE__ = API_BASE;
 export function buildApiUrl(path) {
   return buildUrl(path);
 }
+
+/** URL complet pentru un link direct (descărcare), același ca la `api` (prod: API_BASE; local: proxy vite). */
+export const apiHref = (path) => buildUrl(path);

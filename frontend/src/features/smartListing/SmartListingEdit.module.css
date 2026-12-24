@@ -118,3 +118,98 @@
   border: 1px solid color-mix(in srgb, #16a34a 40%, var(--color-border));
   background: color-mix(in srgb, #16a34a 8%, var(--surface, #fff));
 }
+
+/* ---------- layout compact ---------- */
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* secțiunea de vânzare reutilizează ProductOrderModeSection: fără marginile ei suplimentare */
+.sellCard > :first-child {
+  margin-top: 0;
+}
+
+/* secțiuni închise implicit */
+.fold {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 0 16px;
+}
+.fold > summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-weight: 700;
+  list-style-position: inside;
+}
+.fold[open] {
+  padding-bottom: 14px;
+}
+.fold[open] > summary {
+  margin-bottom: 4px;
+}
+.foldMeta {
+  margin-left: 6px;
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+/* bara de salvare: rămâne vizibilă jos */
+.saveBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  box-shadow: 0 -6px 16px rgba(0, 0, 0, 0.06);
+}
+.saveBar {
+  padding: 10px 16px !important;
+}
+.saveRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.saveSpacer {
+  flex: 1 1 auto;
+}
+.saveRow > button {
+  min-height: 42px;
+}
+.saveLinks {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .saveRow > button:not(:first-child) {
+    flex: 1 1 40%;
+  }
+  .saveSpacer {
+    display: none;
+  }
+}
+
+/* bara de jos a editorului (erori / confirmare + EditorActionBar), în afara zonei cu derulare */
+.barWrap {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 8px;
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  background: var(--color-bg);
+}
+
+.barWrap > .success,
+.barWrap > .confirmBar,
+.barWrap > [role="alert"] {
+  margin: 8px 16px 0;
+}

@@ -11,6 +11,7 @@ import {
   sendEmailChangeVerificationEmail,
 } from "../lib/mailer.js";
 import { addMinutes, generateRawToken, hashToken } from "../utils/passwordReset.js";
+import { stopSubscriptionsOfDeletedVendor } from "../services/stopVendorSubscriptions.js";
 
 const router = Router();
 
@@ -597,6 +598,8 @@ router.post("/vendor/settings/account/deactivate/confirm", async (req, res) => {
      * DOAR write-uri simple, fără apeluri externe; 15s dă marjă
      * fără să schimbe nimic din logica de anonimizare.
      */
+
+    await stopSubscriptionsOfDeletedVendor(vendor.id);
 
     return res.json({
       ok: true,

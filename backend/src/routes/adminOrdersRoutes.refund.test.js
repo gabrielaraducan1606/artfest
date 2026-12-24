@@ -23,6 +23,7 @@ import { test, mock, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import { installOrderFinanceDb, installStripeLists } from "../testkit/fakeOrderFinance.js";
 
 /* =========================================================
    Fake DB (in-memory) - implementează STRICT formele de query
@@ -173,6 +174,7 @@ function makeFakeDb() {
 
     __failShipmentUpdateFor: null,
   };
+  installOrderFinanceDb(db);
 
   return db;
 }
@@ -197,6 +199,7 @@ function makeFakeStripe({ chargeAmount, transferAmounts }) {
   const reversalCreateCalls = [];
 
   const stripe = {
+    balance: { retrieve: async () => ({ available: [{ currency: "ron", amount: 1e9 }], pending: [] }) },
     transfers: {
       retrieve: async (id) => ({ ...transferState.get(id) }),
       createReversal: async (id, opts) => {
@@ -220,7 +223,12 @@ function makeFakeStripe({ chargeAmount, transferAmounts }) {
     __state: { chargeState, transferState },
   };
 
-  return stripe;
+  return installStripeLists(stripe, {
+    orderId: "order-1",
+    charge: () => chargeState,
+    transfers: () => transferState.values(),
+    refunds: () => refundCreateCalls,
+  });
 }
 
 /* =========================================================
@@ -525,7 +533,7 @@ test("D. refund CARD pe shipment cu comision mixt: reversal negativ pe agregat +
     transferAmounts: { "tr_1": 9000 },
   });
 
-  const orderId = "order-mixed";
+  const orderId = "order-1";
   fakeDb.__seedOrder({
     id: orderId,
     paymentMethod: "CARD",

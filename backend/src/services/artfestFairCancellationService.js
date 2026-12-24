@@ -92,7 +92,7 @@ export function summarizeLines(lines, goodsAlreadyShipped) {
     else if (line.status === "SUBMITTED") {
       if (goodsAlreadyShipped) summary.inTransit += 1;
       else summary.submittedToCancel += 1;
-    } else if (line.status === "RECEIVED") summary.atArtfest += 1;
+    } else if (line.status === "RECEIVED" && line.receivedQty !== 0) summary.atArtfest += 1; // 0 = corectat integral ca netrimis
     if ((line.rejectedQty || 0) > (line.rejectedReturnedQty || 0)) summary.rejectedAtArtfest += 1;
   }
   summary.linesToCancel = summary.draftToCancel + summary.submittedToCancel;
@@ -108,7 +108,7 @@ export async function previewCancellation({ id, db = prisma }) {
 
   const lines = await db.artfestFairInventoryItem.findMany({
     where: { registrationId: registration.id },
-    select: { status: true, rejectedQty: true, rejectedReturnedQty: true },
+    select: { status: true, receivedQty: true, rejectedQty: true, rejectedReturnedQty: true },
   });
 
   return {

@@ -15,6 +15,7 @@
 // User.status SUSPENDED. Nu modifică nimic - doar citește.
 
 import { prisma } from "../db.js";
+import { isMarketplaceEligibleByAdmin, marketplaceStatusSelect } from "../lib/marketplaceVisibility.js";
 
 const ACTIVATED_SERVICE_STATUSES = ["ACTIVE", "INACTIVE"];
 
@@ -27,6 +28,8 @@ export const FAIR_ELIGIBILITY_MESSAGES = Object.freeze({
   account_restricted: "Contul tău nu permite înscrierea la târg. Pentru detalii, contactează Asistența.",
   collaboration_ended: "Colaborarea cu Artfest este încetată sau în curs de încetare, așa că înscrierea la târg nu este disponibilă.",
   vendor_missing: "Profilul de vânzător nu a fost găsit.",
+  marketplace_not_eligible:
+    "Târgul Artfest este disponibil pentru magazinele din Artfest Marketplace. Magazinele exclusiv independente nu participă implicit.",
 });
 
 // mesajele pentru Admin (aprobare / avertizare în listă)
@@ -37,6 +40,7 @@ export const FAIR_ELIGIBILITY_ADMIN_LABELS = Object.freeze({
   account_restricted: "Cont suspendat, șters sau blocat",
   collaboration_ended: "Colaborare încetată sau în preaviz",
   vendor_missing: "Profil de vânzător inexistent",
+  marketplace_not_eligible: "Doar magazine exclusiv independente (fără magazin în marketplace)",
 });
 
 const profileValid = (p) => Boolean(p?.displayName?.trim() && p?.slug?.trim() && p?.logoUrl?.trim());
@@ -61,8 +65,11 @@ export function evaluateFairEligibility(vendor, services = []) {
   const user = vendor.user;
   if (!user || user.status !== "ACTIVE" || user.locked) return result(false, "account_restricted", null);
 
-  const activated = services.filter((s) => ACTIVATED_SERVICE_STATUSES.includes(s.status));
-  if (!activated.length) return result(false, "store_not_activated", "not_activated");
+  const activatedAll = services.filter((s) => ACTIVATED_SERVICE_STATUSES.includes(s.status));
+  if (!activatedAll.length) return result(false, "store_not_activated", "not_activated");
+  // doar magazinele eligibile pentru marketplace contează (furnizor cu magazine mixte: nu e blocat)
+  const activated = activatedAll.filter((s) => isMarketplaceEligibleByAdmin(s));
+  if (!activated.length) return result(false, "marketplace_not_eligible", null);
   if (!vendor.isActive) return result(false, "store_deactivated", "deactivated");
 
   const storeState = activated.some((s) => s.status === "ACTIVE") ? "active" : "paused";
@@ -82,6 +89,7 @@ const VENDOR_SELECT = {
 const SERVICE_SELECT = {
   vendorId: true,
   status: true,
+  ...marketplaceStatusSelect(),
   profile: { select: { displayName: true, slug: true, logoUrl: true } },
 };
 

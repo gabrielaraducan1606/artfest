@@ -10,9 +10,11 @@
 //     pe a doua (P2002) -> tranzacția ei se anulează (fără al doilea produs) și
 //     primește produsul primei cereri;
 //   - produse legitime asemănătoare au chei diferite -> se creează normal.
-// Fără header (clienți vechi) sau fără tabel/flag: comportamentul de dinainte.
+// Fără header (clienți vechi) sau fără tabele: comportamentul de dinainte.
 //
-// Activare: PRODUCT_CREATE_IDEMPOTENCY=on (+ tabelele migrației 20261122120000).
+// Activă PERMANENT, fără configurare: depinde doar de tabelele migrației
+// 20261122120000 (verificate la rulare; lipsă => creare ca înainte, fără idempotență).
+// PRODUCT_CREATE_IDEMPOTENCY=off rămâne doar ca oprire de urgență (opțională).
 
 import crypto from "node:crypto";
 import { refreshProductQueueReadiness } from "./productModerationQueue.js";
@@ -20,7 +22,7 @@ import { refreshProductQueueReadiness } from "./productModerationQueue.js";
 const KEY_RE = /^[A-Za-z0-9_-]{16,100}$/;
 
 export function isCreateIdempotencyRequested(env = process.env) {
-  return ["1", "true", "on", "yes"].includes(String(env.PRODUCT_CREATE_IDEMPOTENCY ?? "").trim().toLowerCase());
+  return !["0", "false", "off", "no"].includes(String(env.PRODUCT_CREATE_IDEMPOTENCY ?? "").trim().toLowerCase());
 }
 
 /** Cheia din header, validată. null = fără idempotență; { invalid: true } = header greșit. */

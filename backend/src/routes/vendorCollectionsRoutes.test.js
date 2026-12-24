@@ -32,6 +32,9 @@ function opMatch(value, cond) {
   if (cond instanceof Date || typeof cond !== "object" || Array.isArray(cond)) return value === cond;
 
   if ("is" in cond) return cond.is === null ? !value : Boolean(value) && matches(value, cond.is);
+  // relații listă (ca în Prisma): vendor.services: { some: {...} } / { none: {...} }
+  if ("some" in cond) return Array.isArray(value) && value.some((r) => matches(r, cond.some));
+  if ("none" in cond) return !Array.isArray(value) || !value.some((r) => matches(r, cond.none));
 
   const ops = ["in", "notIn", "not", "equals", "contains", "mode", "gte", "lte", "gt", "lt", "has", "hasSome", "startsWith"];
   if (!Object.keys(cond).every((k) => ops.includes(k))) return value && typeof value === "object" && matches(value, cond);
@@ -242,10 +245,11 @@ after(async () => {
    Seed: A (owner), B (alt vendor), C (vendor inactiv)
 ========================================================= */
 
+// services: magazinul fiecărui vendor, cu valoarea implicită din schemă (marketplaceStatus ELIGIBLE)
 const vendors = {
-  a: { id: "vendor-a", userId: "user-a", displayName: "Atelier A", isActive: true, referralCode: null },
-  b: { id: "vendor-b", userId: "user-b", displayName: "Atelier B", isActive: true, referralCode: null },
-  c: { id: "vendor-c", userId: "user-c", displayName: "Atelier C", isActive: false, referralCode: null },
+  a: { id: "vendor-a", userId: "user-a", displayName: "Atelier A", isActive: true, referralCode: null, services: [{ id: "svc-vendor-a", marketplaceStatus: "ELIGIBLE" }] },
+  b: { id: "vendor-b", userId: "user-b", displayName: "Atelier B", isActive: true, referralCode: null, services: [{ id: "svc-vendor-b", marketplaceStatus: "ELIGIBLE" }] },
+  c: { id: "vendor-c", userId: "user-c", displayName: "Atelier C", isActive: false, referralCode: null, services: [{ id: "svc-vendor-c", marketplaceStatus: "ELIGIBLE" }] },
 };
 
 function product(id, v, title, extra = {}, serviceExtra = {}) {
@@ -267,6 +271,7 @@ function product(id, v, title, extra = {}, serviceExtra = {}) {
       title: `Magazin ${v.displayName}`,
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE",
       type: { code: "products" },
       profile: { displayName: `Magazinul ${v.displayName}`, slug: `magazin-${v.id}` },
       vendor: { id: v.id, displayName: v.displayName, isActive: v.isActive },
@@ -532,8 +537,11 @@ test("validare: final înainte de început / reducere peste 50% / dată invalid�
 
 test("„Colecțiile magazinului”: doar colecțiile ACTIVE ÎN INTERVAL ale vendorului magazinului", async () => {
   tables.serviceProfile = [
-    { id: "sp-a", slug: "magazin-a", service: { vendorId: "vendor-a", vendor: { isActive: true } } },
-    { id: "sp-c", slug: "magazin-c", service: { vendorId: "vendor-c", vendor: { isActive: false } } },
+    { id: "sp-a", slug: "magazin-a", service: { vendorId: "vendor-a", marketplaceStatus: "ELIGIBLE", vendor: { isActive: true } } },
+    { id: "sp-c", slug: "magazin-c", service: { vendorId: "vendor-c", marketplaceStatus: "ELIGIBLE", vendor: { isActive: false } } },
+    // separarea marketplace: același vendor A, dar magazin exclusiv independent / în evaluare
+    { id: "sp-ai", slug: "magazin-a-independent", service: { vendorId: "vendor-a", marketplaceStatus: "INDEPENDENT_ONLY", vendor: { isActive: true } } },
+    { id: "sp-ar", slug: "magazin-a-evaluare", service: { vendorId: "vendor-a", marketplaceStatus: "PENDING_REVIEW", vendor: { isActive: true } } },
   ];
   tables.vendorCollection.push(
     { id: "col-a2", vendorId: "vendor-a", title: "Viitoare", slug: "viitoare", isActive: true, startsAt: new Date(Date.now() + 86400000), createdAt: new Date() },
@@ -551,6 +559,42 @@ test("„Colecțiile magazinului”: doar colecțiile ACTIVE ÎN INTERVAL ale ve
   assert.deepEqual(inactive.body.collections, []);
   const unknown = await call("GET", "/api/public/vendor-collections/store/nu-exista");
   assert.deepEqual(unknown.body.collections, []);
+  for (const slug of ["magazin-a-independent", "magazin-a-evaluare"]) {
+    const hidden = await call("GET", `/api/public/vendor-collections/store/${slug}`);
+    assert.deepEqual(hidden.body.collections, [], slug);
+  }
+});
+
+test("separarea marketplace: pagina publică a colecției cere cel puțin un magazin ELIGIBLE al proprietarului", async () => {
+  currentUserId = null;
+  tables.vendorCollectionItem.push({ id: "it-a1", collectionId: "col-a", productId: "a1", pinned: false, excluded: false, createdAt: new Date() });
+  assert.equal((await call("GET", "/api/public/vendor-collections/colectia-a")).status, 200);
+
+  for (const marketplaceStatus of ["INDEPENDENT_ONLY", "PENDING_REVIEW"]) {
+    tables.vendor.find((v) => v.id === "vendor-a").services = [{ id: "svc-vendor-a", marketplaceStatus }];
+    assert.equal((await call("GET", "/api/public/vendor-collections/colectia-a")).status, 404, marketplaceStatus);
+  }
+
+  // furnizor cu magazine mixte: rămâne vizibil prin magazinul eligibil
+  tables.vendor.find((v) => v.id === "vendor-a").services = [
+    { id: "svc-ind", marketplaceStatus: "INDEPENDENT_ONLY" },
+    { id: "svc-vendor-a", marketplaceStatus: "ELIGIBLE" },
+  ];
+  assert.equal((await call("GET", "/api/public/vendor-collections/colectia-a")).status, 200);
+});
+
+test("separarea marketplace: produsele magazinelor INDEPENDENT_ONLY / PENDING_REVIEW nu apar în căutarea pentru colecții", async () => {
+  tables.product.push(
+    product("ai", vendors.a, "Lumânare independentă", {}, { marketplaceStatus: "INDEPENDENT_ONLY" }),
+    product("ar", vendors.a, "Lumânare în evaluare", {}, { marketplaceStatus: "PENDING_REVIEW" })
+  );
+  for (const scope of ["own", "marketplace"]) {
+    const res = await call("GET", `/api/vendor/collections/col-a/product-search?q=Lum%C3%A2nare&scope=${scope}`);
+    assert.equal(res.status, 200, scope);
+    const ids = res.body.products.map((p) => p.id);
+    assert.ok(ids.includes("a1"), scope);
+    assert.ok(!ids.includes("ai") && !ids.includes("ar"), `${scope}: ${ids}`);
+  }
 });
 
 test("legacy /c/:slug: campanie MIGRATĂ -> slug-ul colecției; nemigrată / inexistentă -> 404", async () => {

@@ -1,4 +1,5 @@
 // src/payments/orchestrator.js
+import crypto from "crypto";
 import { prisma } from "../db.js";
 import { stripe } from "../lib/stripe.js";
 import {
@@ -25,19 +26,79 @@ function paymentRefused(code, message) {
   return error;
 }
 
+const PAYMENT_IN_PROGRESS_MESSAGE =
+  "O plată pentru această comandă este încă în curs de procesare. Te rugăm să verifici comanda peste câteva minute.";
+
 /*
- * Regula de expirare CARD (services/cardPaymentExpiry.js), doar când e
- * activă pentru comandă: după termen - și în ultimele
- * CARD_PAYMENT_RETRY_CUTOFF_MS dinaintea lui, când orice sesiune nouă ar
- * trăi (minimul Stripe de 30 min) după termen - nu se mai creează sesiuni;
- * înainte de o sesiune nouă se închid toate sesiunile anterioare ale
- * comenzii, fără să atingem o plată reușită sau în curs.
- * @returns termenul comenzii (Date) sau null dacă regula nu se aplică
+ * Înainte de ORICE sesiune nouă (prima plată sau reluare; marketplace și domeniul propriu):
+ *  - starea comenzii se recitește din DB: plătită -> refuz, fără sesiune;
+ *  - regula de expirare CARD (services/cardPaymentExpiry.js), doar când e activă: după termen - și în
+ *    ultimele CARD_PAYMENT_RETRY_CUTOFF_MS dinaintea lui - nu se mai creează sesiuni;
+ *  - se închid TOATE sesiunile anterioare ale comenzii (indiferent de regula de expirare), fără să
+ *    atingem o plată reușită sau în curs: nu pot exista două sesiuni care să încaseze aceeași comandă.
+ * @returns {{ deadline: Date|null, knownSessionIds: string[] }}
  */
 async function prepareCardPaymentWindow(order, now) {
-  const deadline = cardPaymentDeadline(order);
-  if (!deadline) return null;
+  const current = await prisma.order.findUnique({
+    where: { id: order.id },
+    select: {
+      id: true,
+      createdAt: true,
+      status: true,
+      paidAt: true,
+      paymentMethod: true,
+      stripeChargeId: true,
+      stripeCheckoutSessionId: true,
+      stripePaymentIntentId: true,
+    },
+  });
+  if (!current) {
+    throw paymentRefused("order_not_payable", "Această comandă nu mai poate fi achitată în starea actuală.");
+  }
+  if (current.paidAt || current.stripeChargeId || current.status === "PAID") {
+    throw paymentRefused("order_already_paid", "Această comandă este deja plătită.");
+  }
 
+  const deadline = cardPaymentDeadline({ ...order, ...current });
+  if (deadline) await assertDeadlineAllowsSession(deadline, now);
+
+  let previous;
+  try {
+    previous = await closeOrderPaymentSessions({ order: current, stripe });
+  } catch (error) {
+    // Stripe indisponibil / prea multe sesiuni de verificat: nu deschidem o plată pe care n-o putem controla
+    console.warn("[payments] previous sessions check failed:", order.id, error?.message || error);
+    throw paymentRefused("card_payment_in_progress", PAYMENT_IN_PROGRESS_MESSAGE);
+  }
+  if (previous.state === "paid") {
+    throw paymentRefused("order_already_paid", "Această comandă este deja plătită.");
+  }
+  if (previous.state !== "closed") {
+    throw paymentRefused("card_payment_in_progress", PAYMENT_IN_PROGRESS_MESSAGE);
+  }
+
+  return { deadline, knownSessionIds: previous.sessionIds || [] };
+}
+
+/**
+ * Cheia de idempotență a sesiunii noi: comanda + sesiunile ei cunoscute. Două cereri simultane văd
+ * aceleași sesiuni -> aceeași cheie -> Stripe întoarce ACEEAȘI sesiune (sau refuză a doua cerere cât
+ * prima e în lucru); o reluare ulterioară vede și sesiunea anterioară -> cheie nouă.
+ */
+export function checkoutSessionIdempotencyKey(orderId, knownSessionIds = []) {
+  const digest = crypto.createHash("sha256").update([...knownSessionIds].sort().join(",")).digest("hex").slice(0, 32);
+  return `order-checkout-${orderId}-${digest}`;
+}
+
+const isConcurrentSessionError = (error) =>
+  error?.type === "StripeIdempotencyError" ||
+  error?.rawType === "idempotency_error" ||
+  error?.code === "idempotency_key_in_use";
+
+// `now` rotunjit în sus la minut: cereri simultane trimit același expires_at (parametri identici)
+const ceilToMinute = (date) => new Date(Math.ceil(date.getTime() / 60000) * 60000);
+
+async function assertDeadlineAllowsSession(deadline, now) {
   if (now >= deadline) {
     throw paymentRefused(
       "card_payment_expired",
@@ -52,26 +113,21 @@ async function prepareCardPaymentWindow(order, now) {
     );
   }
 
-  const previous = await closeOrderPaymentSessions({ order, stripe });
-  if (previous.state === "paid") {
-    throw paymentRefused("order_already_paid", "Această comandă este deja plătită.");
-  }
-  if (previous.state !== "closed") {
-    throw paymentRefused(
-      "card_payment_in_progress",
-      "O plată pentru această comandă este încă în curs de procesare. Te rugăm să verifici comanda peste câteva minute."
-    );
-  }
-
-  return deadline;
 }
 
 function getAppUrl() {
   return (process.env.APP_URL || process.env.FRONTEND_URL || "").replace(/\/+$/, "");
 }
 
+/**
+ * @param order comanda (+ guestAccessToken pentru comenzile fără cont)
+ * @param options DOAR din cod (niciodată din cerere): { returnUrls: { successUrl, cancelUrl }, label, metadata }
+ *   - magazinul pe domeniul propriu: întoarcerea pe domeniul VERIFICAT al magazinului și numele lui pe pagina Stripe.
+ *   Fără options, comportamentul e cel de dinainte (marketplace).
+ */
 export async function createPaymentForOrder(
-  order
+  order,
+  options = {}
 ) {
   /*
    * Protecție centrală, obligatorie pentru ORICE flux care
@@ -81,7 +137,8 @@ export async function createPaymentForOrder(
    * reverificăm vendorii comenzii chiar înainte de Stripe.
    */
   await assertOrderCardPaymentAllowed(
-    order.id
+    order.id,
+    { stripe }
   );
 
   const appUrl =
@@ -194,14 +251,15 @@ export async function createPaymentForOrder(
   }
 
   const now = new Date();
-  const deadline = await prepareCardPaymentWindow(order, now);
+  const { deadline, knownSessionIds } = await prepareCardPaymentWindow(order, now);
 
   let successUrl;
   let cancelUrl;
 
  if (
   isGuestOrder &&
-  !guestReturnToken
+  !guestReturnToken &&
+  !options.returnUrls
 ) {
   throw new Error(
     "guest_access_token_missing"
@@ -214,7 +272,11 @@ export async function createPaymentForOrder(
    * per comandă și DOAR după ce backend-ul confirmă plata (PAID/paidAt).
    * Anularea rămâne pe pagina comenzii, unde există „Achită acum”.
    */
-if (isGuestOrder)  {
+if (options.returnUrls) {
+    // URL-uri construite de server (domeniul verificat al magazinului), nu primite de la client
+    successUrl = options.returnUrls.successUrl;
+    cancelUrl = options.returnUrls.cancelUrl;
+  } else if (isGuestOrder)  {
     /*
      * Guest: tokenul de acces (sau paymentToken-ul din reminder) merge
      * mai departe, ca /multumim să poată citi comanda fără cont.
@@ -255,8 +317,9 @@ if (isGuestOrder)  {
       `?payment=cancelled`;
   }
 
-  const session =
-    await stripe.checkout.sessions.create({
+  let session;
+  try {
+    session = await stripe.checkout.sessions.create({
       mode:
         "payment",
 
@@ -282,6 +345,7 @@ if (isGuestOrder)  {
 
             product_data: {
               name:
+                options.label ||
                 `Comandă ${
                   order.orderNumber ||
                   order.id
@@ -301,7 +365,7 @@ if (isGuestOrder)  {
       ...(deadline
         ? {
             expires_at:
-              sessionExpiresAt(deadline, now),
+              sessionExpiresAt(deadline, ceilToMinute(now)),
           }
         : {}),
 
@@ -351,7 +415,12 @@ if (isGuestOrder)  {
               : "false",
         },
       },
-    });
+    }, { idempotencyKey: checkoutSessionIdempotencyKey(order.id, knownSessionIds) });
+  } catch (error) {
+    // o cerere simultană pentru aceeași comandă deschide deja plata: nu creăm o a doua sesiune
+    if (isConcurrentSessionError(error)) throw paymentRefused("card_payment_in_progress", PAYMENT_IN_PROGRESS_MESSAGE);
+    throw error;
+  }
 
   /*
    * Salvare CONDIȚIONATĂ: doar dacă comanda e încă neplătită și activă.

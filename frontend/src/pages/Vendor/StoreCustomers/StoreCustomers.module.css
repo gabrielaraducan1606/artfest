@@ -1,0 +1,25 @@
+.page { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+.title { margin: 0; font-size: 26px; }
+.lead { margin: 0; color: #5b5650; }
+.notice { padding: 12px 14px; border-radius: 10px; background: #fff7e6; border: 1px solid #f0d9a8; color: #6b4a00; font-size: 14px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; }
+.filters input, .filters select { min-height: 40px; padding: 8px 10px; border: 1px solid #d9d4cd; border-radius: 8px; font: inherit; }
+.filters input { flex: 1 1 240px; }
+.tableWrap { overflow-x: auto; border: 1px solid #e7e2db; border-radius: 12px; background: #fff; }
+.table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table th, .table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #efebe5; white-space: nowrap; }
+.table th { font-weight: 600; color: #5b5650; background: #faf8f5; }
+.table tr:last-child td { border-bottom: 0; }
+.num { text-align: right !important; }
+.rowButton { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: #1f4fa3; cursor: pointer; text-align: left; }
+.muted { color: #8a847c; font-size: 13px; }
+.pager { display: flex; gap: 10px; align-items: center; }
+.pager button, .back { min-height: 36px; padding: 0 12px; border: 1px solid #d9d4cd; border-radius: 8px; background: #fff; font: inherit; cursor: pointer; }
+.cards { display: none; }
+.card { padding: 12px; border: 1px solid #e7e2db; border-radius: 12px; background: #fff; display: grid; gap: 4px; }
+.stats { display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; }
+.error { color: #a1261b; }
+@media (max-width: 720px) {
+  .tableWrap { display: none; }
+  .cards { display: grid; gap: 10px; }
+}

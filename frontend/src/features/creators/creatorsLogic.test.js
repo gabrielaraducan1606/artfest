@@ -69,7 +69,7 @@ test("status: pending / modificări / aprobat / respins / suspendat / pauză, cu
 
 test("tur: 4 pași, Continuă / Înapoi / Omite / reluare", () => {
   assert.equal(TOUR_STEPS.length, 4);
-  assert.deepEqual(TOUR_STEPS.map((s) => s.title), ["Profilul meu", "Ofertele mele", "Colaborările mele", "Rezultatele mele"]);
+  assert.deepEqual(TOUR_STEPS.map((s) => s.title), ["Profilul meu", "Ofertele mele", "Cereri de colaborare", "Rezultatele mele"]);
   let s = { index: 0 };
   s = tourReducer(s, "back");
   assert.equal(s.index, 0);
@@ -237,4 +237,19 @@ test("categorii: grupe cu stare (none/partial/full), căutare fără diacritice,
   assert.deepEqual(legacy.unknown, [{ value: "vechi", label: "Ceva vechi" }]);
   assert.equal(legacy.count, 2);
   assert.deepEqual(categoryPickerView({}, []), { groups: [], unknown: [], count: 0 });
+});
+
+test("offerReviewView: statusul ofertei și ce văd vânzătorii", async () => {
+  const { offerReviewView } = await import("./creatorsLogic.js");
+  const pub = { visible: true };
+  const hidden = { visible: false };
+  assert.equal(offerReviewView({ reviewStatus: "PENDING", approvedVersion: null, publicState: hidden }).label, "În verificare");
+  const pendingUpdate = offerReviewView({ reviewStatus: "PENDING", approvedVersion: 1, publicState: pub });
+  assert.deepEqual([pendingUpdate.label, pendingUpdate.visibleToVendors], ["Modificări în verificare", true]);
+  assert.match(pendingUpdate.detail, /versiunea aprobată/);
+  assert.match(offerReviewView({ reviewStatus: "CHANGES_REQUESTED", approvedVersion: 2, publicState: pub }).detail, /versiunea aprobată anterior.*Editează/);
+  assert.doesNotMatch(offerReviewView({ reviewStatus: "CHANGES_REQUESTED", approvedVersion: null, publicState: hidden }).detail, /aprobată anterior/);
+  assert.equal(offerReviewView({ reviewStatus: "REJECTED", publicState: hidden }).tone, "danger");
+  assert.match(offerReviewView({ reviewStatus: "APPROVED", approvedVersion: 1, publicState: hidden }).detail, /inactivă/);
+  assert.equal(offerReviewView({ reviewStatus: "APPROVED", approvedVersion: 1, disabledByAdmin: true, publicState: hidden }).label, "Dezactivată de Artfest");
 });

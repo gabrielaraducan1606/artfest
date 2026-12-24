@@ -16,6 +16,8 @@
 // Orice problemă (fără cheie, timeout, plafon, răspuns invalid) -> unclear;
 // frontend-ul întreabă atunci clientul, fără să blocheze cumpărarea.
 
+import { aiResponsesCreate } from "./ai/aiUsageContext.js";
+
 // clientul OpenAI se încarcă doar la primul apel real (testele injectează unul fals)
 async function defaultOpenai() {
   const { openai } = await import("../lib/openai.js");
@@ -142,7 +144,7 @@ export function createQuantityChecker({
 
     try {
       const client = openai || (await defaultOpenai());
-      const response = await client.responses.create(
+      const response = await aiResponsesCreate(client, "customization_quantity_check",
         {
           model: config.model,
           temperature: 0,

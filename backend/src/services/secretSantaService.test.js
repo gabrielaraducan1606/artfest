@@ -81,6 +81,16 @@ test("extragerea cere confirmarea cu cheia ediției și înscrieri închise", as
   });
 });
 
+test("termenul de înscriere trecut NU închide automat ediția: extragerea cere închiderea manuală", async () => {
+  const open = fakeDrawDb({ status: "OPEN" });
+  open.state.edition.registrationClosesAt = new Date("2026-12-04T22:00:00Z"); // 5 dec 00:00 ora României
+  await assert.rejects(drawEdition({ db: open.db, editionId: "e1", confirm: "SECRET_SANTA_2026", now: new Date("2026-12-05T12:00:00Z") }), {
+    code: "registration_not_closed",
+  });
+  assert.equal(open.state.edition.status, "OPEN");
+  assert.equal(open.state.created.length, 0);
+});
+
 test("extragerea se salvează o singură dată; a doua încercare e refuzată", async () => {
   const { db, state } = fakeDrawDb();
   const result = await drawEdition({ db, editionId: "e1", adminUserId: "admin1", confirm: "SECRET_SANTA_2026" });
@@ -120,7 +130,8 @@ const RECEIVER = {
   preferences: "ceramică",
 };
 
-function fakeVendorDb({ role = "VENDOR", userStatus = "ACTIVE", services = [{ id: "s1", title: "Atelier A" }], edition } = {}) {
+// marketplaceStatus: valoarea implicită din schemă pentru magazinele existente (migrația marketplace_eligibility)
+function fakeVendorDb({ role = "VENDOR", userStatus = "ACTIVE", services = [{ id: "s1", title: "Atelier A", marketplaceStatus: "ELIGIBLE" }], edition } = {}) {
   const calls = { created: null, assignmentSelects: [] };
   return {
     calls,
@@ -172,6 +183,24 @@ test("înscrierea: doar vânzători activi cu magazin", async () => {
   await assert.rejects(registerVendor({ db: fakeVendorDb({ userStatus: "SUSPENDED" }).db, userId: "u1", body: VALID }), {
     code: "not_eligible",
   });
+});
+
+test("înscrierea: doar magazinele eligibile pentru marketplace (INDEPENDENT_ONLY / PENDING_REVIEW nu contează)", async () => {
+  for (const marketplaceStatus of ["INDEPENDENT_ONLY", "PENDING_REVIEW"]) {
+    const only = fakeVendorDb({ services: [{ id: "s9", title: "Independent", marketplaceStatus }] });
+    await assert.rejects(registerVendor({ db: only.db, userId: "u1", body: VALID }), { code: "not_eligible" }, marketplaceStatus);
+  }
+
+  // magazine mixte: furnizorul nu e blocat, dar poate înscrie doar magazinul eligibil
+  const mixed = fakeVendorDb({
+    services: [
+      { id: "s9", title: "Independent", marketplaceStatus: "INDEPENDENT_ONLY" },
+      { id: "s1", title: "Atelier A", marketplaceStatus: "ELIGIBLE" },
+    ],
+  });
+  await assert.rejects(registerVendor({ db: mixed.db, userId: "u1", body: { ...VALID, storeId: "s9" } }), { code: "invalid_fields" });
+  await registerVendor({ db: mixed.db, userId: "u1", body: { ...VALID, storeId: "s1" } });
+  assert.equal(mixed.calls.created.storeName, "Atelier A");
 });
 
 test("înscrierea: închisă, câmpuri invalide, magazin străin", async () => {

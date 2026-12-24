@@ -3,6 +3,7 @@
 import {
   openai,
 } from "../lib/openai.js";
+import { aiResponsesCreate } from "./ai/aiUsageContext.js";
 
 /* =========================================================
    Reguli pentru text
@@ -402,7 +403,7 @@ async function moderateMarketplaceTextWithAi({
 }) {
   try {
     const response =
-      await openai.responses.create({
+      await aiResponsesCreate(openai, "message_moderation", {
         model:
           "gpt-4.1",
 
@@ -1006,7 +1007,7 @@ export async function moderateMarketplaceImage({
       });
 
     const response =
-      await openai.responses.create({
+      await aiResponsesCreate(openai, "image_moderation", {
         model:
           "gpt-4.1",
 

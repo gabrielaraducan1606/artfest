@@ -19,6 +19,8 @@
 // CONSTANT de interogări (max. 2, indiferent câte colecții sunt), nu una
 // per colecție.
 
+import { marketplaceProductWhere } from "../lib/marketplaceVisibility.js";
+
 /* =========================================================
    Definiția "produs public" + regulile colecției
 ========================================================= */
@@ -29,19 +31,8 @@
  * "products". Aceeași definiție ca pagina colecției.
  */
 export function publicProductWhere() {
-  return {
-    isActive: true,
-    isHidden: false,
-    moderationStatus: "APPROVED",
-    service: {
-      is: {
-        isActive: true,
-        status: "ACTIVE",
-        vendor: { is: { isActive: true } },
-        type: { is: { code: "products" } },
-      },
-    },
-  };
+  // sursa unică: lib/marketplaceVisibility.js (include eligibilitatea magazinului pentru marketplace)
+  return marketplaceProductWhere();
 }
 
 function safeRules(rules) {

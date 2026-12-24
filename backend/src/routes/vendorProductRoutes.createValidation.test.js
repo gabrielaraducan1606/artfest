@@ -40,6 +40,7 @@ const prisma = new Proxy(
       }),
     }),
     product: model({ count: async () => 0, findMany: async () => [] }),
+    vendorSubscription: model({ findMany: async () => [] }),
     $transaction: async () => {
       created += 1;
       throw new Error("TEST_STOP_BEFORE_WRITE");

@@ -1,5 +1,7 @@
 // server/routes/userInvoices.js
 import { Router } from "express";
+import { sendClientInvoicePdf } from "../services/vendorClientInvoices.js";
+import { invoiceDocumentBuffer } from "../services/invoicing/vendorInvoicing.js";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
 import { renderInvoiceHtml } from "../lib/invoiceHtmlTemplate.js";
@@ -16,6 +18,7 @@ router.get("/users/me/invoices", authRequired, async (req, res) => {
     const items = await prisma.invoice.findMany({
       where: {
         direction: "VENDOR_TO_CLIENT",
+        status: { not: "DRAFT" }, // ciorna furnizorului nu e document pentru client
         order: { userId },
       },
       include: { order: true, vendor: true },
@@ -55,6 +58,7 @@ router.get("/users/me/invoices/:id/pdf", authRequired, async (req, res) => {
       where: {
         id,
         direction: "VENDOR_TO_CLIENT",
+        status: { not: "DRAFT" }, // ciorna furnizorului nu e document pentru client
         order: { userId },
       },
       include: {
@@ -66,20 +70,8 @@ router.get("/users/me/invoices/:id/pdf", authRequired, async (req, res) => {
 
     if (!invoice) return res.status(404).json({ error: "invoice_not_found" });
 
-    const billingProfile = invoice.vendor?.billing || null;
-
-    const html = renderInvoiceHtml({ invoice, billingProfile });
-    const pdfBuffer = await htmlToPdfBuffer(html);
-
-    const fileName = `Factura-${invoice.series || "FA"}-${invoice.number || invoice.id}.pdf`;
-
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${fileName.replace(/"/g, "")}"`
-    );
-
-    res.send(pdfBuffer);
+    // documentul furnizorului (încărcat / emis prin program), altfel cel generat din linii
+    await sendClientInvoicePdf(res, invoice, { render: renderInvoiceHtml, toPdf: htmlToPdfBuffer, documentOf: (inv) => invoiceDocumentBuffer({ invoice: inv }) });
   } catch (err) {
     console.error("GET /users/me/invoices/:id/pdf FAILED:", err);
     res.status(500).json({

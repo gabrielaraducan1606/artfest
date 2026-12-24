@@ -181,6 +181,8 @@ function getInvoiceTypeLabel(type) {
       return "Abonament";
     case "SHIPPING":
       return "Curierat";
+    case "AI_CREDITS":
+      return "Credite AI";
     case "OTHER":
       return "Altele";
     default:
@@ -351,6 +353,7 @@ async function getVendorBillingSummary({ vendorId }) {
     where: {
       vendorId,
       direction: "PLATFORM_TO_VENDOR",
+      status: { not: "DRAFT" }, // rezervare de emitere, încă nu e factură
     },
     orderBy: [{ dueDate: "asc" }, { issueDate: "desc" }],
     select: {
@@ -912,6 +915,7 @@ router.get("/vendors/me/invoices", authRequired, async (req, res) => {
       where: {
         vendorId: vendor.id,
         direction: "PLATFORM_TO_VENDOR",
+        status: { not: "DRAFT" }, // rezervare de emitere, încă nu e factură
       },
       include: {
         order: true,
@@ -1339,6 +1343,7 @@ router.get("/vendors/me/invoices/:id/pdf", authRequired, async (req, res) => {
         id: String(req.params.id),
         vendorId: vendor.id,
         direction: "PLATFORM_TO_VENDOR",
+        status: { not: "DRAFT" }, // rezervare de emitere, încă nu e factură
       },
       include: {
         lines: true,
@@ -1417,6 +1422,7 @@ router.get("/vendors/me/invoices/:id/pay", authRequired, async (req, res) => {
         id: String(req.params.id),
         vendorId: vendor.id,
         direction: "PLATFORM_TO_VENDOR",
+        status: { not: "DRAFT" }, // rezervare de emitere, încă nu e factură
       },
       include: {
         vendor: {

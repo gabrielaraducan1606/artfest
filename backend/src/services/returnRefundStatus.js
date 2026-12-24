@@ -4,17 +4,19 @@
  * Starea RETURURILOR văzută din Admin > Comenzi - DOAR citire, derivată din
  * ReturnRequest.status + ledger (VendorEarningEntry REFUND), fără coloane noi.
  *
- * Plus eligibilitatea pentru retururile INTEGRALE (fără refund parțial):
+ * Plus eligibilitatea pentru corecții:
  *   - CARD: refund integral al comenzii (fluxul existent refundCardOrderFully)
  *     DOAR dacă retururile primite acoperă TOATE coletele de vânzare ale
  *     comenzii, integral (fiecare linie, toată cantitatea).
- *   - COD: corecție integrală de comision pe UN colet (ensureRefundLedgerEntry
- *     existent) DOAR dacă retururile primite acoperă tot coletul. Banii
- *     către client rămân rambursați de vânzător, în afara platformei.
+ *   - CARD, retur PARȚIAL: rambursarea produselor primite înapoi, pe colet
+ *     (refundCardReturns).
+ *   - COD: corecția comisionului pe UN colet, integrală sau doar pentru
+ *     produsele returnate. Banii către client rămân rambursați de vânzător,
+ *     în afara platformei.
  *
- * "Corectat" = există REFUND în ledger pentru coletul original
- * (meta.refShipmentId === originalShipmentId) - exact ce scriu
- * ensureRefundLedgerEntry / refundCardOrderFully.
+ * "Corectat" = există REFUND integral pentru coletul original
+ * (meta.refShipmentId) sau REFUND-ul parțial al acelui retur
+ * (meta.returnRequestId) - vezi services/refundLedger.js.
  */
 
 import { prisma as defaultPrisma } from "../db.js";
@@ -64,15 +66,16 @@ export function returnCoversShipment(shipment, returns = []) {
  * order: cu shipments (id, vendorId, direction, status, items[id, qty])
  * returns: ReturnRequest-urile comenzii (id, status, vendorId,
  *          originalShipmentId, items[shipmentItemId, qty])
- * refundedShipmentIds: Set cu coletele care au deja REFUND în ledger
+ * refundedShipmentIds: Set cu coletele care au deja REFUND INTEGRAL în ledger
+ * correctedReturnIds: Set cu retururile care au REFUND-ul lor (parțial)
  * saleShipmentIds: Set cu coletele care au SALE propriu în ledger
  */
-export function evaluateReturnRefunds({ order, returns = [], refundedShipmentIds = new Set(), saleShipmentIds = new Set() }) {
+export function evaluateReturnRefunds({ order, returns = [], refundedShipmentIds = new Set(), correctedReturnIds = new Set(), saleShipmentIds = new Set() }) {
   const paymentMethod = String(order?.paymentMethod || "").toUpperCase();
   const outbound = (order?.shipments || []).filter(isOutbound);
 
   const returnSummaries = returns.map((rr) => {
-    const corrected = refundedShipmentIds.has(rr.originalShipmentId);
+    const corrected = refundedShipmentIds.has(rr.originalShipmentId) || correctedReturnIds.has(rr.id);
     const code = returnBadgeCode({ status: rr.status, corrected });
 
     return {
@@ -104,26 +107,33 @@ export function evaluateReturnRefunds({ order, returns = [], refundedShipmentIds
     else cardFullRefund = { eligible: true, reason: null };
   }
 
-  const codCorrections =
-    paymentMethod === "COD"
-      ? outbound
-          .filter((s) => returns.some((rr) => rr.originalShipmentId === s.id))
-          .map((s) => {
-            let reason = null;
-            if (refundedShipmentIds.has(s.id)) reason = "already_corrected";
-            else if (!returnCoversShipment(s, returns)) reason = "return_not_full_shipment";
-            else if (!saleShipmentIds.has(s.id)) reason = "no_sale_to_correct";
+  // pe colet: retururile primite și încă necorectate (integral = toate produsele coletului)
+  const corrections = outbound
+    .filter((s) => returns.some((rr) => rr.originalShipmentId === s.id))
+    .map((s) => {
+      const own = returns.filter((rr) => rr.originalShipmentId === s.id);
+      const received = own.filter((rr) => rr.status === "CLOSED");
+      let reason = null;
+      if (refundedShipmentIds.has(s.id)) reason = "already_corrected";
+      else if (!received.length) reason = "return_not_received";
+      else if (received.every((rr) => correctedReturnIds.has(rr.id)))
+        reason = own.length > received.length ? "return_not_received" : "already_corrected";
+      else if (!saleShipmentIds.has(s.id)) reason = "no_sale_to_correct";
 
-            return { shipmentId: s.id, vendorId: s.vendorId, eligible: !reason, reason };
-          })
-      : [];
+      return { shipmentId: s.id, vendorId: s.vendorId, eligible: !reason, reason, isPartial: !returnCoversShipment(s, returns) };
+    });
 
-  return { returns: returnSummaries, cardFullRefund, codCorrections };
+  const codCorrections = paymentMethod === "COD" ? corrections : [];
+  // când retururile acoperă toată comanda se folosește refundul integral (include și transportul)
+  const cardPartialRefunds =
+    paymentMethod === "CARD" && order.stripeChargeId && !cardFullRefund.eligible ? corrections : [];
+
+  return { returns: returnSummaries, cardFullRefund, cardPartialRefunds, codCorrections };
 }
 
 /*
  * Încarcă retururile + REFUND/SALE din ledger pentru mai multe comenzi.
- * Întoarce Map orderId -> { returns, refundedShipmentIds, saleShipmentIds }.
+ * Întoarce Map orderId -> { returns, refundedShipmentIds, correctedReturnIds, saleShipmentIds }.
  */
 export async function loadReturnLedgerState({ db = defaultPrisma, orderIds = [] }) {
   const byOrder = new Map();
@@ -150,7 +160,7 @@ export async function loadReturnLedgerState({ db = defaultPrisma, orderIds = [] 
   ]);
 
   for (const orderId of orderIds) {
-    byOrder.set(orderId, { returns: [], refundedShipmentIds: new Set(), saleShipmentIds: new Set() });
+    byOrder.set(orderId, { returns: [], refundedShipmentIds: new Set(), correctedReturnIds: new Set(), saleShipmentIds: new Set() });
   }
 
   for (const rr of returns) byOrder.get(rr.orderId)?.returns.push(rr);
@@ -160,7 +170,9 @@ export async function loadReturnLedgerState({ db = defaultPrisma, orderIds = [] 
     if (!state) continue;
 
     if (entry.type === "SALE" && entry.shipmentId) state.saleShipmentIds.add(entry.shipmentId);
-    if (entry.type === "REFUND" && entry.meta?.refShipmentId) state.refundedShipmentIds.add(entry.meta.refShipmentId);
+    if (entry.type !== "REFUND" || !entry.meta?.refShipmentId) continue;
+    if (entry.meta.returnRequestId) state.correctedReturnIds.add(entry.meta.returnRequestId);
+    if (!entry.meta.partial) state.refundedShipmentIds.add(entry.meta.refShipmentId);
   }
 
   return byOrder;

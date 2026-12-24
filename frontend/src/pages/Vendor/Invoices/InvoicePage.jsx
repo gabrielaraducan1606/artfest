@@ -1,6 +1,8 @@
 // src/pages/Vendor/Invoices/InvoicePage.jsx
 import { useEffect, useMemo, useState } from "react";
 import styles from "./InvoicePage.module.css";
+import VendorCostsPanel from "../../../components/VendorCosts/VendorCostsPanel.jsx";
+import CodSettlementsPanel from "../../../components/CodSettlements/CodSettlementsPanel.jsx";
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 const BILLING_URL = "/onboarding/details?tab=facturare";
@@ -42,6 +44,7 @@ const COMMISSION_INVOICE_STATUS_LABELS = {
 const COMMISSION_INVOICE_TYPE_LABELS = {
   COMMISSION: "Comision",
   SUBSCRIPTION: "Abonament",
+  AI_CREDITS: "Credite AI",
   SHIPPING: "Curierat",
   OTHER: "Altele",
 };
@@ -1108,6 +1111,8 @@ export default function VendorInvoicesPage() {
           </section>
         </div>
       )}
+      <VendorCostsPanel mode="vendor" />
+      <CodSettlementsPanel mode="vendor" />
     </main>
   );
 }

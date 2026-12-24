@@ -1,611 +1,234 @@
 // src/services/orderRefundService.js
 //
-// Refund integral al unei comenzi plătite CU CARDUL (transfer reversal
-// către vendori + refund client + reversal ledger financiar).
-//
-// Extras VERBATIM din POST /api/admin/orders/:id/refund (CAZ 1 - CARD,
-// adminOrdersRoutes.js) ca să poată fi reutilizat și de anularea
-// comenzii de către client (userOrdersRoutes.js -> cancelOwnOrder),
-// fără a duplica logica financiară. Singurele diferențe față de
-// varianta inline: (1) întoarce { status, body } în loc să scrie pe
-// `res`, (2) actorul din nota de audit, metadata Stripe și prefixul
-// cheii de idempotență sunt parametri (implicit: valorile admin
-// existente, deci comportamentul rutei admin rămâne identic).
-//
-// Idempotent: reia doar ce n-a reușit (transferuri deja reversate /
-// charge deja rambursat / ledger deja reversat sunt no-op).
-// Erorile Stripe (ex. balance_insufficient) se propagă apelantului.
+// Rambursarea unei comenzi plătite CU CARDUL: integrală (Admin, anularea clientului) și pe retur.
+// Banii: orderFinance.js (blocare per comandă, operațiuni reluabile, sume citite din Stripe).
+// Livrări, ledger, stoc, notificări: orderRefundEffects.js.
 
 import { prisma as defaultPrisma } from "../db.js";
 import { stripe as defaultStripe } from "../lib/stripe.js";
-import {
-  ensureRefundLedgerEntry,
-  ensureInfluencerRefundLedgerEntry,
-  ensureVendorReferralRefundLedgerEntry,
-} from "../routes/vendorOrdersRoutes.js";
+import { executeFullRefund, executeReturnRefund, LOCK_TX } from "./orderFinance.js";
+import { alertAdmins, appendAdminNote, applyFullRefund, notifyOrderRefund } from "./orderRefundEffects.js";
+import { loadReturnRefundPlan, paidForReturn, recordReturnRefunds } from "./refundLedger.js";
 
 const normalizeText = (value = "") =>
   String(value || "").trim();
 
-/*
- * `order` trebuie încărcat cu `shipments` (toate câmpurile scalare) -
- * exact ca în ruta admin.
+/**
+ * Rambursare INTEGRALĂ. Fără transferuri în Stripe (confirmat) clientul primește toată plata din soldul
+ * Artfest; altfel se recuperează întâi sumele de la vânzători. Reapelarea reia doar ce n-a reușit.
+ * Întoarce { status, body }; o operațiune oprită are body.error + body.message (motivul exact).
  */
 export async function refundCardOrderFully({
   order,
   actor = "admin",
   metaKind = "admin_order_refund",
-  keyPrefix = "admin-order-refund",
-  // Injectabile (implicit clientii reali) - ruta admin își pasează
-  // propriile instanțe, ca testele existente (care re-importă ruta
-  // cu mock-uri proaspete) să rămână valide.
+  source = "ADMIN",
   prisma = defaultPrisma,
   stripe = defaultStripe,
 }) {
-        const chargeId =
-          order.stripeChargeId
-            ? String(
-                order.stripeChargeId
-              )
-            : null;
-
-        if (!chargeId) {
-          return {
-            status: 409,
-            body: {
-              error:
-                "card_charge_missing",
-
-              message:
-                "Comanda nu are o plată Stripe confirmată care să poată fi rambursată.",
-            },
-          };
-        }
-
-        /*
-         * Găsim toate transferurile
-         * făcute către vendorii comenzii.
-         *
-         * În webhook-ul plății integrale
-         * salvăm stripeTransferId în
-         * VendorEarningEntry.
-         */
-        const earningEntries =
-          await prisma.vendorEarningEntry.findMany({
-            where: {
-              orderId:
-                order.id,
-
-              stripeTransferId: {
-                not:
-                  null,
-              },
-            },
-
-            select: {
-              id: true,
-              vendorId: true,
-              shipmentId:
-                true,
-              stripeTransferId:
-                true,
-            },
-          });
-
-        if (
-          !earningEntries.length
-        ) {
-          return {
-            status: 409,
-            body: {
-              error:
-                "vendor_transfers_missing",
-
-              message:
-                "Nu am găsit transferurile Stripe către vendori. Rambursarea a fost oprită pentru verificare manuală.",
-            },
-          };
-        }
-
-        const reversals = [];
-
-        /*
-         * Un vendor cu mai multe shipment-uri OUTBOUND are mai multe
-         * VendorEarningEntry (SALE per shipment) pe ACELAȘI transfer
-         * Stripe. Transferul se reversează o singură dată; ledger-ul
-         * (pasul 3) reversează apoi fiecare rând.
-         */
-        const processedTransferIds = new Set();
-
-        /*
-         * ==========================================
-         * 1. RECUPERĂM TRANSFERURILE VENDORILOR
-         * ==========================================
-         */
-        for (
-          const entry of
-          earningEntries
-        ) {
-          const transferId =
-            entry
-              .stripeTransferId
-              ? String(
-                  entry
-                    .stripeTransferId
-                )
-              : null;
-
-          if (!transferId) {
-            continue;
-          }
-
-          if (processedTransferIds.has(transferId)) {
-            continue;
-          }
-
-          processedTransferIds.add(transferId);
-
-          /*
-           * Citim transferul direct din Stripe,
-           * ca să știm cât a fost deja reversat.
-           */
-          const transfer =
-            await stripe.transfers.retrieve(
-              transferId
-            );
-
-          const transferAmount =
-            Number(
-              transfer.amount ||
-                0
-            );
-
-          const amountReversed =
-            Number(
-              transfer.amount_reversed ||
-                0
-            );
-
-          const remainingToReverse =
-            Math.max(
-              0,
-
-              transferAmount -
-                amountReversed
-            );
-
-          /*
-           * Dacă a fost deja reversat complet,
-           * nu mai trimitem încă o operațiune.
-           */
-          if (
-            remainingToReverse <=
-            0
-          ) {
-            reversals.push({
-              vendorId:
-                entry.vendorId,
-
-              transferId,
-
-              alreadyReversed:
-                true,
-
-              amountCents:
-                0,
-            });
-
-            continue;
-          }
-
-          const reversal =
-            await stripe.transfers.createReversal(
-              transferId,
-              {
-                amount:
-                  remainingToReverse,
-
-                metadata: {
-                  kind:
-                    metaKind,
-
-                  orderId:
-                    String(
-                      order.id
-                    ),
-
-                  vendorId:
-                    String(
-                      entry.vendorId
-                    ),
-                },
-              },
-              {
-                idempotencyKey:
-                  `${keyPrefix}-reversal-${order.id}-${transferId}`,
-              }
-            );
-
-          reversals.push({
-            vendorId:
-              entry.vendorId,
-
-            transferId,
-
-            reversalId:
-              reversal.id,
-
-            amountCents:
-              Number(
-                reversal.amount ||
-                  remainingToReverse
-              ),
-          });
-        }
-
-        /*
-         * ==========================================
-         * 2. REFUND CLIENT
-         * ==========================================
-         *
-         * Refundăm doar suma care NU a fost
-         * deja rambursată.
-         */
-        const charge =
-          await stripe.charges.retrieve(
-            chargeId
-          );
-
-        const chargeAmount =
-          Number(
-            charge.amount ||
-              0
-          );
-
-        const amountAlreadyRefunded =
-          Number(
-            charge.amount_refunded ||
-              0
-          );
-
-        const remainingRefundAmount =
-          Math.max(
-            0,
-
-            chargeAmount -
-              amountAlreadyRefunded
-          );
-
-        /*
-         * Dacă plata a fost deja rambursată (retry după un prim apel
-         * reușit pe partea Stripe), NU mai facem încă un refund -
-         * dar NU mai oprim aici execuția (audit 2026-09-14, secțiunea
-         * 4/7 - retry după Stripe succes + DB reversal eșuat): dacă
-         * ne-am oprit aici, blocul de reversal DB de mai jos nu mai
-         * era NICIODATĂ reluat, chiar dacă eșuase la prima încercare.
-         * Continuăm fără `refund` (rămâne null) direct spre reversal-ul
-         * DB, care e idempotent și reia doar ce n-a reușit.
-         */
-        const alreadyRefundedByStripe =
-          remainingRefundAmount <=
-          0;
-
-        const refund =
-          alreadyRefundedByStripe
-            ? null
-            : await stripe.refunds.create(
-                {
-                  charge:
-                    chargeId,
-
-                  amount:
-                    remainingRefundAmount,
-
-                  metadata: {
-                    kind:
-                      metaKind,
-
-                    orderId:
-                      String(
-                        order.id
-                      ),
-
-                    orderNumber:
-                      String(
-                        order.orderNumber ||
-                          ""
-                      ),
-                  },
-                },
-                {
-                  idempotencyKey:
-                    `${keyPrefix}-${order.id}-${chargeId}`,
-                }
-              );
-
-        /*
-         * Adăugăm o urmă simplă în notele
-         * Admin, fără să avem nevoie acum
-         * de migrare Prisma. Doar dacă chiar s-a
-         * făcut un refund Stripe la ACEST apel -
-         * la retry (alreadyRefundedByStripe), nu
-         * mai adăugăm o notă duplicată.
-         */
-        if (refund) {
-          const who = actor;
-
-          const refundNote =
-            `[${new Date().toISOString()} | ${who}] ` +
-            `Refund Stripe ${refund.id} — ` +
-            `${(
-              remainingRefundAmount /
-              100
-            ).toFixed(2)} ${String(
-              order.currency ||
-                "RON"
-            ).toUpperCase()}`;
-
-          const oldNotes =
-            normalizeText(
-              order.adminNotes
-            );
-
-          await prisma.order.update({
-            where: {
-              id:
-                order.id,
-            },
-
-            data: {
-              adminNotes:
-                oldNotes
-                  ? `${oldNotes}\n${refundNote}`
-                  : refundNote,
-            },
-          });
-        }
-
-        /*
-         * ==========================================
-         * 3. REVERSAL LEDGER (audit 2026-09-14, bug CRITICAL)
-         * ==========================================
-         *
-         * Banii au fost deja reversați real în Stripe (pasul 1-2 de
-         * mai sus, confirmate) - DB-ul financiar rămânea, până acum,
-         * ca și cum vânzarea încă ar exista: VendorEarningEntry
-         * nereversat -> factura lunară de comision ar fi facturat
-         * vendorului o vânzare deja anulată; VendorReferralEarningEntry/
-         * InfluencerEarningEntry nereversate -> payout-ul ar fi plătit
-         * efectiv un câștig pentru o comandă rambursată integral.
-         *
-         * Reutilizăm STRICT helper-ele canonice deja existente
-         * (aceleași folosite de PATCH /orders/:id/status al vendorului
-         * și de admin Pickups /refused, /returned) - niciun calcul
-         * financiar nou. Toate 3 sunt idempotente (upsert / căutare
-         * după meta.refShipmentId) - un al doilea apel pe același
-         * shipment (buton apăsat de două ori, retry) nu creează un al
-         * doilea reversal și nu modifică sumele a doua oară.
-         *
-         * Status: PĂSTRĂM regula deja existentă (RETURNED/REFUSED),
-         * fără status nou. DELIVERED -> RETURNED (marfa a ajuns la
-         * client, tranzacția e acum reversată - cel mai apropiat sens
-         * existent de "returnat"); orice alt status -> REFUSED
-         * (aceeași regulă folosită deja la anularea de către client,
-         * userOrdersRoutes.js - comandă anulată înainte de finalizare).
-         *
-         * Per shipment, într-o tranzacție proprie: dacă reversal-ul
-         * DB al UNUI shipment eșuează, nu blocăm reversal-ul
-         * celorlalte shipment-uri din aceeași comandă (multi-vendor) -
-         * dar NU ascundem eroarea: o logăm clar și o raportăm în
-         * răspuns (`dbReversals`), ca adminul să știe exact ce
-         * necesită verificare manuală. Recovery: re-apelarea acestei
-         * rute (același refund Stripe, deja idempotent) reia DOAR
-         * shipment-urile la care reversal-ul DB nu s-a finalizat -
-         * cele deja reversate sunt no-op (idempotență).
-         */
-        const shipmentById =
-          new Map(
-            (order.shipments || []).map(
-              (shipment) => [String(shipment.id), shipment]
-            )
-          );
-
-        const dbReversals = [];
-
-        for (const entry of earningEntries) {
-          let entryShipmentId = entry.shipmentId
-            ? String(entry.shipmentId)
-            : null;
-
-          /*
-           * SALE-ul creat la plata CARD (webhook Stripe) are
-           * stripeTransferId dar NU are shipmentId. Înainte, o astfel de
-           * intrare era ignorată complet aici: nici statusul livrării, nici
-           * ledger-ul (REFUND) nu se reversau -> comisionul rămânea
-           * facturabil pe o comandă rambursată. O legăm de livrarea
-           * aceluiași vendor din comandă (o livrare per vendor per
-           * comandă). Dacă asocierea e ambiguă NU ghicim: raportăm
-           * dbReversalNeedsAttention pentru recovery manual.
-           */
-          if (!entryShipmentId) {
-            const candidates = (order.shipments || []).filter(
-              (shipment) =>
-                String(shipment.vendorId) === String(entry.vendorId) &&
-                shipment.direction !== "RETURN"
-            );
-
-            if (candidates.length !== 1) {
-              dbReversals.push({
-                shipmentId: null,
-                vendorId: String(entry.vendorId),
-                ok: false,
-                error: candidates.length
-                  ? "ambiguous_shipment_for_transfer_entry"
-                  : "no_shipment_for_transfer_entry",
-              });
-
-              continue;
-            }
-
-            entryShipmentId = String(candidates[0].id);
-          }
-
-          const entryVendorId = String(entry.vendorId);
-
-          const currentShipment =
-            shipmentById.get(entryShipmentId) ||
-            (await prisma.shipment.findUnique({
-              where: { id: entryShipmentId },
-              select: { status: true },
-            }));
-
-          /*
-           * Idempotență status (găsit prin testul determinist de
-           * reversal dublu, audit 2026-09-14): dacă shipment-ul e DEJA
-           * într-o stare finală de anulare (RETURNED/REFUSED) - de la
-           * un apel anterior al ACESTEI rute - NU mai re-derivăm
-           * statusul din starea CURENTĂ (care e deja RETURNED/REFUSED,
-           * nu mai DELIVERED) - altfel un al doilea apel (retry după
-           * eșec parțial pe alt shipment, sau buton apăsat de două
-           * ori) ar "răsturna" greșit RETURNED -> REFUSED, deși nimic
-           * real nu s-a schimbat. Păstrăm statusul deja stabilit.
-           */
-          const alreadyCancelled =
-            currentShipment?.status === "RETURNED" ||
-            currentShipment?.status === "REFUSED";
-
-          const nextShipmentStatus =
-            alreadyCancelled
-              ? currentShipment.status
-              : currentShipment?.status === "DELIVERED"
-              ? "RETURNED"
-              : "REFUSED";
-
-          try {
-            await prisma.$transaction(async (tx) => {
-              if (!alreadyCancelled) {
-                await tx.shipment.update({
-                  where: { id: entryShipmentId },
-                  data:
-                    nextShipmentStatus === "RETURNED"
-                      ? {
-                          status: "RETURNED",
-                          returnedAt: new Date(),
-                          refusedAt: null,
-                        }
-                      : {
-                          status: "REFUSED",
-                          refusedAt: new Date(),
-                          deliveredAt: null,
-                          returnedAt: null,
-                          cancelReason:
-                            currentShipment?.cancelReason ||
-                            "Rambursat de admin (card)",
-                        },
-                });
-              }
-
-              await ensureRefundLedgerEntry({
-                vendorId: entryVendorId,
-                shipmentId: entryShipmentId,
-                db: tx,
-                includePaymentTimeSale: true,
-              });
-
-              await ensureInfluencerRefundLedgerEntry({
-                shipmentId: entryShipmentId,
-                db: tx,
-              });
-
-              await ensureVendorReferralRefundLedgerEntry({
-                shipmentId: entryShipmentId,
-                db: tx,
-              });
-            });
-
-            dbReversals.push({
-              shipmentId: entryShipmentId,
-              vendorId: entryVendorId,
-              status: nextShipmentStatus,
-              ok: true,
-            });
-          } catch (dbReversalError) {
-            console.error(
-              "[admin/orders refund] DB ledger reversal FAILED for shipment:",
-              entryShipmentId,
-              "order:",
-              order.id,
-              dbReversalError
-            );
-
-            dbReversals.push({
-              shipmentId: entryShipmentId,
-              vendorId: entryVendorId,
-              ok: false,
-              error:
-                dbReversalError?.message ||
-                "db_reversal_failed",
-            });
-          }
-        }
-
-        const dbReversalFailed = dbReversals.some(
-          (r) => !r.ok
-        );
-
-        return {
-          status: 200,
-          body: {
-          ok:
-            true,
-
-          type:
-            "CARD_FULL_REFUND",
-
-          refundId:
-            refund?.id ??
-            null,
-
-          alreadyRefundedByStripe,
-
-          refundedAmount:
-            Number(
-              (
-                (
-                  alreadyRefundedByStripe
-                    ? chargeAmount
-                    : remainingRefundAmount
-                ) /
-                100
-              ).toFixed(2)
-            ),
-
-          currency:
-            String(
-              order.currency ||
-                "RON"
-            ).toUpperCase(),
-
-          reversals,
-
-          dbReversals,
-
-          /*
-           * Stripe (client + vendor) a reușit garantat până aici -
-           * acest flag NU indică eșecul refund-ului, ci că reversal-ul
-           * DB financiar pentru cel puțin un shipment necesită
-           * verificare/recovery manuală (re-apelarea rutei e sigură,
-           * idempotentă).
-           */
-          dbReversalNeedsAttention:
-            dbReversalFailed,
-
-          message:
-            dbReversalFailed
-              ? "ATENȚIE: reversal-ul ledger-ului financiar a eșuat pentru cel puțin un shipment - vezi dbReversals. Reapelează ruta pentru a relua doar partea eșuată (Stripe nu va fi atins din nou)."
-              : alreadyRefundedByStripe
-              ? "Plata era deja rambursată integral clientului anterior; transferurile către vendori și ledger-ul financiar (comision, referral, influencer) au fost reversate/confirmate acum."
-              : "Plata a fost rambursată integral clientului, transferurile către vendori au fost reversate, iar ledger-ul financiar (comision, referral, influencer) a fost reversat corect.",
-        },
-        };
+  if (!order.stripeChargeId) {
+    return {
+      status: 409,
+      body: { error: "card_charge_missing", message: "Comanda nu are o plată Stripe confirmată care să poată fi rambursată." },
+    };
+  }
+
+  const orderId = String(order.id);
+  const result = await executeFullRefund({
+    prisma,
+    stripe,
+    orderId,
+    chargeId: String(order.stripeChargeId),
+    currency: order.currency,
+    source,
+    actorId: actor,
+    metadata: { kind: metaKind, orderId, orderNumber: String(order.orderNumber || "") },
+  });
+
+  if (!result.ok) {
+    // la anularea clientului nu e niciun admin pe ecran
+    if (source === "CUSTOMER") {
+      const reason = result.error === "client_refund_failed" && result.op?.error ? ` Motiv: ${result.op.error}.` : "";
+      await alertAdmins({
+        prisma, orderId, key: `customer_cancel:${result.error}`, title: "Rambursare neefectuată",
+        body: `Clientul a anulat comanda, dar rambursarea de ${Number(order.total || 0).toFixed(2)} ${order.currency || "RON"} nu s-a făcut. ${result.message}${reason}`,
+      });
+    }
+    return {
+      status: result.status,
+      body: { error: result.error, message: result.message, operationStatus: result.op?.status || null, reversals: result.reversals || [] },
+    };
+  }
+
+  const { refund, reversals, alreadyRefunded, pending } = result;
+  const currency = String(order.currency || "RON").toUpperCase();
+  const refundedAmount = result.refundedCents / 100;
+
+  if (refund) {
+    try {
+      await appendAdminNote({ prisma, orderId, actor, text: `Refund Stripe ${refund.id} — ${refundedAmount.toFixed(2)} ${currency}${pending ? " (în așteptare la Stripe)" : ""}` });
+    } catch (error) {
+      console.error("[order refund] nota Admin nu a fost salvată:", orderId, error?.message || error);
+    }
+  }
+
+  const dbReversals = await applyFullRefund({ prisma, orderId });
+  const dbReversalNeedsAttention = dbReversals.some((r) => !r.ok);
+
+  // rambursare din Dashboard închisă acum de Admin: clientul nu a fost încă anunțat
+  if (refund || result.op.source === "STRIPE_DASHBOARD") await notifyOrderRefund({ prisma, op: result.op, refundId: refund?.id });
+
+  const recovered = reversals.length ? " Sumele transferate vânzătorilor au fost recuperate." : " Nu existau transferuri către vânzători.";
+  const message = dbReversalNeedsAttention
+    ? "ATENȚIE: banii au fost rambursați, dar actualizarea financiară internă nu s-a finalizat pentru cel puțin o livrare. Apasă din nou: rambursarea nu se repetă."
+    : pending
+    ? `Rambursarea este înregistrată la Stripe, dar încă în așteptare (de obicei sold Artfest insuficient). Nu e nevoie să o repeți.${recovered}`
+    : alreadyRefunded
+    ? "Plata era deja rambursată integral clientului. Evidențele comenzii sunt actualizate."
+    : `Plata a fost rambursată integral clientului.${recovered}`;
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      type: "CARD_FULL_REFUND",
+      refundId: refund?.id ?? null,
+      refundStatus: pending ? "pending" : "succeeded",
+      alreadyRefundedByStripe: alreadyRefunded,
+      refundedAmount,
+      currency,
+      reversals,
+      dbReversals,
+      // banii sunt în regulă; reapelarea reia doar evidențele interne
+      dbReversalNeedsAttention,
+      message,
+    },
+  };
+}
+
+/**
+ * Rambursare PARȚIALĂ pentru o comandă plătită cu cardul: doar produsele din retururile primite ale
+ * unui colet, la prețul plătit. Transportul nu se rambursează aici. Câte o operațiune Stripe per
+ * retur; partea recuperată de la vendor e proporțională cu transferul lui (ca la refundul integral,
+ * taxa Stripe nu i se cere înapoi).
+ *
+ * Reluabil: operațiunile deja făcute se regăsesc în Stripe după metadata.returnRequestId (cheile de
+ * idempotență Stripe expiră), iar ledger-ul are un singur REFUND per retur.
+ */
+export async function refundCardReturns({
+  order,
+  shipmentId,
+  actor = "admin",
+  prisma = defaultPrisma,
+  stripe = defaultStripe,
+}) {
+  const refuse = (error, message) => ({ status: 409, body: { error, message } });
+
+  // sumele se stabilesc înainte de a muta bani; aruncă PartialRefundError dacă nu sunt sigure
+  const { shipment, sale, done, pending } = await loadReturnRefundPlan(prisma, { shipmentId });
+  if (!pending.length) return refuse("already_corrected", "Nu există retururi primite și nerambursate pentru acest colet.");
+  if (!order.stripeChargeId) return refuse("card_charge_missing", "Comanda nu are o plată Stripe confirmată care să poată fi rambursată.");
+  if (!sale.stripeTransferId) return refuse("vendor_transfers_missing", "Nu am găsit transferul Stripe către vânzător. Rambursarea a fost oprită pentru verificare manuală.");
+
+  const chargeId = String(order.stripeChargeId);
+  const transferId = String(sale.stripeTransferId);
+
+  const [charge, transfer, refundList, reversalList, transferSales] = await Promise.all([
+    stripe.charges.retrieve(chargeId),
+    stripe.transfers.retrieve(transferId),
+    stripe.refunds.list({ charge: chargeId, limit: 100 }),
+    stripe.transfers.listReversals(transferId, { limit: 100 }),
+    prisma.vendorEarningEntry.findMany({ where: { orderId: order.id, type: "SALE", stripeTransferId: transferId } }),
+  ]);
+
+  const vendorGrossCents = transferSales.reduce((total, e) => total + Math.round(Number(e.meta?.gross || 0) * 100), 0);
+  if (!(vendorGrossCents > 0)) return refuse("vendor_gross_unknown", "Suma încasată de vânzător pentru această comandă nu este cunoscută. Rambursarea parțială se face manual.");
+
+  const ofReturn = (list, id) => (list?.data || []).find((x) => x.metadata?.returnRequestId === id && !["failed", "canceled"].includes(x.status));
+
+  const before = [...done];
+  const steps = pending.map((returnRequest) => {
+    const amountCents = paidForReturn({ items: shipment.items, returnsBefore: before, returnRequest });
+    before.push(returnRequest);
+    return {
+      returnRequestId: returnRequest.id,
+      amountCents,
+      reversalCents: Math.round((Number(transfer.amount || 0) * amountCents) / vendorGrossCents),
+      refund: ofReturn(refundList, returnRequest.id),
+      reversal: ofReturn(reversalList, returnRequest.id),
+    };
+  });
+
+  const left = (total, used, list) => Number(total || 0) - Number(used || 0) - list.reduce((t, n) => t + n, 0);
+  if (
+    left(charge.amount, charge.amount_refunded, steps.filter((s) => !s.refund).map((s) => s.amountCents)) < 0 ||
+    left(transfer.amount, transfer.amount_reversed, steps.filter((s) => !s.reversal).map((s) => s.reversalCents)) < 0
+  ) {
+    return refuse("refund_exceeds_payment", "Suma depășește ce a mai rămas de rambursat din plată. Verifică rambursările făcute direct în Stripe.");
+  }
+
+  // ca la refundul integral: întâi recuperarea de la vendor, apoi clientul; o operațiune blocată per retur
+  for (const step of steps) {
+    const metadata = { kind: "return_partial_refund", orderId: String(order.id), shipmentId: String(shipmentId), returnRequestId: step.returnRequestId };
+    // rambursat deja (inclusiv de versiunea anterioară): rămâne doar corecția comisionului
+    if (!step.amountCents) continue;
+    if (step.refund && (step.reversal || !step.reversalCents)) {
+      const operation = await prisma.orderRefund.findUnique({ where: { id: `return-${step.returnRequestId}` } });
+      // o operațiune întreruptă după ce Stripe a executat-o trebuie închisă, altfel blochează comanda
+      if (!operation || operation.status === "SUCCEEDED") continue;
+    }
+    const executed = await executeReturnRefund({
+      prisma, stripe, orderId: String(order.id), charge, currency: order.currency, actorId: actor,
+      returnRequestId: step.returnRequestId, transferId, vendorId: String(sale.vendorId || shipment.vendorId),
+      amountCents: step.amountCents, reversalCents: step.reversalCents,
+      recovered: step.reversal, refunded: step.refund, metadata,
+    });
+    if (!executed.ok) return { status: executed.status, body: { error: executed.error, message: executed.message } };
+    Object.assign(step, { reversal: executed.reversal, refund: executed.refund, isNewRefund: executed.isNewRefund, pending: executed.op.status === "PENDING" });
+  }
+
+  const refundedCents = steps.reduce((total, s) => total + Number(s.refund?.amount ?? s.amountCents), 0);
+  const currency = String(order.currency || "RON").toUpperCase();
+  const result = {
+    ok: true,
+    type: "CARD_PARTIAL_REFUND",
+    shipmentId,
+    refundedAmount: refundedCents / 100,
+    currency,
+    returns: steps.map((s) => ({ returnRequestId: s.returnRequestId, refundId: s.refund?.id || null, reversalId: s.reversal?.id || null })),
+  };
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await recordReturnRefunds(tx, { shipmentId, onlyReturnIds: steps.map((s) => s.returnRequestId) });
+
+      const notes = steps
+        .filter((s) => s.isNewRefund)
+        .map((s) => `[${new Date().toISOString()} | ${actor}] Refund parțial Stripe ${s.refund.id} (retur ${s.returnRequestId}) — ${(s.amountCents / 100).toFixed(2)} ${currency}`);
+      if (notes.length) {
+        const current = await tx.order.findUnique({ where: { id: order.id }, select: { adminNotes: true } });
+        await tx.order.update({
+          where: { id: order.id },
+          data: { adminNotes: [normalizeText(current?.adminNotes), ...notes].filter(Boolean).join("\n") },
+        });
+      }
+    }, LOCK_TX);
+  } catch (error) {
+    console.error("[refundCardReturns] Stripe OK, ledger neactualizat:", order.id, shipmentId, error);
+    return {
+      status: 200,
+      body: { ...result, dbReversalNeedsAttention: true, message: "Clientul a fost rambursat, dar comisionul nu a fost încă corectat. Apasă din nou: rambursarea nu se repetă." },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ...result,
+      dbReversalNeedsAttention: false,
+      message: steps.some((s) => s.pending)
+        ? `Rambursarea de ${(refundedCents / 100).toFixed(2)} ${currency} este înregistrată la Stripe, dar încă în așteptare. Comisionul a fost corectat doar pentru produsele returnate.`
+        : `Clientul a primit înapoi ${(refundedCents / 100).toFixed(2)} ${currency} pentru produsele returnate, iar comisionul a fost corectat doar pentru ele.`,
+    },
+  };
 }

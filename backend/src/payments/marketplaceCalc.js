@@ -17,6 +17,11 @@ import {
 import {
   shippingOwnership,
 } from "../services/shipping/fulfillment.js";
+import { loadEffectivePlanResolver } from "../services/effectivePlan.js";
+import { loadSnapshotEarnings } from "../services/commissionSnapshot.js";
+import { mergeShipmentCommissions } from "../services/shipmentCommission.js";
+
+export { getActivePlanForVendor } from "../services/effectivePlan.js";
 
 /* =========================================================
    Helpers
@@ -102,136 +107,6 @@ function parseVatRateToFraction(
    * 0.19 => 0.19
    */
   return value;
-}
-
-/* =========================================================
-   Plan activ vendor
-
-   IMPORTANT:
-   folosim aceeași logică de bază ca în vendorOrdersRoutes.
-
-   Astfel evităm ca marketplaceCalc să creadă că vendorul
-   are comision 0 doar pentru că nu găsește un plan "starter".
-========================================================= */
-
-export async function getActivePlanForVendor(
-  vendorId
-) {
-  const now =
-    new Date();
-
-  /*
-   * 1. Abonament activ sau trial activ.
-   */
-  const active =
-    await prisma.vendorSubscription.findFirst({
-      where: {
-        vendorId,
-
-        OR: [
-          {
-            status:
-              "active",
-
-            endAt: {
-              gt:
-                now,
-            },
-          },
-
-          {
-            trialEndsAt: {
-              gt:
-                now,
-            },
-          },
-        ],
-      },
-
-      include: {
-        plan:
-          true,
-      },
-
-      orderBy: [
-        {
-          startAt:
-            "desc",
-        },
-
-        {
-          createdAt:
-            "desc",
-        },
-      ],
-    });
-
-  if (
-    active?.plan
-  ) {
-    return active.plan;
-  }
-
-  /*
-   * 2. Dacă nu avem unul activ, folosim ultimul plan
-   * asociat vendorului.
-   *
-   * Este util pentru vendorii vechi sau pentru situații
-   * de migrare a sistemului de abonamente.
-   */
-  const latest =
-    await prisma.vendorSubscription.findFirst({
-      where: {
-        vendorId,
-      },
-
-      include: {
-        plan:
-          true,
-      },
-
-      orderBy: {
-        createdAt:
-          "desc",
-      },
-    });
-
-  if (
-    latest?.plan
-  ) {
-    return latest.plan;
-  }
-
-  /*
-   * 3. Încercăm planul Basic din DB.
-   */
-  const basic =
-    await prisma.subscriptionPlan.findUnique({
-      where: {
-        code:
-          "basic",
-      },
-    });
-
-  if (basic) {
-    return basic;
-  }
-
-  /*
-   * 4. Fallback defensiv.
-   *
-   * Ideal acest caz să nu fie atins în producție.
-   */
-  return {
-    code:
-      "basic",
-
-    name:
-      "Basic",
-
-    commissionBps:
-      0,
-  };
 }
 
 /* =========================================================
@@ -414,6 +289,12 @@ export async function computeOrderSplits(
   const campaignEligibilityByCampaignId =
     await getCampaignEligibilityInfoMap(orderCampaignIds);
 
+  // comisionul fixat la plasare, per shipment (gol pentru comenzile vechi)
+  const snapshotEarnings =
+    await loadSnapshotEarnings(
+      shipments.map((s) => s?.id)
+    );
+
   const byVendor =
     new Map();
 
@@ -437,7 +318,16 @@ export async function computeOrderSplits(
         shipment.vendorId
       );
 
+    const snapshotEarning =
+      snapshotEarnings.get(
+        String(shipment.id)
+      );
+
     const vatInfo =
+      (snapshotEarning && {
+        vatStatus: snapshotEarning.vatStatus,
+        vatFraction: safeNumber(snapshotEarning.vatRate, 0) / 100,
+      }) ||
       vatByVendor.get(
         vendorId
       ) || {
@@ -684,6 +574,9 @@ export async function computeOrderSplits(
            * (comision standard al planului).
            */
           commissionBuckets: new Map(),
+
+          // earning-urile fixate la plasare ale shipment-urilor de vânzare; null = lipsește unul
+          fixedEarnings: [],
         }
       );
     }
@@ -692,6 +585,12 @@ export async function computeOrderSplits(
       byVendor.get(
         vendorId
       );
+
+    if (snapshotEarning) {
+      vendorRow.fixedEarnings?.push(snapshotEarning);
+    } else if (shipment.direction !== "RETURN") {
+      vendorRow.fixedEarnings = null;
+    }
 
     if (
       vendorRow.campaignCommissionBps ===
@@ -881,37 +780,40 @@ export async function computeOrderSplits(
      Comision Artfest per vendor
   ======================================================= */
 
+  const planAt =
+    await loadEffectivePlanResolver(
+      vendors.map((vendor) => vendor.vendorId)
+    );
+
   for (
     const vendor of
     vendors
   ) {
-    const plan =
-      await getActivePlanForVendor(
-        vendor.vendorId
-      );
+    const fixed =
+      vendor.fixedEarnings?.length
+        ? vendor.fixedEarnings
+        : null;
 
-    let commissionBps =
-      safeNumber(
-        plan
-          ?.commissionBps,
-        0
-      );
+    delete vendor.fixedEarnings;
 
-    if (
-      commissionBps <
-      0
-    ) {
-      commissionBps =
-        0;
-    }
+    // comandă veche, fără snapshot: planul valabil la data comenzii (identic cu COD)
+    const planTerms =
+      fixed?.[0] ||
+      planAt(vendor.vendorId, order.createdAt);
+
+    const commissionBps =
+      fixed
+        ? planTerms.planCommissionBps
+        : planTerms.artfestOrdersBps;
 
     vendor.planCode =
-      plan?.code ||
-      "basic";
+      planTerms.planCode;
 
     vendor.planName =
-      plan?.name ||
-      "Basic";
+      planTerms.planName;
+
+    vendor.planCommissionBps =
+      commissionBps;
 
     /*
      * IMPORTANT (audit 2026-09-14, lifecycle VendorCampaign):
@@ -941,8 +843,9 @@ export async function computeOrderSplits(
      * VendorCollection), campanie, plan. Planul primește aici bps-ul
      * planului activ al vendorului.
      */
-    const grouped =
-      computeGroupedCommissionBreakdown(
+    const grouped = fixed
+      ? mergeShipmentCommissions(fixed)
+      : computeGroupedCommissionBreakdown(
         Array.from(vendor.commissionBuckets.values()).map((bucket) => ({
           label: bucket.label,
           commissionBps:

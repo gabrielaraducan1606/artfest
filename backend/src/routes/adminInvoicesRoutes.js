@@ -11,6 +11,9 @@ import { htmlToPdfBuffer } from "../lib/htmlToPdf.js";
 import { renderInvoiceHtml } from "../lib/invoiceHtmlTemplate.js";
 import {
   generateVendorCommissionInvoice,
+  resolveCommissionInvoiceReview,
+  CommissionReviewError,
+  listCommissionReviews,
   getPreviousBucharestMonthBoundaries,
 } from "../services/vendorCommissionInvoiceService.js";
 import {
@@ -20,6 +23,7 @@ import {
   VENDOR_PAYOUT_INVOICE_REQUEST_PREFIX,
   VENDOR_PAYOUT_FISCAL_DOCS_REQUEST_PREFIX,
 } from "../services/notifications.js";
+import { sumRefundsByShipment } from "../services/refundLedger.js";
 import {
   sendVendorPayoutInvoiceRequestEmail,
   sendVendorPayoutFiscalDocsRequestEmail,
@@ -394,6 +398,8 @@ router.get("/invoices", requireAdmin, async (req, res) => {
     const status = String(req.query.status || "").trim();
     const direction = String(req.query.direction || "PLATFORM_TO_VENDOR").trim();
     const type = String(req.query.type || "").trim();
+    // tipuri excluse (ex. tabul general fără facturile de credite AI, afișate separat)
+    const excludeTypes = String(req.query.excludeTypes || "").split(",").map((t) => t.trim()).filter(Boolean).slice(0, 10);
     const provider = String(req.query.provider || "").trim();
 
     const from = req.query.from ? new Date(String(req.query.from)) : null;
@@ -420,7 +426,7 @@ router.get("/invoices", requireAdmin, async (req, res) => {
     const where = {
       direction,
       ...(status ? { status } : {}),
-      ...(type ? { type } : {}),
+      ...(type ? { type } : excludeTypes.length ? { type: { notIn: excludeTypes } } : {}),
       ...(provider ? { provider } : {}),
       ...(from || to
         ? {
@@ -471,7 +477,29 @@ router.get("/invoices", requireAdmin, async (req, res) => {
       prisma.invoice.count({ where }),
     ]);
 
-    return res.json({ total, items: rows || [] });
+    // facturile de credite AI: legătura cu achiziția și tranzacția Stripe (evidența AiCreditInvoiceRequest)
+    let items = rows || [];
+    if (type === "AI_CREDITS" && items.length) {
+      try {
+        const reqs = await prisma.aiCreditInvoiceRequest.findMany({ where: { invoiceId: { in: items.map((r) => r.id) } } });
+        const purchases = reqs.length ? await prisma.aiCreditPurchase.findMany({ where: { id: { in: reqs.map((r) => r.purchaseId) } } }) : [];
+        const byPurchase = new Map(purchases.map((p) => [p.id, p]));
+        const byInvoice = new Map(reqs.map((r) => [r.invoiceId, r]));
+        items = items.map((inv) => {
+          const r = byInvoice.get(inv.id);
+          const p = r ? byPurchase.get(r.purchaseId) : null;
+          return {
+            ...inv,
+            aiCredit: r
+              ? { requestId: r.id, kind: r.kind, requestStatus: r.status, lastError: r.lastError || null, purchaseId: r.purchaseId, packName: p?.packName || null, credits: p?.credits ?? r.credits, purchaseStatus: p?.status || null, stripePaymentIntentId: p?.stripePaymentIntentId || null, stripeCheckoutSessionId: p?.stripeCheckoutSessionId || null }
+              : null,
+          };
+        });
+      } catch (error) {
+        if (error?.code !== "P2021") console.warn("[admin invoices] ai credits link:", error?.message || error);
+      }
+    }
+    return res.json({ total, items });
   } catch (err) {
     console.error("GET /api/admin/invoices FAILED:", err);
     return res.status(500).json({
@@ -1222,15 +1250,16 @@ router.get("/billing/vendor-commission-breakdown", requireAdmin, async (req, res
     const saleEntries = entries.filter((e) => e.type === "SALE" && e.shipmentId);
     const adjustmentEntries = entries.filter((e) => e.type === "ADJUSTMENT");
 
-    const refundByOriginalShipmentId = new Map();
-    for (const e of entries) {
-      const refShipmentId = e.type === "REFUND" ? e?.meta?.refShipmentId : null;
-      if (refShipmentId) refundByOriginalShipmentId.set(refShipmentId, e);
-    }
+    const refundByOriginalShipmentId = sumRefundsByShipment(entries.filter((e) => e.type === "REFUND"));
+
+    // retururi din perioadă pentru vânzări din perioade anterioare: rând propriu, altfel raportul
+    // ar arăta mai mult decât factura
+    const soldInPeriod = new Set(saleEntries.map((e) => e.shipmentId));
+    const earlierRefunds = [...refundByOriginalShipmentId].filter(([id]) => !soldInPeriod.has(id));
 
     const currency = entries[0]?.currency || "RON";
-    const shipmentIds = saleEntries.map((e) => e.shipmentId);
-    const orderIds = [...new Set(saleEntries.map((e) => e.orderId).filter(Boolean))];
+    const shipmentIds = [...saleEntries.map((e) => e.shipmentId), ...earlierRefunds.map(([id]) => id)];
+    const orderIds = [...new Set(entries.map((e) => e.orderId).filter(Boolean))];
 
     const [shipments, referralEntries, influencerEntries] = await Promise.all([
       prisma.shipment.findMany({
@@ -1290,6 +1319,7 @@ router.get("/billing/vendor-commission-breakdown", requireAdmin, async (req, res
       vendor_collection_own_sale: "VendorCollection own-sale",
       campaign: "Campanie vendor",
       mixed: "Comision mixt",
+      earlier_period_refund: "Retururi din perioade anterioare",
     };
 
     const shipmentRows = [];
@@ -1323,7 +1353,7 @@ router.get("/billing/vendor-commission-breakdown", requireAdmin, async (req, res
     for (const sale of saleEntries) {
       const shipment = shipmentById.get(sale.shipmentId);
       const refund = refundByOriginalShipmentId.get(sale.shipmentId) || null;
-      const isReversed = Boolean(refund);
+      const isReversed = Boolean(refund?.isFull);
 
       const commissionNetBilled = money2(
         Number(sale.commissionNet || 0) + Number(refund?.commissionNet || 0)
@@ -1385,12 +1415,45 @@ router.get("/billing/vendor-commission-breakdown", requireAdmin, async (req, res
         promoterBps,
         promoterEarningNet,
         isReversed,
+        isPartiallyRefunded: Boolean(refund) && !isReversed,
         artfestNetFinal: money2(commissionNetBilled - promoterEarningNet),
         occurredAt: sale.occurredAt,
       };
 
       shipmentRows.push(row);
       addToBySource(commissionSourceKey, row);
+    }
+
+    for (const [shipmentId, refund] of earlierRefunds) {
+      const entry = entries.find((e) => e.type === "REFUND" && e.meta?.refShipmentId === shipmentId);
+      const inPeriod = (e) => e.occurredAt >= periodFrom && e.occurredAt < periodTo;
+      const promoterEarningNet = money2(
+        [...referralEntries, ...influencerEntries]
+          .filter((e) => e.type === "REFUND" && e.meta?.refShipmentId === shipmentId && inPeriod(e))
+          .reduce((sum, e) => sum + Number(e.earningNet || 0), 0)
+      );
+      shipmentRows.push({
+        orderNumber: shipmentById.get(shipmentId)?.order?.orderNumber || null,
+        orderId: entry.orderId,
+        shipmentId,
+        source: "earlier_period_refund",
+        commissionSource: "earlier_period_refund",
+        commissionBps: null,
+        isMixedCommission: false,
+        commissionGross: 0,
+        platformSubsidyAmount: 0,
+        commissionNetBilled: money2(refund.commissionNet),
+        promoterType: null,
+        promoterId: null,
+        promoterName: null,
+        promoterBps: null,
+        promoterEarningNet,
+        isReversed: refund.isFull,
+        isPartiallyRefunded: !refund.isFull,
+        artfestNetFinal: money2(refund.commissionNet - promoterEarningNet),
+        occurredAt: entry.occurredAt,
+      });
+      addToBySource("earlier_period_refund", shipmentRows.at(-1));
     }
 
     const adjustmentCommissionNet = money2(
@@ -1510,6 +1573,23 @@ router.post("/billing/create-vendor-commission-invoice", requireAdmin, async (re
           periodTo: result.periodTo,
         });
 
+      case "IN_PROGRESS":
+        return res.status(409).json({
+          error: "commission_invoice_in_progress",
+          message: "Factura pentru această perioadă este în curs de emitere. Reîncarcă pagina peste câteva minute.",
+          invoiceId: result.invoiceId || null,
+        });
+
+      case "NEEDS_REVIEW":
+        return res.status(409).json({
+          error: "commission_invoice_needs_review",
+          reason: result.reason,
+          message:
+            "Rezultatul emiterii în SmartBill nu este sigur. Verifică în SmartBill dacă factura există și confirmă situația înainte de orice reîncercare.",
+          invoiceId: result.invoiceId || null,
+          detail: result.error || null,
+        });
+
       case "SKIPPED_NO_COMMISSION":
         if (result.reason === "zero_or_negative_commission") {
           return res.status(409).json({
@@ -1530,6 +1610,12 @@ router.post("/billing/create-vendor-commission-invoice", requireAdmin, async (re
           return res.status(409).json({
             error: "vendor_billing_missing",
             message: "Vendorul nu are date de facturare completate.",
+          });
+        }
+        if (result.reason === "billing_locality_missing") {
+          return res.status(409).json({
+            error: "billing_locality_missing",
+            message: "Vendorul nu are județul și localitatea completate în Date facturare. Factura nu a fost emisă.",
           });
         }
         if (result.reason === "smartbill_create_failed") {
@@ -1570,6 +1656,34 @@ router.post("/billing/create-vendor-commission-invoice", requireAdmin, async (re
       error: "create_vendor_commission_invoice_failed",
       message: err?.message || "Nu am putut crea factura de comision.",
     });
+  }
+});
+
+/*
+ * Emitere de comision cu rezultat incert (NEEDS_REVIEW): Adminul confirmă după verificarea în SmartBill.
+ * body: { outcome: "not_issued" } sau { outcome: "issued", series, number } (verificat prin citire în SmartBill).
+ */
+router.get("/billing/commission-invoices/review", requireAdmin, async (_req, res) => {
+  try {
+    res.json({ items: await listCommissionReviews() });
+  } catch (err) {
+    console.error("GET /billing/commission-invoices/review FAILED:", err?.message);
+    res.status(500).json({ error: "commission_review_list_failed" });
+  }
+});
+
+router.post("/billing/commission-invoices/:id/resolve", requireAdmin, async (req, res) => {
+  try {
+    const { outcome, series, number, clientVatCode, clientName, reference, periodConfirmed } = req.body || {};
+    const result = await resolveCommissionInvoiceReview({
+      invoiceId: req.params.id, outcome, series, number, clientVatCode, clientName, reference, periodConfirmed: periodConfirmed === true,
+      adminId: req.user?.sub || null,
+    });
+    return res.json({ ok: true, result });
+  } catch (err) {
+    if (err instanceof CommissionReviewError) return res.status(err.status).json({ error: err.code });
+    console.error("POST /billing/commission-invoices/:id/resolve FAILED:", err?.message);
+    return res.status(500).json({ error: "commission_review_failed" });
   }
 });
 

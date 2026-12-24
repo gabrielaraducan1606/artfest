@@ -10,6 +10,7 @@
 // cache per produs în services/customizationQuantityCheck.js. Peste limită
 // -> 429; frontend-ul trece atunci la confirmarea simplă a clientului.
 
+import { marketplaceProductWhere } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { prisma } from "../db.js";
@@ -42,7 +43,8 @@ export function createCustomizationQuantityRouter({
 
     try {
       const product = await db.product.findFirst({
-        where: { id: productId, isActive: true, isHidden: false, moderationStatus: "APPROVED" },
+        // verificarea fotografiilor din pagina produsului marketplace: doar produse vizibile acolo
+        where: { id: productId, ...marketplaceProductWhere({}, { type: null }) },
         select: {
           id: true,
           title: true,

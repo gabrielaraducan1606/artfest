@@ -9,7 +9,8 @@ const nextId = (prefix) => `${prefix}_${++counter}`;
 
 const MODELS = {
   user: { defaults: { status: "ACTIVE", role: "USER" }, unique: {} },
-  vendor: { defaults: {}, unique: {} },
+  // valorile implicite din schema Prisma (migrația marketplace_eligibility): furnizorii și magazinele existente
+  vendor: { defaults: { activityDomain: "HANDMADE_EVENTS" }, unique: {} },
   userPolicy: {
     defaults: { isActive: true, isRequired: true },
     unique: { document_version: ["document", "version"] },
@@ -36,8 +37,11 @@ const MODELS = {
   emailLog: { defaults: { status: "QUEUED" }, unique: {} },
   cookieConsent: { defaults: {}, unique: {} },
   influencerProfile: { defaults: {}, unique: { userId: ["userId"] } },
+  // gate-ul de conformitate influenceri (middleware enforceInfluencerComplianceGate): testele Creators rulează cu el PORNIT
+  influencerComplianceGate: { defaults: { status: "PENDING", expiresAt: null }, unique: {}, autoDate: "createdAt" },
+  influencerComplianceResponse: { defaults: {}, unique: { gateId: ["gateId"] } },
   // Târgul Artfest (artfestFair*.test.js)
-  vendorService: { defaults: {}, unique: {} },
+  vendorService: { defaults: { marketplaceStatus: "ELIGIBLE" }, unique: {} },
   serviceProfile: { defaults: {}, unique: {} },
   serviceType: { defaults: {}, unique: {} },
   artfestFair: {
@@ -243,11 +247,62 @@ const MODELS = {
     unique: { profileId_platform: ["profileId", "platform"] },
   },
   creatorPortfolioItem: { defaults: { imageUrl: null, linkUrl: null, description: null, sort: 0 }, unique: {} },
-  creatorOffer: { defaults: { isActive: true, currentVersion: 1, disabledByAdminAt: null }, unique: {} },
+  creatorOffer: {
+    defaults: {
+      isActive: true,
+      currentVersion: 1,
+      disabledByAdminAt: null,
+      // moderare (migrația 20261205120000): aceleași valori implicite ca în baza de date
+      reviewStatus: "PENDING",
+      approvedVersion: null,
+      approvedAt: null,
+      submittedAt: null,
+      reviewedAt: null,
+      reviewedById: null,
+      reviewMessage: null,
+    },
+    unique: {},
+  },
   creatorOfferVersion: { defaults: { description: null, conditions: null, creatorFeeCents: null }, unique: { offerId_version: ["offerId", "version"] } },
   creatorProfileEvent: {
     defaults: { reason: null, before: null, after: null, emailStatus: "NONE", emailAttempts: 0, emailError: null, emailSentAt: null },
     unique: {},
+  },
+  // Artfest Creators 2a: colaborări în schimbul produselor (creatorCollaborations.routes.test.js)
+  creatorCollaboration: {
+    defaults: {
+      status: "PENDING",
+      compensation: "PRODUCTS",
+      formats: [],
+      otherFormat: null,
+      notes: null,
+      publishBy: null,
+      awaitingReplyFrom: null,
+      contentUrl: null,
+      contentPlatform: null,
+      contentNote: null,
+      contentSubmittedAt: null,
+      respondedAt: null,
+      startedAt: null,
+      completedAt: null,
+      canceledAt: null,
+      canceledByRole: null,
+      closeReason: null,
+      version: 1,
+    },
+    unique: { vendorId_requestKey: ["vendorId", "requestKey"] },
+  },
+  creatorCollaborationProduct: {
+    defaults: { imageUrl: null, priceCents: null, currency: "RON", sort: 0 },
+    unique: { collaborationId_productId: ["collaborationId", "productId"] },
+  },
+  creatorCollaborationEvent: {
+    defaults: { actorUserId: null, fromStatus: null, toStatus: null, message: null, meta: null, emailStatus: "NONE", emailAttempts: 0, emailError: null, emailSentAt: null, emailSentTo: [] },
+    unique: {},
+  },
+  creatorCollaborationIssue: {
+    defaults: { status: "OPEN", openKey: null, resolution: null, resolvedAt: null, resolvedByUserId: null },
+    unique: { openKey: ["openKey"], reporterUserId_requestKey: ["reporterUserId", "requestKey"] },
   },
   // Cereri de ofertă + vizitatori fără cont (customerRequestGuest*.test.js)
   customerRequest: {
@@ -283,6 +338,8 @@ const RELATIONS = {
     vendor: { model: "vendor", local: "vendorId", many: false },
   },
   artfestFairInventoryItem: { fair: { model: "artfestFair", local: "fairId", many: false } },
+  // Creators 2a: produsele publice ale unui magazin (product.service.is.vendorId)
+  product: { service: { model: "vendorService", local: "serviceId", many: false } },
   customerRequest: {
     user: { model: "user", local: "userId", many: false },
     guest: { model: "customerRequestGuest", local: "guestId", many: false },
@@ -338,6 +395,8 @@ export function createFakePrisma(seed = {}) {
             : cmp(actual, expected) !== 0;
         case "startsWith": return typeof actual === "string" && actual.startsWith(expected);
         case "contains": return typeof actual === "string" && actual.includes(expected);
+        // mode: "insensitive" (Prisma) - aici doar acceptat; `contains` rămâne sensibil la majuscule
+        case "mode": return true;
         case "lt": return actual != null && cmp(actual, expected) < 0;
         case "lte": return actual != null && cmp(actual, expected) <= 0;
         case "gt": return actual != null && cmp(actual, expected) > 0;
@@ -436,7 +495,8 @@ export function createFakePrisma(seed = {}) {
   function build(model, data) {
     const def = MODELS[model];
     // cererile / vizitatorii compară createdAt cu ora reală (limite pe 24 h)
-    const now = model.startsWith("customerRequest") ? new Date() : new Date(clock++);
+    // colaborările Creators: dublurile de mesaje se recunosc după ora reală (fereastră de 30 s)
+    const now = model.startsWith("customerRequest") || model.startsWith("creatorCollaboration") ? new Date() : new Date(clock++);
     const row = { id: nextId(model), createdAt: now, ...def.defaults, ...data };
     if (def.autoDate && !row[def.autoDate]) row[def.autoDate] = now;
     if (model.startsWith("artfest") || model.startsWith("creator")) row.updatedAt ??= now;

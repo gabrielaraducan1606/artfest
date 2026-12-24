@@ -60,6 +60,7 @@ import VerifyEmail from "./pages/Auth/VerifyEmail/VerifyEmail";
 import Desktop from "./pages/Dasboard/Desktop";
 
 import OnboardingServices from "./pages/Vendor/Onboarding/OnBoardingServices/OnBoardingServices";
+import { EXPLORE_PATH } from "./pages/Vendor/Onboarding/OnBoardingServices/onboardingChoice.js";
 import OnboardingDetails from "./pages/Vendor/Onboarding/OnBoardingDetails/OnBoardingDetails";
 
 // Lazy - profil magazin public, fișier mare; nu are ce căuta în
@@ -128,7 +129,18 @@ const SmartListingModal = SMART_LISTING_ENABLED
   : null;
 const FairRulesDraftPage = lazy(() => import("./pages/Vendor/Fair/FairRulesDraftPage.jsx"));
 const SecretSantaPage = lazy(() => import("./pages/SecretSanta/SecretSantaPage.jsx"));
+// catalogul public al târgului (artfest.ro/cadou) - pagină independentă, fără bara marketplace
+const CadouPage = lazy(() => import("./pages/Cadou/CadouPage.jsx"));
 const StoreDesignPage = lazy(() => import("./pages/Vendor/StoreDesign/StoreDesignPage.jsx"));
+const StoreCategoriesPage = lazy(() => import("./features/storeCategories/StoreCategoriesPage.jsx"));
+const StoreBuilderPage = STORE_BUILDER_ENABLED
+  ? lazy(() => import("./features/storeBuilder/StoreBuilderPage.jsx"))
+  : null;
+// previzualizarea completă a site-ului propriu (ciorna, privată): pe tot ecranul, fără bara marketplace
+const StorefrontPreviewPage = STORE_BUILDER_ENABLED
+  ? lazy(() => import("./features/storefront/StorefrontPreviewPage.jsx"))
+  : null;
+import { STORE_BUILDER_ENABLED } from "./config/features.js";
 import ProductsPage from "./pages/Products/Products";
 import StoresPage from "./pages/Stores/StoresPage";
 import AccountPage from "./pages/AccountPage/AccountPage";
@@ -151,6 +163,8 @@ import CatalogProdusePage from "./pages/Vendor/CatalogProduse/CatalogProduse.jsx
 const VendorInvoicesPage = lazy(() =>
   import("./pages/Vendor/Invoices/InvoicePage.jsx")
 );
+const VendorStoreCustomersPage = lazy(() => import("./pages/Vendor/StoreCustomers/StoreCustomersPage.jsx"));
+const StoreCustomerDocumentsPage = lazy(() => import("./pages/StoreCustomerDocuments/StoreCustomerDocumentsPage.jsx"));
 const CostLibraryPage = lazy(() =>
   import("./pages/Vendor/CostsProfit/CostLibraryPage.jsx")
 );
@@ -180,6 +194,21 @@ const AdminMaintenance = lazy(() =>
 );
 const AdminVendorPlansPage = lazy(() =>
   import("./pages/Admin/AdminVendorPlansPage/AdminVendorPlansPage.jsx")
+);
+const AdminVendorSubscriptionsPage = lazy(() =>
+  import("./pages/Admin/AdminPlanServices/AdminVendorSubscriptionsPage.jsx")
+);
+const AdminMeetingsPage = lazy(() =>
+  import("./pages/Admin/AdminPlanServices/AdminMeetingsPage.jsx")
+);
+const AdminDomainsPage = lazy(() =>
+  import("./pages/Admin/AdminDomains/AdminDomainsPage.jsx")
+);
+const AdminMarketplacePage = lazy(() =>
+  import("./pages/Admin/AdminMarketplace/AdminMarketplacePage.jsx")
+);
+const AdminAiUsagePage = lazy(() =>
+  import("./pages/Admin/AdminAiUsagePage/AdminAiUsagePage.jsx")
 );
 const AdminCouriersPage = lazy(() =>
   import("./pages/Admin/AdminCouriersPage/AdminCouriersPage.jsx")
@@ -223,6 +252,15 @@ const InfluencerCompliancePage = lazy(() =>
 const CreatorsHomePage = lazy(() => import("./features/creators/CreatorsHomePage.jsx"));
 const CreatorOnboardingPage = lazy(() => import("./features/creators/CreatorOnboardingPage.jsx"));
 const CreatorOffersPage = lazy(() => import("./features/creators/CreatorOffersPage.jsx"));
+// Artfest Creators (etapa 1b) - catalogul influencerilor pentru vânzători
+const CreatorsCatalogPage = lazy(() => import("./features/creators/vendor/CreatorsCatalogPage.jsx"));
+const CreatorCatalogProfilePage = lazy(() => import("./features/creators/vendor/CreatorCatalogProfilePage.jsx"));
+// Artfest Creators (etapa 2a) - colaborări în schimbul produselor (vânzător + influencer)
+const VendorCollabsPage = lazy(() => import("./features/creators/collabs/VendorCollabsPage.jsx"));
+const VendorCollabDetailPage = lazy(() => import("./features/creators/collabs/VendorCollabDetailPage.jsx"));
+const ProposeCollabPage = lazy(() => import("./features/creators/collabs/ProposeCollabPage.jsx"));
+const CreatorCollabsPage = lazy(() => import("./features/creators/collabs/CreatorCollabsPage.jsx"));
+const CreatorCollabDetailPage = lazy(() => import("./features/creators/collabs/CreatorCollabDetailPage.jsx"));
 const InfluencerDashboardPage = lazy(() =>
   import("./pages/Influencer/InfluencerDashboardPage/InfluencerDashboardPage.jsx")
 );
@@ -739,6 +777,21 @@ export default function App() {
       >
         <Suspense fallback={null}>
         <Routes>
+          {/* Catalogul de cadouri al târgului: fără AppLayout (meniu și design propriu) */}
+          <Route path="/cadou" element={<CadouPage />} />
+          <Route path="/cadou/p/:id" element={<CadouPage />} />
+
+          {StorefrontPreviewPage ? (
+            <Route
+              path="/vendor/store-builder/site/:serviceId/*"
+              element={
+                <RequireVendor>
+                  <StorefrontPreviewPage />
+                </RequireVendor>
+              }
+            />
+          ) : null}
+
           {/* ================= PUBLIC / USER / VENDOR ================= */}
 
           <Route
@@ -1021,6 +1074,16 @@ export default function App() {
 <Route path="/influencer/creatori" element={<RequireInfluencer><CreatorsHomePage /></RequireInfluencer>} />
 <Route path="/influencer/creatori/configurare" element={<RequireInfluencer><CreatorOnboardingPage /></RequireInfluencer>} />
 <Route path="/influencer/creatori/oferte" element={<RequireInfluencer><CreatorOffersPage /></RequireInfluencer>} />
+{/* Artfest Creators 2a: cererile de colaborare primite */}
+<Route path="/influencer/creatori/colaborari" element={<RequireInfluencer><CreatorCollabsPage /></RequireInfluencer>} />
+<Route path="/influencer/creatori/colaborari/:id" element={<RequireInfluencer><CreatorCollabDetailPage /></RequireInfluencer>} />
+{/* Artfest Creators 1b: catalogul influencerilor aprobați, doar pentru vânzători */}
+<Route path="/vendor/influenceri" element={<RequireVendor><CreatorsCatalogPage /></RequireVendor>} />
+<Route path="/vendor/influenceri/:slug" element={<RequireVendor><CreatorCatalogProfilePage /></RequireVendor>} />
+{/* Artfest Creators 2a: colaborările vânzătorului (rutele statice au prioritate față de :slug) */}
+<Route path="/vendor/influenceri/colaborari" element={<RequireVendor><VendorCollabsPage /></RequireVendor>} />
+<Route path="/vendor/influenceri/colaborari/:id" element={<RequireVendor><VendorCollabDetailPage /></RequireVendor>} />
+<Route path="/vendor/influenceri/:slug/colaborare" element={<RequireVendor><ProposeCollabPage /></RequireVendor>} />
             <Route
               path="/verify-email"
               element={
@@ -1182,6 +1245,16 @@ export default function App() {
               }
             />
 
+            {/* aceleași pagini, pentru furnizorii existenți (din dashboard): doar vizualizare */}
+            <Route
+              path={EXPLORE_PATH}
+              element={
+                <RequireVendor>
+                  <OnboardingServices mode="explore" />
+                </RequireVendor>
+              }
+            />
+
             <Route
               path="/onboarding/details"
               element={
@@ -1292,6 +1365,18 @@ export default function App() {
               }
             />
 
+            {/* clienții cu cont ai magazinelor independente (Business) */}
+            <Route
+              path="/vendor/clienti"
+              element={
+                <RequireVendor>
+                  <VendorStoreCustomersPage />
+                </RequireVendor>
+              }
+            />
+            {/* documentele unui client de magazin independent, prin link primit pe email (fără cont Artfest) */}
+            <Route path="/documente-magazin" element={<StoreCustomerDocumentsPage />} />
+
             {/* Comenzi vendor */}
 
             <Route
@@ -1383,6 +1468,16 @@ export default function App() {
               „Design magazin” - prezentarea serviciilor de personalizare ale
               echipei Artfest (separate de abonamente; doar prezentare, fără editor).
             */}
+            {/* categoriile individuale ale magazinului (Pro / Business; pe Basic doar citire) */}
+            <Route
+              path="/vendor/categorii-magazin"
+              element={
+                <RequireVendor>
+                  <StoreCategoriesPage />
+                </RequireVendor>
+              }
+            />
+
             <Route
               path="/vendor/design-magazin"
               element={
@@ -1391,6 +1486,17 @@ export default function App() {
                 </RequireVendor>
               }
             />
+
+            {StoreBuilderPage ? (
+              <Route
+                path="/vendor/store-builder"
+                element={
+                  <RequireVendor>
+                    <StoreBuilderPage />
+                  </RequireVendor>
+                }
+              />
+            ) : null}
 
             <Route
               path="/categorii"
@@ -1524,6 +1630,21 @@ export default function App() {
               path="billing"
               element={
                 <AdminBillingToClientPage />
+              }
+            />
+
+            {/* abonații Pro/Business: plăți, domenii, discuții - doar ADMIN (backend: adminPlanServicesRoutes) */}
+            <Route path="vendor-subscriptions" element={<AdminVendorSubscriptionsPage />} />
+            <Route path="meetings" element={<AdminMeetingsPage />} />
+            <Route path="domains" element={<AdminDomainsPage />} />
+            {/* eligibilitatea marketplace per magazin - doar ADMIN (backend: adminMarketplaceRoutes) */}
+            <Route path="marketplace" element={<AdminMarketplacePage />} />
+
+            {/* consumul și costurile AI estimate + configurarea AI - doar ADMIN */}
+            <Route
+              path="ai-usage"
+              element={
+                <AdminAiUsagePage />
               }
             />
           </Route>

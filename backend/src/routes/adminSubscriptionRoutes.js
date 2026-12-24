@@ -1,12 +1,17 @@
 // src/routes/adminVendorPlans.routes.js
 import { Router } from "express";
-import Stripe from "stripe";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
 import { z } from "zod";
+import {
+  SubscriptionError,
+  cancelSubscription,
+  reactivateSubscription,
+  refreshVendorSubscription,
+} from "../payments/stripe.subscriptions.js";
+import { publicCommissionPolicy, resolveCommissionPolicy } from "../services/commissionPolicy.js";
 
 const router = Router();
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
 
 const sendError = (res, code, status = 400, extra = {}) =>
   res.status(status).json({ ok: false, error: code, message: code, ...extra });
@@ -30,24 +35,6 @@ function daysUntil(date) {
 
 function getMeta(obj) {
   return obj && typeof obj === "object" ? obj : {};
-}
-
-function mapStripeStatusToLocal(stripeStatus, cancelAtPeriodEnd) {
-  if (stripeStatus === "active") {
-    return cancelAtPeriodEnd ? "canceled_at_period_end" : "active";
-  }
-
-  if (stripeStatus === "trialing") {
-    return cancelAtPeriodEnd ? "canceled_at_period_end" : "active";
-  }
-
-  if (stripeStatus === "canceled") return "canceled";
-  if (stripeStatus === "past_due") return "past_due";
-  if (stripeStatus === "unpaid") return "unpaid";
-  if (stripeStatus === "incomplete") return "pending";
-  if (stripeStatus === "incomplete_expired") return "expired";
-
-  return "pending";
 }
 
 function getBillingState(sub, now = new Date()) {
@@ -330,11 +317,16 @@ router.get(
       };
     });
 
+    // politica de comision în vigoare (+ cea programată): sub politica unică procentul rândului de plan
+    // (commissionBps) rămâne doar pentru comenzile plasate înainte
+    const basicPlan = await prisma.subscriptionPlan.findUnique({ where: { code: "basic" }, select: { code: true, meta: true } });
+
     res.json({
       total,
       take,
       skip,
       items,
+      commissionPolicy: publicCommissionPolicy(resolveCommissionPolicy(basicPlan)),
       filters: {
         q: q || null,
         status: status || null,
@@ -395,6 +387,13 @@ router.patch(
       return sendError(res, "subscription_not_found", 404);
     }
 
+    // perioada unui abonament Stripe vine doar din plăți
+    if (target.stripeSubscriptionId) {
+      return sendError(res, "stripe_subscription_has_no_trial", 409, {
+        message: "Abonamentele plătite prin Stripe nu au perioadă gratuită.",
+      });
+    }
+
     const trialStartsAt = trialDays > 0 ? now : null;
     const trialEndsAt =
       trialDays > 0 ? new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000) : null;
@@ -427,22 +426,30 @@ router.patch(
   })
 );
 
-/**
- * POST /api/admin/vendors/:vendorId/subscription/stripe/sync
+/*
+ * POST /api/admin/vendors/:vendorId/subscription/stripe/{sync,cancel,resume}
+ * Aceleași funcții ca pentru vânzător: Stripe e modificat întâi, apoi starea se recitește din Stripe.
  */
+const STRIPE_ACTIONS = {
+  sync: refreshVendorSubscription,
+  cancel: cancelSubscription,
+  resume: reactivateSubscription,
+};
+
 router.post(
-  "/vendors/:vendorId/subscription/stripe/sync",
+  "/vendors/:vendorId/subscription/stripe/:action",
   authRequired,
   adminRequired,
   asyncHandler(async (req, res) => {
     const vendorId = String(req.params.vendorId || "");
+    const action = Object.hasOwn(STRIPE_ACTIONS, req.params.action) ? STRIPE_ACTIONS[req.params.action] : null;
+    if (!action) return sendError(res, "unknown_action", 404);
 
-    if (!vendorId) {
-      return sendError(res, "missing_vendor_id", 400);
-    }
-
-    if (!process.env.STRIPE_SECRET_KEY) {
-      return sendError(res, "stripe_missing_key", 500);
+    try {
+      await action({ vendorId });
+    } catch (error) {
+      if (!(error instanceof SubscriptionError)) throw error;
+      return sendError(res, error.code, error.status, { message: error.message });
     }
 
     const sub = await prisma.vendorSubscription.findFirst({
@@ -450,155 +457,8 @@ router.post(
       orderBy: { createdAt: "desc" },
       include: { plan: true },
     });
-
-    if (!sub) {
-      return sendError(res, "stripe_subscription_missing", 404);
-    }
-
-    const s = await stripe.subscriptions.retrieve(sub.stripeSubscriptionId);
-
-    const currentPeriodEnd = s.current_period_end
-      ? new Date(s.current_period_end * 1000)
-      : null;
-
-    const trialStart = s.trial_start ? new Date(s.trial_start * 1000) : null;
-    const trialEnd = s.trial_end ? new Date(s.trial_end * 1000) : null;
-    const localStatus = mapStripeStatusToLocal(s.status, !!s.cancel_at_period_end);
-
-    const updated = await prisma.vendorSubscription.update({
-      where: { id: sub.id },
-      data: {
-        status: localStatus,
-        endAt: currentPeriodEnd || trialEnd || sub.endAt,
-        trialStartsAt: trialStart,
-        trialEndsAt: trialEnd,
-        stripeCustomerId: typeof s.customer === "string" ? s.customer : sub.stripeCustomerId,
-        meta: {
-          ...getMeta(sub.meta),
-          stripeStatus: s.status,
-          cancelAtPeriodEnd: !!s.cancel_at_period_end,
-          currentPeriodStart: s.current_period_start
-            ? new Date(s.current_period_start * 1000).toISOString()
-            : null,
-          currentPeriodEnd: currentPeriodEnd?.toISOString?.() || null,
-          syncedAt: new Date().toISOString(),
-        },
-      },
-      include: { plan: true },
-    });
-
-    res.json({
-      ok: true,
-      subscription: publicSubscription(updated),
-    });
-  })
-);
-
-/**
- * POST /api/admin/vendors/:vendorId/subscription/stripe/cancel
- */
-router.post(
-  "/vendors/:vendorId/subscription/stripe/cancel",
-  authRequired,
-  adminRequired,
-  asyncHandler(async (req, res) => {
-    const vendorId = String(req.params.vendorId || "");
-
-    if (!vendorId) {
-      return sendError(res, "missing_vendor_id", 400);
-    }
-
-    if (!process.env.STRIPE_SECRET_KEY) {
-      return sendError(res, "stripe_missing_key", 500);
-    }
-
-    const sub = await prisma.vendorSubscription.findFirst({
-      where: { vendorId, stripeSubscriptionId: { not: null } },
-      orderBy: { createdAt: "desc" },
-      include: { plan: true },
-    });
-
-    if (!sub) {
-      return sendError(res, "stripe_subscription_missing", 404);
-    }
-
-    const s = await stripe.subscriptions.update(sub.stripeSubscriptionId, {
-      cancel_at_period_end: true,
-    });
-
-    const updated = await prisma.vendorSubscription.update({
-      where: { id: sub.id },
-      data: {
-        status: "canceled_at_period_end",
-        meta: {
-          ...getMeta(sub.meta),
-          cancelAtPeriodEnd: true,
-          stripeStatus: s.status,
-          adminCanceledAtPeriodEndAt: new Date().toISOString(),
-        },
-      },
-      include: { plan: true },
-    });
-
-    res.json({
-      ok: true,
-      subscription: publicSubscription(updated),
-    });
-  })
-);
-
-/**
- * POST /api/admin/vendors/:vendorId/subscription/stripe/resume
- */
-router.post(
-  "/vendors/:vendorId/subscription/stripe/resume",
-  authRequired,
-  adminRequired,
-  asyncHandler(async (req, res) => {
-    const vendorId = String(req.params.vendorId || "");
-
-    if (!vendorId) {
-      return sendError(res, "missing_vendor_id", 400);
-    }
-
-    if (!process.env.STRIPE_SECRET_KEY) {
-      return sendError(res, "stripe_missing_key", 500);
-    }
-
-    const sub = await prisma.vendorSubscription.findFirst({
-      where: { vendorId, stripeSubscriptionId: { not: null } },
-      orderBy: { createdAt: "desc" },
-      include: { plan: true },
-    });
-
-    if (!sub) {
-      return sendError(res, "stripe_subscription_missing", 404);
-    }
-
-    const s = await stripe.subscriptions.update(sub.stripeSubscriptionId, {
-      cancel_at_period_end: false,
-    });
-
-    const localStatus = mapStripeStatusToLocal(s.status, false);
-
-    const updated = await prisma.vendorSubscription.update({
-      where: { id: sub.id },
-      data: {
-        status: localStatus,
-        meta: {
-          ...getMeta(sub.meta),
-          cancelAtPeriodEnd: false,
-          stripeStatus: s.status,
-          adminResumedAt: new Date().toISOString(),
-        },
-      },
-      include: { plan: true },
-    });
-
-    res.json({
-      ok: true,
-      subscription: publicSubscription(updated),
-    });
+    if (!sub) return sendError(res, "stripe_subscription_missing", 404);
+    return res.json({ ok: true, subscription: publicSubscription(sub) });
   })
 );
 

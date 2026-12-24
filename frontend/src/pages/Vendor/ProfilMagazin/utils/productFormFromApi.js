@@ -6,6 +6,8 @@
 
 import { shippingFormFromProduct } from "../../../../utils/productShippingForm.js";
 
+const schemaList = (value) => (Array.isArray(value) ? value : Array.isArray(value?.fields) ? value.fields : []);
+
 export function productFormFromApi(full) {
   return {
     id: full.id || full._id || "",
@@ -84,9 +86,10 @@ export function productFormFromApi(full) {
 
     orderMode: full.orderMode || "READY_TO_BUY",
 
-    optionsSchema: Array.isArray(full.optionsSchema) ? full.optionsSchema : [],
-    customSchema: Array.isArray(full.customSchema) ? full.customSchema : [],
+    // forma veche { fields: [...] } e citită la fel ca în pagina produsului (nu apare goală la editare)
+    optionsSchema: schemaList(full.optionsSchema),
+    customSchema: schemaList(full.customSchema),
     repeatedGroups: Array.isArray(full.repeatedGroups) ? full.repeatedGroups : [],
-    quoteSchema: Array.isArray(full.quoteSchema) ? full.quoteSchema : [],
+    quoteSchema: schemaList(full.quoteSchema),
   };
 }

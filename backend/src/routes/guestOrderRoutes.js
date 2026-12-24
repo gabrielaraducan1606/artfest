@@ -11,7 +11,8 @@ import {
   createPaymentForOrder,
 } from "../payments/orchestrator.js";
 import { CardPaymentUnavailableError } from "../payments/vendorStripeStatus.js";
-import { isCardPaymentExpiredOrder } from "../services/cardPaymentExpiry.js";
+import { cardPaymentDeadline, isCardPaymentExpiredOrder } from "../services/cardPaymentExpiry.js";
+import { customerRefundStatus } from "../services/orderPaymentBlock.js";
 import {
   DEPOSIT_BLOCK_MESSAGES,
   DepositPaymentBlockedError,
@@ -19,6 +20,10 @@ import {
 } from "../payments/depositGuards.js";
 import { verifyGuestPaymentAccessToken } from "../lib/guestPaymentAccessToken.js";
 import { verifyGuestOrderAccessToken } from "../lib/guestOrderAccessToken.js";
+import { findClientInvoice, listClientInvoicesForOrder, sendClientInvoicePdf } from "../services/vendorClientInvoices.js";
+import { invoiceDocumentBuffer } from "../services/invoicing/vendorInvoicing.js";
+import { renderInvoiceHtml } from "../lib/invoiceHtmlTemplate.js";
+import { htmlToPdfBuffer } from "../lib/htmlToPdf.js";
 
 const router = Router();
 
@@ -286,6 +291,11 @@ function computeGuestOrderPaymentState(
     paid:
       isPaid,
     canRetryPayment,
+    // termenul de plată afișat clientului: doar când regula de expirare e activă (null în DRY_RUN / inactivă)
+    paymentDeadline:
+      canRetryPayment
+        ? cardPaymentDeadline(order)?.toISOString() || null
+        : null,
   };
 }
 
@@ -868,6 +878,29 @@ async function resolveGuestOrderAccess({
    /api/guest/orders/ORDER_ID?depositToken=...
 ========================================================= */
 
+/* =========================================================
+   GET /api/guest/orders/:id/invoices/:invoiceId/pdf?token=...  (sau ?orderToken=...)
+   Factura EMISĂ a furnizorului, pentru comenzile fără cont (marketplace și domeniul propriu): același acces
+   ca la vizualizarea comenzii (codul de acces al comenzii / tokenul din email). Doar facturile comenzii
+   autorizate; ciornele nu sunt accesibile. Tokenurile de plată / avans nu dau acces la documente.
+========================================================= */
+router.get("/:id/invoices/:invoiceId/pdf", async (req, res) => {
+  try {
+    const access = await resolveGuestOrderAccess({
+      orderReference: String(req.params.id || "").trim(),
+      token: String(req.query.token || "").trim(),
+      orderToken: String(req.query.orderToken || "").trim(),
+    });
+    if (!access?.order) return res.status(404).json({ error: "invoice_not_found" });
+    const invoice = await findClientInvoice({ invoiceId: req.params.invoiceId, orderId: access.order.id });
+    if (!invoice) return res.status(404).json({ error: "invoice_not_found" });
+    await sendClientInvoicePdf(res, invoice, { render: renderInvoiceHtml, toPdf: htmlToPdfBuffer, documentOf: (inv) => invoiceDocumentBuffer({ invoice: inv }) });
+  } catch (error) {
+    console.error("GET /api/guest/orders/:id/invoices/:invoiceId/pdf FAILED:", error?.message);
+    res.status(500).json({ error: "invoice_pdf_failed" });
+  }
+});
+
 router.get(
   "/:id",
 
@@ -1298,6 +1331,15 @@ router.get(
           ) ||
         null;
 
+      // facturile EMISE ale comenzii (descărcare cu același acces: token / orderToken)
+      const invoices = (await Promise.resolve().then(() => listClientInvoicesForOrder({ orderId: order.id })).catch(() => [])).map((inv) => ({
+        id: inv.id,
+        label: [inv.series, inv.number].filter(Boolean).join(" "),
+        issueDate: inv.issueDate,
+        total: Number(inv.totalGross),
+        currency: inv.currency,
+      }));
+
       /*
        * =====================================================
        * RESPONSE
@@ -1307,6 +1349,8 @@ router.get(
       return res.json({
         id:
           order.id,
+
+        invoices,
 
         orderNumber:
           order.orderNumber ||
@@ -1346,6 +1390,10 @@ router.get(
           paymentState
             .canRetryPayment,
 
+        paymentDeadline:
+          paymentState
+            .paymentDeadline,
+
         // anulată automat: plata cu cardul nu a fost finalizată la termen
         cardPaymentExpired:
           isCardPaymentExpiredOrder(
@@ -1355,6 +1403,13 @@ router.get(
         paidAt:
           order.paidAt ||
           null,
+
+        // rambursarea plății cu cardul: SUCCEEDED | PENDING | REVIEW | null
+        refundStatus:
+          await customerRefundStatus(
+            prisma,
+            order
+          ),
 
         stripeCheckoutSessionId:
           order

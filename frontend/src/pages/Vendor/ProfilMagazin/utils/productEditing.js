@@ -19,6 +19,7 @@
 import { api } from "../../../../lib/api";
 import { uploadProductImageWithRetry } from "../../../../lib/productImages/uploadProductImage.js";
 import { buildProductPayload } from "./productPayload";
+import { buildProductEditPayload } from "./productEditPayload.js";
 import { extractCode, extractHttpStatus } from "./activationErrors";
 import { showContactInfoFix } from "../../../../components/AIAssistant/contactInfo/contactInfoFixToast.jsx";
 import { PRODUCT_SAVED_IN_REVIEW, isModerationQueued, productSaveErrorText } from "../../../../lib/productCreateRequest.js";
@@ -39,11 +40,18 @@ export function uploadProductFile(file) {
   return uploadProductImageWithRetry(file);
 }
 
-export async function updateVendorProduct(id, form) {
-  return api(`/api/vendors/products/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    body: buildProductPayload(form),
-  });
+/*
+ * Salvarea la editare. Cu formularul ORIGINAL (cum a fost încărcat) se trimit doar câmpurile
+ * modificate efectiv: câmpurile neatinse - inclusiv cele din „Informații suplimentare”,
+ * variantele, personalizarea și GPSR - rămân exact cum sunt pe server. Nimic modificat ->
+ * nicio scriere (produsul se recitește). Fără original (apeluri vechi): payload complet.
+ */
+export async function updateVendorProduct(id, form, originalForm = null) {
+  const url = `/api/vendors/products/${encodeURIComponent(id)}`;
+  if (!originalForm) return api(url, { method: "PUT", body: buildProductPayload(form) });
+  const { payload, unchanged } = buildProductEditPayload(originalForm, form);
+  if (unchanged) return api(url, { method: "GET" });
+  return api(url, { method: "PUT", body: payload });
 }
 
 export function dispatchProductSaved(saved, { isEdit, shopId = null }) {

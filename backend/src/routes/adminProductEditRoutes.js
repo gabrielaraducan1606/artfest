@@ -2,6 +2,19 @@
 
 import { Router } from "express";
 import { prisma } from "../db.js";
+import { marketplaceCategoryRequired } from "../lib/marketplaceVisibility.js";
+import {
+  ADMIN_STORE_CATEGORY_RIGHTS,
+  StoreCategoryError,
+  createStoreCategory,
+  deleteStoreCategory,
+  getProductStoreCategories,
+  listStoreCategories,
+  reorderStoreCategories,
+  setProductStoreCategories,
+  storeVendorIdForAdmin,
+  updateStoreCategory,
+} from "../services/storeCategories/storeCategoryService.js";
 import { queueFeedTitleRefresh } from "../services/feedTitleService.js";
 
 import {
@@ -411,8 +424,9 @@ router.patch(
             body.category
           );
 
-        // categoria PRINCIPALĂ e obligatorie și la editare
-        if (!nextCategory) {
+        // categoria PRINCIPALĂ e obligatorie și la editare - aceeași regulă ca la vânzător: opțională doar
+        // pentru magazinele exclusiv independente (INDEPENDENT_ONLY); ELIGIBLE și PENDING_REVIEW o cer
+        if (!nextCategory && marketplaceCategoryRequired(existing.service)) {
           return res.status(400).json({
             error: "category_required",
             message:
@@ -423,6 +437,7 @@ router.patch(
         // o categorie NOUĂ trebuie să fie din catalog (cea existentă,
         // chiar legacy, poate fi retrimisă neschimbată)
         if (
+          nextCategory &&
           nextCategory !== existing.category &&
           !CATEGORY_SET.has(nextCategory)
         ) {
@@ -431,8 +446,11 @@ router.patch(
           });
         }
 
-        data.category =
-          nextCategory;
+        // produs independent fără categorie, retrimis fără categorie: nimic de scris (fără modificări implicite)
+        if (nextCategory || existing.category) {
+          data.category =
+            nextCategory;
+        }
       }
 
       /* =================================================
@@ -1247,5 +1265,68 @@ if (
     }
   }
 );
+
+/* =========================================================
+   Categorii individuale ale magazinului (vizualizare / corectură Admin)
+   Doar legăturile produs - categorie din ACELAȘI magazin; produsul
+   (categoria Artfest, stocul, moderarea) rămâne neatins. Fără drept de
+   plan: Adminul poate corecta și configurația păstrată a unui magazin Basic.
+========================================================= */
+
+const storeCategoryError = (res, error, label) => {
+  if (error instanceof StoreCategoryError) {
+    const { status, code, message, ...extra } = error;
+    return res.status(status).json({ error: code, message, ...extra });
+  }
+  console.error(label, error?.message || error);
+  return res.status(500).json({ error: "internal_error" });
+};
+
+// Administrarea categoriilor individuale ale unui magazin, din Admin (corectură, fără drept de plan).
+const adminStoreCategory = (run, status = 200) => async (req, res) => {
+  try {
+    const vendorId = await storeVendorIdForAdmin(prisma, req.params.serviceId);
+    // imaginea: doar fișiere încărcate de Adminul care salvează (sau valoarea deja salvată)
+    const ctx = { vendorId, serviceId: req.params.serviceId, rights: ADMIN_STORE_CATEGORY_RIGHTS, uploaderId: req.user?.sub || null };
+    return res.status(status).json(await run(ctx, req));
+  } catch (error) {
+    return storeCategoryError(res, error, `${req.method} /admin/store-categories`);
+  }
+};
+router.get("/store-categories/stores/:serviceId", adminStoreCategory((ctx) => listStoreCategories(ctx)));
+router.post(
+  "/store-categories/stores/:serviceId",
+  adminStoreCategory((ctx, req) => createStoreCategory({ ...ctx, body: req.body || {} }).then((item) => ({ item })), 201)
+);
+router.patch(
+  "/store-categories/stores/:serviceId/:categoryId",
+  adminStoreCategory((ctx, req) => updateStoreCategory({ ...ctx, categoryId: req.params.categoryId, body: req.body || {} }).then((item) => ({ item })))
+);
+router.delete(
+  "/store-categories/stores/:serviceId/:categoryId",
+  adminStoreCategory((ctx, req) => deleteStoreCategory({ ...ctx, categoryId: req.params.categoryId }))
+);
+router.post(
+  "/store-categories/stores/:serviceId/reorder",
+  adminStoreCategory((ctx, req) => reorderStoreCategories({ ...ctx, body: req.body || {} }))
+);
+
+router.get("/products/:id/store-categories", async (req, res) => {
+  try {
+    return res.json(await getProductStoreCategories({ productId: req.params.id, actor: { admin: true } }));
+  } catch (error) {
+    return storeCategoryError(res, error, "GET /admin/products/:id/store-categories");
+  }
+});
+
+router.put("/products/:id/store-categories", async (req, res) => {
+  try {
+    return res.json(
+      await setProductStoreCategories({ productId: req.params.id, categoryIds: req.body?.storeCategoryIds, actor: { admin: true } })
+    );
+  } catch (error) {
+    return storeCategoryError(res, error, "PUT /admin/products/:id/store-categories");
+  }
+});
 
 export default router;

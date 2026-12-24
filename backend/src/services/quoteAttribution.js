@@ -48,6 +48,7 @@ export function buildQuoteAttributionSnapshot({
   vendorCollectionAttribution = null,
   vendorCollectionProductWasMember = false,
   effectiveVendorAttribution = null,
+  ownOrder,
 } = {}) {
   const capturedAt = new Date().toISOString();
 
@@ -55,6 +56,10 @@ export function buildQuoteAttributionSnapshot({
     version: QUOTE_ATTRIBUTION_SNAPSHOT_VERSION,
     capturedAt,
     source: QUOTE_ATTRIBUTION_SNAPSHOT_SOURCE,
+
+    // prezent (chiar null) doar la cererile create cu regulile noi (services/ownAttribution.js);
+    // cererile mai vechi se finalizează cu regulile de la data lor
+    ...(ownOrder === undefined ? {} : { ownOrder }),
 
     influencer: influencerAttribution
       ? {

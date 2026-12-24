@@ -123,6 +123,7 @@ export default function useStoreOwnerData({
               "Magazin fără nume",
             isActive: !!(s?.isActive && s?.status === "ACTIVE"),
             status: s?.status || "DRAFT",
+            marketplaceStatus: s?.marketplaceStatus || null,
           }))
           .filter((s) => !!s.slug || !!s.id);
 

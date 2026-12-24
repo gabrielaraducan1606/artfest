@@ -1,3 +1,4 @@
+import { ProductLimitError, createProductWithinLimit, productLimitErrorBody } from "../services/productLimits.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { isHeldPrivate, requestsVisibility } from "../services/productReviewRequest.js";
@@ -1079,7 +1080,12 @@ router.post("/store/:slug/products", async (req, res) => {
 
   if (avail.error) return error(res, avail.error, 400);
 
-  const created = await prisma.product.create({
+  let created;
+  try {
+  created = await createProductWithinLimit({
+    db: prisma,
+    serviceId: profile.serviceId,
+    create: (tx) => tx.product.create({
     data: {
       serviceId: profile.serviceId,
       title: title.trim(),
@@ -1097,7 +1103,12 @@ router.post("/store/:slug/products", async (req, res) => {
       nextShipDate: avail.nextShipDate,
       acceptsCustom: !!acceptsCustom,
     },
+  }),
   });
+  } catch (limitError) {
+    if (limitError instanceof ProductLimitError) return res.status(402).json(productLimitErrorBody(limitError.info));
+    throw limitError;
+  }
 
   res.json({
     id: created.id,

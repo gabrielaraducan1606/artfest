@@ -8,6 +8,18 @@ import MultiCategoryNewsBanner from "./MultiCategoryNewsBanner";
 
 const ADDITIONAL_CATEGORIES_INPUT_ID =
   "product-additional-categories";
+
+// câmpurile opționale din „Informații suplimentare” (doar pentru numărare; datele rămân în formular)
+export const EXTRA_INFO_FIELDS = Object.freeze([
+  "materialMain",
+  "technique",
+  "color",
+  "styleTags",
+  "occasionTags",
+  "dimensions",
+  "careInstructions",
+  "specialNotes",
+]);
 import { normalizeAdditionalCategoryKeys } from "../../../../../../utils/additionalCategories.js";
 import { filterCategoryOptions } from "../../../../../../utils/categorySearch.js";
 
@@ -26,6 +38,13 @@ export default function ProductDetailsSection({
 }) {
   const aiPrimary =
     form.aiSuggestedCategory || "";
+
+  // „Informații suplimentare”: închisă implicit; câte câmpuri opționale au deja valori
+  const extraFilled = EXTRA_INFO_FIELDS.filter(
+    (key) => String(form[key] ?? "").trim() !== ""
+  ).length;
+  const [extraInfoOpen, setExtraInfoOpen] =
+    useState(false);
 
   // căutarea filtrează DOAR lista afișată; categoria aleasă rămâne în
   // formular (și în listă) când căutarea se schimbă sau se șterge
@@ -454,178 +473,202 @@ export default function ProductDetailsSection({
       </div>
 
       {/* =========================
-          CARACTERISTICI
+          INFORMAȚII SUPLIMENTARE (pliabile)
+          Câmpurile opționale (materiale, tehnici, culoare, stil, ocazii, dimensiuni,
+          întreținere, note) stau aici. Valorile existente se încarcă și se păstrează
+          chiar dacă secțiunea e închisă; verificarea de publicare o deschide singură
+          când trimite vânzătorul la un câmp de aici.
       ========================== */}
 
-      <div className={styles.fieldGroup}>
-        <strong
-          className={
-            styles.orderConfigTitle
-          }
-        >
-          Caracteristicile produsului
-        </strong>
+      <details
+        className={styles.extraInfo}
+        id="product-extra-info"
+        open={extraInfoOpen}
+        onToggle={(event) => setExtraInfoOpen(event.currentTarget.open)}
+      >
+        <summary className={styles.extraInfoSummary}>
+          <span>Informații suplimentare</span>
+          <small className={styles.extraInfoMeta}>
+            {extraFilled
+              ? `${extraFilled} completate · materiale, tehnici, stil, ocazii, dimensiuni, îngrijire`
+              : "Opțional · materiale, tehnici, stil, ocazii, dimensiuni, îngrijire"}
+          </small>
+        </summary>
 
-        <SingleTagComboField
-          id="product-material"
-          label="Material principal"
-          value={
-            form.materialMain || ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              materialMain: val,
-            }))
-          }
-          options={materialOptions}
-          placeholder="ex: lemn de pin, ceramică, bumbac organic"
-          note="Poți alege un material din sugestii sau poți scrie exact materialul folosit."
-        />
+        {/* =========================
+            CARACTERISTICI
+        ========================== */}
 
-        <SingleTagComboField
-          id="product-technique"
-          label="Tehnică / cum este lucrat"
-          value={
-            form.technique || ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              technique: val,
-            }))
-          }
-          options={techniqueOptions}
-          placeholder="ex: pictat manual, croșetat, turnat în matriță"
-          note="Poți selecta o tehnică din sugestii sau poți descrie liber metoda ta."
-        />
+        <div className={styles.fieldGroup}>
+          <strong
+            className={
+              styles.orderConfigTitle
+            }
+          >
+            Caracteristicile produsului
+          </strong>
 
-        <SingleTagComboField
-          id="product-color"
-          label="Culoare principală"
-          value={
-            form.color || ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              color: val,
-            }))
-          }
-          options={colorOptions}
-          useOptionKeyAsValue={true}
-          placeholder="ex: alb, verde salvie, roz pudră"
-          note="Poți alege o culoare din sugestii sau poți scrie exact nuanța."
-        />
+          <SingleTagComboField
+            id="product-material"
+            label="Material principal"
+            value={
+              form.materialMain || ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                materialMain: val,
+              }))
+            }
+            options={materialOptions}
+            placeholder="ex: lemn de pin, ceramică, bumbac organic"
+            note="Poți alege un material din sugestii sau poți scrie exact materialul folosit."
+          />
 
-        <TagComboField
-          id="product-style-tags"
-          label="Stil"
-          value={
-            form.styleTags || ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              styleTags: val,
-            }))
-          }
-          options={styleOptions}
-          placeholder="ex: rustic, boho, minimalist"
-        />
-      </div>
+          <SingleTagComboField
+            id="product-technique"
+            label="Tehnică / cum este lucrat"
+            value={
+              form.technique || ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                technique: val,
+              }))
+            }
+            options={techniqueOptions}
+            placeholder="ex: pictat manual, croșetat, turnat în matriță"
+            note="Poți selecta o tehnică din sugestii sau poți descrie liber metoda ta."
+          />
 
-      {/* =========================
-          INFORMAȚII SUPLIMENTARE
-      ========================== */}
+          <SingleTagComboField
+            id="product-color"
+            label="Culoare principală"
+            value={
+              form.color || ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                color: val,
+              }))
+            }
+            options={colorOptions}
+            useOptionKeyAsValue={true}
+            placeholder="ex: alb, verde salvie, roz pudră"
+            note="Poți alege o culoare din sugestii sau poți scrie exact nuanța."
+          />
 
-      <div className={styles.fieldGroup}>
-        <strong
-          className={
-            styles.orderConfigTitle
-          }
-        >
-          Informații suplimentare
-        </strong>
-
-        <TagComboField
-          id="product-occasion-tags"
-          label="Ocazii"
-          value={
-            form.occasionTags || ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              occasionTags: val,
-            }))
-          }
-          options={occasionOptions}
-          placeholder="ex: cadou casă nouă, zi de naștere"
-        />
-
-        <label
-          className={styles.label}
-          htmlFor="product-dimensions"
-        >
-          Dimensiuni
-        </label>
-
-        <input
-          id="product-dimensions"
-          className={styles.input}
-          value={
-            form.dimensions || ""
-          }
-          onChange={updateField(
-            "dimensions"
-          )}
-          placeholder="ex: 20 x 30 cm"
-        />
-
-        <div className={styles.tip}>
-          Dimensiunile produsului, afișate clienților. Datele coletului pentru
-          transport se completează la „Livrare și colet”.
+          <TagComboField
+            id="product-style-tags"
+            label="Stil"
+            value={
+              form.styleTags || ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                styleTags: val,
+              }))
+            }
+            options={styleOptions}
+            placeholder="ex: rustic, boho, minimalist"
+          />
         </div>
 
-        <TagComboField
-          id="product-care-instructions"
-          label="Instrucțiuni de îngrijire"
-          value={
-            form.careInstructions ||
-            ""
-          }
-          onChange={(val) =>
-            setForm((s) => ({
-              ...s,
-              careInstructions:
-                val,
-            }))
-          }
-          options={careOptions}
-          placeholder="ex: șterge ușor cu o cârpă umedă"
-        />
+        {/* =========================
+            INFORMAȚII SUPLIMENTARE
+        ========================== */}
 
-        <label
-          className={styles.label}
-          htmlFor="product-notes"
-        >
-          Note speciale
-        </label>
+        <div className={styles.fieldGroup}>
+          <strong
+            className={
+              styles.orderConfigTitle
+            }
+          >
+            Ocazii, dimensiuni și îngrijire
+          </strong>
 
-        <textarea
-          id="product-notes"
-          className={styles.textarea}
-          value={
-            form.specialNotes || ""
-          }
-          onChange={updateField(
-            "specialNotes"
-          )}
-          rows={3}
-          placeholder="ex: fiecare piesă este unică, pot apărea mici variații față de fotografie"
-        />
-      </div>
+          <TagComboField
+            id="product-occasion-tags"
+            label="Ocazii"
+            value={
+              form.occasionTags || ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                occasionTags: val,
+              }))
+            }
+            options={occasionOptions}
+            placeholder="ex: cadou casă nouă, zi de naștere"
+          />
+
+          <label
+            className={styles.label}
+            htmlFor="product-dimensions"
+          >
+            Dimensiuni
+          </label>
+
+          <input
+            id="product-dimensions"
+            className={styles.input}
+            value={
+              form.dimensions || ""
+            }
+            onChange={updateField(
+              "dimensions"
+            )}
+            placeholder="ex: 20 x 30 cm"
+          />
+
+          <div className={styles.tip}>
+            Dimensiunile produsului, afișate clienților. Datele coletului pentru
+            transport se completează la „Livrare și colet”.
+          </div>
+
+          <TagComboField
+            id="product-care-instructions"
+            label="Instrucțiuni de îngrijire"
+            value={
+              form.careInstructions ||
+              ""
+            }
+            onChange={(val) =>
+              setForm((s) => ({
+                ...s,
+                careInstructions:
+                  val,
+              }))
+            }
+            options={careOptions}
+            placeholder="ex: șterge ușor cu o cârpă umedă"
+          />
+
+          <label
+            className={styles.label}
+            htmlFor="product-notes"
+          >
+            Note speciale
+          </label>
+
+          <textarea
+            id="product-notes"
+            className={styles.textarea}
+            value={
+              form.specialNotes || ""
+            }
+            onChange={updateField(
+              "specialNotes"
+            )}
+            rows={3}
+            placeholder="ex: fiecare piesă este unică, pot apărea mici variații față de fotografie"
+          />
+        </div>
+      </details>
     </>
   );
 }

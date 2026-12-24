@@ -177,7 +177,7 @@ function makeModel(name, rows) {
       return r ? withIncludes(name, { ...r }, include || select) : null;
     },
     count: async ({ where } = {}) => rows.filter((r) => matchesWhere(r, where)).length,
-    create: async ({ data }) => {
+    create: async ({ data, include }) => {
       const row = { id: data.id || nextId(name), createdAt: new Date(), updatedAt: new Date(), ...stripRelations(data) };
       if (name === "shipment" && Array.isArray(data.items?.create)) {
         currentTables.shipmentItem = currentTables.shipmentItem || [];
@@ -186,7 +186,7 @@ function makeModel(name, rows) {
       // default-ul Prisma Shipment.direction = OUTBOUND
       if (name === "shipment" && row.direction === undefined) row.direction = "OUTBOUND";
       rows.push(row);
-      return { ...row };
+      return withIncludes(name, { ...row }, include);
     },
     createMany: async ({ data }) => {
       for (const d of data) rows.push({ id: d.id || nextId(name), createdAt: new Date(), ...stripRelations(d) });

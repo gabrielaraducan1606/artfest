@@ -1,4 +1,5 @@
 // backend/src/routes/stores.js
+import { isServiceInMarketplace } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
@@ -20,7 +21,7 @@ router.get("/:serviceId/followers-count", async (req, res) => {
       select: { id: true },
     });
 
-    if (!service) {
+    if (!service || !(await isServiceInMarketplace(prisma, service.id))) {
       return res.status(404).json({ ok: false, error: "store_not_found" });
     }
 
@@ -100,7 +101,8 @@ router.post("/:serviceId/follow", authRequired, async (req, res) => {
       },
     });
 
-    if (!service) {
+    // urmărire nouă doar pentru magazine din marketplace (dezabonarea rămâne mereu posibilă)
+    if (!service || !(await isServiceInMarketplace(prisma, service.id))) {
       return res.status(404).json({ ok: false, error: "store_not_found" });
     }
 

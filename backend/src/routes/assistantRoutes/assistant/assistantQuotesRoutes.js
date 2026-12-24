@@ -1,5 +1,7 @@
 // backend/src/routes/assistant/assistantQuotesRoutes.js
 
+import { SALES_CHANNELS, orderSalesChannelData } from "../../../lib/salesChannel.js";
+import { marketplaceEligibleClause } from "../../../lib/marketplaceVisibility.js";
 import { Router } from "express";
 
 import { prisma } from "../../../db.js";
@@ -27,6 +29,17 @@ import {
 import {
   createPaymentForOrder,
 } from "../../../payments/orchestrator.js";
+import {
+  applyOwnOrder,
+  loadOwnAttributions,
+  promoterForOwnOrder,
+  withoutOwnVendor,
+} from "../../../services/ownAttribution.js";
+import {
+  buildCommissionSnapshot,
+  loadCommissionTerms,
+  saveCommissionSnapshots,
+} from "../../../services/commissionSnapshot.js";
 
 import {
   isVendorStripeReady,
@@ -481,6 +494,8 @@ router.post(
 
                 isHidden:
                   false,
+                // cerere de ofertă din marketplace: doar produsele magazinelor eligibile
+                service: { is: { ...marketplaceEligibleClause() } },
               },
 
               select: {
@@ -744,6 +759,7 @@ router.post(
         referralCodes,
         influencerReferralCode,
         influencerCollectionReferralCode,
+        influencerCollectionReferralAt: req.body?.influencerCollectionReferralAt,
         vendorReferralCode,
         influencerToken: influencerAttribution,
         vendorToken: vendorReferralAttribution,
@@ -804,7 +820,22 @@ router.post(
             vendorCollectionProductWasMember,
         });
 
+      const ownAttributionFor = await loadOwnAttributions({
+        req,
+        userId,
+        vendorIds: [resolvedVendorId],
+        referralCodes,
+        artfestAdAt: req.body?.artfestAdAt,
+      });
+
       const attributionSnapshot = buildQuoteAttributionSnapshot({
+        ownOrder: ownAttributionFor
+          ? ownAttributionFor({
+              vendorId: resolvedVendorId,
+              serviceId: resolvedServiceId,
+              influencerAt: influencerAttributionResolved ? requestReferrals.influencerAt : null,
+            })
+          : undefined,
         influencerAttribution: influencerAttributionResolved,
         vendorReferralAttribution: vendorReferralAttributionResolved,
         vendorCollectionAttribution: vendorCollectionAttributionResolved,
@@ -3237,15 +3268,24 @@ router.post(
       const buyerSelf = await resolveBuyerSelfIdentity({ userId });
       const selfOpts = { self: buyerSelf, shipmentVendorId: quote.vendorId };
 
-      const shipmentPromoter = resolveShipmentPromoter({
+      // undefined = cerere creată cu regulile vechi
+      const ownOrder = quote.requestData?.attributionSnapshot?.ownOrder;
+
+      const vendorCandidate = (attribution) => {
+        const allowed = withoutSelfReferral(attribution, { ...selfOpts, kind: "vendor" });
+        return ownOrder === undefined ? allowed : withoutOwnVendor(allowed, quote.vendorId);
+      };
+
+      const promoterCandidate = resolveShipmentPromoter({
         shipmentWonByDiscountCode,
         shipmentEligibleForVendorAttributionByDiscountCode,
         shipmentEligibleForInfluencerByDiscountCode,
         discountCodeInfluencerAttribution: withoutSelfReferral(discountCodeInfluencerAttribution, { ...selfOpts, kind: "influencer" }),
-        discountCodeVendorAttribution: withoutSelfReferral(discountCodeVendorAttribution, { ...selfOpts, kind: "vendor" }),
+        discountCodeVendorAttribution: vendorCandidate(discountCodeVendorAttribution),
         refInfluencerAttribution: withoutSelfReferral(refInfluencerAttribution, { ...selfOpts, kind: "influencer" }),
-        refVendorAttribution: withoutSelfReferral(refVendorAttribution, { ...selfOpts, kind: "vendor" }),
+        refVendorAttribution: vendorCandidate(refVendorAttribution),
       });
+      const shipmentPromoter = promoterForOwnOrder(promoterCandidate, ownOrder);
 
       /*
        * VendorCollection PER ITEM: snapshot-ul se scrie doar dacă a câștigat
@@ -3257,13 +3297,18 @@ router.post(
         Boolean(refVendorAttribution) &&
         shipmentPromoter.vendor === refVendorAttribution;
 
-      const shipmentAttributionFields = buildShipmentAttributionFields({
+      // procentul se fixează la acceptarea ofertei (= plasarea comenzii), nu la cerere
+      const commissionTerms = (await loadCommissionTerms([quote.vendorId]))(quote.vendorId);
+
+      const promoterFields = buildShipmentAttributionFields({
+        ownOrdersBps: commissionTerms.ownOrdersBps,
         promoter: shipmentPromoter,
         shipmentVendorId: quote.vendorId,
         discountCodeScope:
           discountCodeValidationForAccept?.discountCode?.scope || null,
         discountCodeCollectionSlug: discountCodeCollectionSlugForOffer,
       });
+      const shipmentAttributionFields = applyOwnOrder(promoterFields, ownOrder, commissionTerms.ownOrdersBps);
 
       /*
        * =====================================================
@@ -3584,6 +3629,8 @@ router.post(
             const order =
               await tx.order.create({
                 data: {
+                  // oferta acceptată în marketplace (cerere de ofertă Artfest)
+                  ...orderSalesChannelData(SALES_CHANNELS.MARKETPLACE),
                   orderNumber:
                     generateOrderNumber(),
 
@@ -3762,6 +3809,20 @@ router.post(
                     true,
                 },
               });
+
+            await saveCommissionSnapshots(tx, [
+              buildCommissionSnapshot({
+                salesChannel: SALES_CHANNELS.MARKETPLACE,
+                shipment,
+                items: shipment.items,
+                currency,
+                terms: commissionTerms,
+                ownOrder,
+                ownSaleByDiscountCode:
+                  Boolean(discountCodeVendorAttribution) &&
+                  shipmentPromoter?.vendor === discountCodeVendorAttribution,
+              }),
+            ]);
 
             /*
              * =================================================

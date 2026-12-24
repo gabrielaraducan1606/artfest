@@ -24,3 +24,21 @@ export function orderStatusDisplay(order, { label, help }) {
     ? { label: CARD_PAYMENT_EXPIRED_LABEL, help: CARD_PAYMENT_EXPIRED_MESSAGE }
     : { label, help };
 }
+
+/**
+ * Termenul de plată al unei comenzi CARD neplătite (backend: `paymentDeadline` / `payUntil`), doar când
+ * regula de expirare e activă. Fără termen (regulă inactivă / DRY_RUN) -> null: nu promitem un termen
+ * care nu se aplică.
+ */
+export function paymentDeadlineText(iso) {
+  const date = iso ? new Date(iso) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  const when = new Intl.DateTimeFormat("ro-RO", {
+    day: "numeric",
+    month: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Europe/Bucharest",
+  }).format(date);
+  return `Poți achita comanda până la ${when}. După acest termen comanda se anulează automat, iar produsele rezervate sunt eliberate.`;
+}

@@ -18,6 +18,7 @@
 //      devine SOLD_OUT online; linia: FORCED_UNAVAILABLE;
 //   C. altfel (la comandă / precomandă / stoc neurmărit / epuizat) -> NONE.
 
+import { isMarketplaceEligibleByAdmin, marketplaceStatusSelect } from "../lib/marketplaceVisibility.js";
 import crypto from "node:crypto";
 import { prisma } from "../db.js";
 import { buildConfigurationKey } from "../lib/configurationKey.js";
@@ -53,6 +54,7 @@ import {
 } from "../lib/artfestFairManualItem.js";
 import { isArtfestOwned, lineCommissionBps } from "../lib/artfestFairOwner.js";
 import { accessoriesOf } from "../lib/artfestFairAccessories.js";
+import { CORRECTION_REASONS, EMPTY_CORRECTIONS, isFullyNotSent, loadCorrections } from "../lib/fairReceptionCorrections.js";
 
 const TEXT_LIMIT = 2000;
 
@@ -205,7 +207,7 @@ function requireEditable(ctx) {
 async function vendorServiceMap(db, vendorId) {
   const services = await db.vendorService.findMany({
     where: { vendorId },
-    select: { id: true, title: true, profile: { select: { displayName: true } } },
+    select: { id: true, title: true, ...marketplaceStatusSelect(), profile: { select: { displayName: true } } },
   });
   return new Map(services.map((s) => [s.id, s]));
 }
@@ -233,6 +235,8 @@ function isEligibleProduct(product, services) {
   return Boolean(
     product &&
       services.has(product.serviceId) &&
+      // produse NOI la Târg: doar din magazinele eligibile marketplace (inventarul existent nu e afectat)
+      isMarketplaceEligibleByAdmin(services.get(product.serviceId)) &&
       product.isActive === true &&
       product.isHidden !== true &&
       product.moderationStatus === "APPROVED" &&
@@ -280,12 +284,15 @@ function plural(n, one, many) {
  * refuzului / deteriorării și fotografiile vin din jurnalul de stoc;
  * notițele interne ale Artfest NU sunt expuse.
  */
-function receptionFor(item, movements = []) {
-  if (item.status !== "RECEIVED" && item.status !== "REJECTED") return null;
+function receptionFor(item, movements = [], corrections = EMPTY_CORRECTIONS) {
+  // după retur (CLOSED) vânzătorul vede în continuare corecțiile făcute
+  const corrected = item.status === "CLOSED" && corrections.entries.some((c) => !c.undone);
+  if (item.status !== "RECEIVED" && item.status !== "REJECTED" && !corrected) return null;
 
   const pick = (type) =>
     movements
-      .filter((m) => m.type === type)
+      // o deteriorare marcată din greșeală și anulată nu se mai afișează
+      .filter((m) => m.type === type && !corrections.undoneMovementIds.has(m.id))
       .map((m) => ({ quantity: m.quantity, reason: m.reason || null, photoUrls: m.photoUrls || [], at: m.createdAt }));
 
   const delta = item.receivedQty + item.rejectedQty - item.declaredQty;
@@ -296,9 +303,13 @@ function receptionFor(item, movements = []) {
   for (const r of rejections) {
     messages.push(`${plural(r.quantity, "produs a fost refuzat", "produse au fost refuzate")}: ${r.reason}.`);
   }
+  if (corrections.notSentQty > 0) {
+    messages.push(`${plural(corrections.notSentQty, "produs a fost marcat ca netrimis", "produse au fost marcate ca netrimise")} la verificarea recepției.`);
+  }
   const damages = pick("DAMAGED");
   for (const d of damages) {
-    messages.push(`${plural(d.quantity, "produs a fost marcat deteriorat", "produse au fost marcate deteriorate")}: ${d.reason}.`);
+    const detail = d.reason && d.reason !== CORRECTION_REASONS.DAMAGED ? `: ${d.reason}` : "";
+    messages.push(`${plural(d.quantity, "produs a fost marcat deteriorat", "produse au fost marcate deteriorate")}${detail}.`);
   }
   if (delta < 0) messages.push(delta === -1 ? "Lipsește 1 bucată față de cantitatea declarată." : `Lipsesc ${-delta} bucăți față de cantitatea declarată.`);
   if (delta > 0) messages.push(delta === 1 ? "Ai trimis 1 bucată în plus față de cantitatea declarată." : `Ai trimis ${delta} bucăți în plus față de cantitatea declarată.`);
@@ -308,6 +319,11 @@ function receptionFor(item, movements = []) {
     receivedQty: item.receivedQty,
     rejectedQty: item.rejectedQty,
     damagedQty: item.damagedQty,
+    notSentQty: corrections.notSentQty,
+    // corecțiile active; observațiile interne și administratorul NU se trimit vânzătorului
+    corrections: corrections.entries
+      .filter((c) => !c.undone)
+      .map((c) => ({ reason: c.reason, reasonLabel: c.reasonLabel, quantity: c.quantity, at: c.createdAt })),
     difference: delta,
     receivedAt: item.receivedAt || null,
     rejections,
@@ -322,6 +338,7 @@ function receptionFor(item, movements = []) {
  *   IN_TRANSIT         trimisă, încă nerecepționată de Artfest;
  *   RETURN_IN_PROGRESS există un retur expediat / predat, neconfirmat încă;
  *   AT_ARTFEST         bucăți încă la Artfest (în stoc, refuzate sau deteriorate, nereturnate);
+ *   NOT_SENT           nicio bucată nu a ajuns la Artfest (corecție de recepție);
  *   RETURNED           nimic nu mai e la Artfest, returul a fost confirmat.
  */
 export function lineSituation(item, { openReturnQty = 0 } = {}) {
@@ -329,6 +346,7 @@ export function lineSituation(item, { openReturnQty = 0 } = {}) {
   if (item.status === "SUBMITTED") return "IN_TRANSIT";
   if (openReturnQty > 0) return "RETURN_IN_PROGRESS";
   if (custodyQty(item) > 0) return "AT_ARTFEST";
+  if (isFullyNotSent(item) && !item.rejectedQty) return "NOT_SENT";
   return "RETURNED";
 }
 
@@ -369,7 +387,7 @@ function quantityChangeState(item, ctx) {
   return { mode: "none", reason: null };
 }
 
-function serializeItem(item, product, ctx, movements = [], returnInfo = null, issuedQty = 0) {
+function serializeItem(item, product, ctx, movements = [], returnInfo = null, issuedQty = 0, corrections = EMPTY_CORRECTIONS) {
   const priceOutOfSync = Boolean(product) && product.priceCents !== item.priceSnapshotCents;
   const reservedOnline = Math.max(0, (item.onlineReservedQty || 0) - (item.onlineReleasedQty || 0));
   const tracked = product && product.readyQty !== null && product.readyQty !== undefined;
@@ -433,7 +451,7 @@ function serializeItem(item, product, ctx, movements = [], returnInfo = null, is
       onlineAvailableQty: tracked ? product.readyQty : null,
       productAvailability: product ? product.availability : null,
     },
-    reception: receptionFor(item, movements),
+    reception: receptionFor(item, movements, corrections),
     // cantitățile pentru „Modifică inventarul” și pentru aviz (aceeași regulă ca formularul de aviz)
     quantities: {
       declaredQty: item.declaredQty,
@@ -561,10 +579,11 @@ export async function listInventory({ vendorId, db = prisma, now = new Date() })
     ? await db.artfestFairStockMovement.findMany({
         where: { inventoryItemId: { in: receivedIds }, type: { in: ["REJECTED", "DAMAGED"] } },
         orderBy: { createdAt: "asc" },
-        select: { inventoryItemId: true, type: true, quantity: true, reason: true, photoUrls: true, createdAt: true },
+        select: { id: true, inventoryItemId: true, type: true, quantity: true, reason: true, photoUrls: true, createdAt: true },
       })
     : [];
   const returnInfo = await openReturnQtyByItem(db, receivedIds);
+  const corrections = await loadCorrections(db, receivedIds);
   const issuedInfo = await issuedNoteQtyByItem(db, ctx.registration.id, items.map((i) => i.id));
   const serialized = items.map((item) =>
     serializeItem(
@@ -573,7 +592,8 @@ export async function listInventory({ vendorId, db = prisma, now = new Date() })
       ctx,
       movements.filter((m) => m.inventoryItemId === item.id),
       { openQty: returnInfo.get(item.id) || 0 },
-      issuedInfo.get(item.id) || 0
+      issuedInfo.get(item.id) || 0,
+      corrections.get(item.id)
     )
   );
 
@@ -594,9 +614,12 @@ export async function listEligibleProducts({ vendorId, db = prisma }) {
   const services = await vendorServiceMap(db, vendorId);
   if (!services.size) return [];
 
+  const eligibleServiceIds = [...services.values()].filter((s) => isMarketplaceEligibleByAdmin(s)).map((s) => s.id);
+  if (!eligibleServiceIds.length) return [];
+
   const products = await db.product.findMany({
     where: {
-      serviceId: { in: [...services.keys()] },
+      serviceId: { in: eligibleServiceIds },
       isActive: true,
       isHidden: false,
       moderationStatus: "APPROVED",

@@ -1,6 +1,6 @@
 import Modal from "../../../ui/Modal";
 import styles from "../../../components/css/ProductModal.module.css";
-import { normalizeOptionChoice } from "../../../../../../utils/optionLabels.js";
+import ProductOrderTrial from "./ProductOrderTrial.jsx";
 
 function getSchemaFields(schema) {
   if (Array.isArray(schema)) {
@@ -69,21 +69,20 @@ export default function ProductClientPreviewModal({
   onClose,
   form,
   resolveProductImageUrl,
+  productId = null,
+  onResolve = null,
+  // deschis peste fereastra Smart Listing (z-index 1000000)
+  zIndex,
+  // Adminul: simularea prin /api/admin/products/:id/order-simulation (implicit: ruta vânzătorului)
+  trialEndpoint,
 }) {
   if (!open) {
     return null;
   }
 
   const mode = normalizeOrderMode(form.orderMode);
-  const optionFields = getSchemaFields(form.optionsSchema);
-  const customFields = getSchemaFields(form.customSchema);
   const quoteFields = getSchemaFields(form.quoteSchema);
 
-  const repeatedGroups = Array.isArray(form.repeatedGroups)
-    ? form.repeatedGroups
-    : [];
-
-  const repeatedGroup = repeatedGroups[0] || null;
 
   const mainImage =
     Array.isArray(form.images) && form.images.length
@@ -91,7 +90,7 @@ export default function ProductClientPreviewModal({
       : null;
 
   return (
-  <Modal open={open} onClose={onClose} maxWidth={560}>
+  <Modal open={open} onClose={onClose} maxWidth={560} zIndex={zIndex}>
     <div className={styles.clientPreviewModal}>
       <div className={styles.clientPreviewHeader}>
         <h3 className={styles.clientPreviewTitle}>
@@ -120,83 +119,16 @@ export default function ProductClientPreviewModal({
           {form.description?.trim() || "(fără descriere încă)"}
         </p>
 
-        <div className={styles.fieldGroup}>
-          <strong className={styles.orderConfigTitle}>Preț</strong>
-
-          <div className={styles.tip}>
-            {mode === "QUOTE_ONLY"
-              ? "Clientul nu vede un preț - trimite o cerere, iar tu răspunzi cu o ofertă."
-              : form.price !== "" && form.price != null
-                ? `${form.price} RON`
-                : "(preț nesetat încă)"}
-          </div>
-        </div>
-
-        {mode === "OPTIONS" && !!optionFields.length && (
+        {mode === "QUOTE_ONLY" ? (
           <div className={styles.fieldGroup}>
-            <strong className={styles.orderConfigTitle}>
-              Variante
-            </strong>
-
-            <div className={styles.orderFieldsList}>
-              {optionFields.map((field) => (
-                <div
-                  key={field.key}
-                  className={styles.orderFieldCard}
-                >
-                  <strong>{field.label}</strong>
-
-                  <div className={styles.clientPreviewOptions}>
-                    {(Array.isArray(field.options)
-                      ? field.options
-                      : []
-                    ).map((option, index) => {
-                      const choice = normalizeOptionChoice(option);
-                      return (
-                        <span key={choice.value || index}>
-                          ○ {choice.label}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {mode === "OPTIONS" && !!customFields.length && (
-          <div className={styles.fieldGroup}>
-            <strong className={styles.orderConfigTitle}>
-              Personalizare
-            </strong>
-
-            <div className={styles.orderFieldsList}>
-              {customFields.map((field) => (
-                <CustomFieldPreview
-                  key={field.key}
-                  field={field}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-
-        {mode === "OPTIONS" && !!repeatedGroup && (
-          <div className={styles.fieldGroup}>
-            <strong className={styles.orderConfigTitle}>
-              Set / grup
-            </strong>
-
+            <strong className={styles.orderConfigTitle}>Preț</strong>
             <div className={styles.tip}>
-              Clientul va putea adăuga mai mulți membri și va
-              completa, pentru fiecare:{" "}
-              {(repeatedGroup.fields || [])
-                .map((field) => field.label)
-                .filter(Boolean)
-                .join(", ") || "(niciun câmp ales încă)"}
+              Clientul nu vede un preț - trimite o cerere, iar tu răspunzi cu o ofertă.
             </div>
           </div>
+        ) : (
+          // variantele, personalizarea și prețul: clientul le alege aici, prin regulile reale ale coșului
+          <ProductOrderTrial form={form} productId={productId} onResolve={onResolve} {...(trialEndpoint ? { endpoint: trialEndpoint } : {})} />
         )}
 
         {mode === "QUOTE_ONLY" && (

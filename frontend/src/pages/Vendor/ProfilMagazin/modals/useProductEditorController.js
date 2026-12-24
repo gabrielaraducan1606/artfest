@@ -20,6 +20,7 @@ import { api } from "../../../../lib/api";
 import { AI_IMAGE_EDITING_ENABLED } from "../../../../config/features.js";
 import { saveVendorGpsrDraftIfNeeded } from "../utils/vendorGpsrManufacturer.js";
 import { clearLinkedSourceDraft, readAvailabilityHandoff } from "../utils/productDraftHandoff.js";
+import { artfestCategoryFromAi } from "../../../../features/storeCategories/storeCategoriesLogic.js";
 
 import {
   useProductFieldOptions,
@@ -436,11 +437,12 @@ const updateField = useCallback(
               result.description ||
               previous.description,
 
-            category:
-              result.category &&
-              !previous.category
-                ? result.category
-                : previous.category,
+            // INDEPENDENT_ONLY: categoria Artfest nu se completează din AI (păstrată exact cum era)
+            category: artfestCategoryFromAi({
+              current: previous.category,
+              suggested: result.category,
+              independent: Boolean(previous.artfestCategoryOptional),
+            }),
 
             /*
              * Categorii suplimentare propuse de AI: DOAR
@@ -451,12 +453,14 @@ const updateField = useCallback(
             // categoria PRINCIPALĂ propusă de AI - afișată separat;
             // înlocuiește alegerea vendorului doar la click „Folosește”
             aiSuggestedCategory:
+              !previous.artfestCategoryOptional &&
               result.category &&
               result.category !== "alte"
                 ? result.category
                 : "",
 
             aiSuggestedAdditionalCategories:
+              !previous.artfestCategoryOptional &&
               Array.isArray(
                 result.suggestedAdditionalCategories
               )
@@ -559,7 +563,8 @@ quoteSchema:
                   ? ["description"]
                   : []),
 
-                ...(result.category
+                ...(result.category &&
+                !previous.artfestCategoryOptional
                   ? ["category"]
                   : []),
 

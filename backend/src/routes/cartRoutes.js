@@ -2,10 +2,12 @@
 // File: server/routes/cart.js
 // ==============================
 
+import { isMarketplaceEligibleStatus, marketplaceStatusSelect } from "../lib/marketplaceVisibility.js";
 import { buildConfigurationKey, normalizeCartData } from "../lib/configurationKey.js";
 import { resolveVariantPricing } from "../lib/variantPricing.js";
 import { variantCartAllowance } from "../services/inventory/inventoryService.js";
 import { linePricingFor } from "../services/cartLinePricing.js";
+import { getStockLimit, productIsPublicAvailable } from "../services/cartAvailability.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
@@ -57,117 +59,7 @@ const dec = (n) =>
    Disponibilitate produs
 ========================================================= */
 
-function productIsPublicAvailable(
-  p
-) {
-  if (!p) {
-    return false;
-  }
 
-  const availability =
-    String(
-      p.availability || ""
-    )
-      .trim()
-      .toUpperCase();
-
-  const orderMode =
-    String(
-      p.orderMode ||
-        "DIRECT"
-    )
-      .trim()
-      .toUpperCase();
-
-  /*
-   * Produsul trebuie să fie:
-   * - activ
-   * - vizibil
-   * - aprobat
-   */
-  if (
-    p.isActive !== true ||
-    p.isHidden === true ||
-    String(
-      p.moderationStatus ||
-        "PENDING"
-    )
-      .trim()
-      .toUpperCase() !==
-      "APPROVED"
-  ) {
-    return false;
-  }
-
-  /*
-   * Produsele cu cerere de ofertă
-   * NU intră în coș.
-   */
-  if (
-    orderMode ===
-    "QUOTE_ONLY"
-  ) {
-    return false;
-  }
-
-  /*
-   * Sold out = indisponibil.
-   */
-  if (
-    availability ===
-    "SOLD_OUT"
-  ) {
-    return false;
-  }
-
-  /*
-   * Produsele realizate la comandă
-   * și cele în precomandă
-   * pot fi cumpărate.
-   */
-  if (
-    availability ===
-      "MADE_TO_ORDER" ||
-    availability ===
-      "PREORDER"
-  ) {
-    return true;
-  }
-
-  /*
-   * Pentru READY verificăm stocul.
-   *
-   * readyQty = null înseamnă:
-   * stocul nu este urmărit numeric.
-   */
-  if (
-    availability ===
-    "READY"
-  ) {
-    if (
-      p.readyQty ===
-        null ||
-      p.readyQty ===
-        undefined
-    ) {
-      return true;
-    }
-
-    const readyQty =
-      Number(
-        p.readyQty
-      );
-
-    return (
-      Number.isFinite(
-        readyQty
-      ) &&
-      readyQty > 0
-    );
-  }
-
-  return false;
-}
 
 /*
  * Stoc pe variante (doar Product.stockScope = VARIANT): limita pe varianta
@@ -205,52 +97,7 @@ async function variantCartLimitError({ userId, product, selectedOptions, configu
   return null;
 }
 
-function getStockLimit(p) {
-  /*
-   * Stoc pe variante: readyQty e doar totalul calculat; limita se
-   * verifică pe varianta aleasă (variantCartLimitError).
-   */
-  if (p?.stockScope === "VARIANT") {
-    return null;
-  }
 
-  const availability =
-    String(
-      p?.availability ||
-        "READY"
-    ).toUpperCase();
-
-  /*
-   * MADE_TO_ORDER și PREORDER
-   * nu au limită de stoc aici.
-   */
-  if (
-    availability !==
-    "READY"
-  ) {
-    return null;
-  }
-
-  if (
-    p.readyQty === null ||
-    p.readyQty === undefined
-  ) {
-    return null;
-  }
-
-  const stock = Number(
-    p.readyQty
-  );
-
-  return Number.isFinite(
-    stock
-  )
-    ? Math.max(
-        0,
-        stock
-      )
-    : 0;
-}
 
 /* =========================================================
    Citire coș
@@ -878,6 +725,7 @@ router.post(
             select: {
               id: true,
               vendorId: true,
+              ...marketplaceStatusSelect(),
 
               vendor: {
                 select: {
@@ -889,7 +737,9 @@ router.post(
         },
       });
 
-    if (!prod) {
+    // produs al unui magazin exclusiv independent / în evaluare: nu se vinde prin marketplace
+    // (același răspuns ca un produs inexistent; magazinul lui va avea checkoutul propriu)
+    if (!prod || !isMarketplaceEligibleStatus(prod.service)) {
       return res
         .status(404)
         .json({
@@ -1604,6 +1454,7 @@ router.post(
 
           service: {
             select: {
+              ...marketplaceStatusSelect(),
               vendor: {
                 select: {
                   userId: true,
@@ -1647,7 +1498,7 @@ router.post(
           productId
         );
 
-      if (!product) {
+      if (!product || !isMarketplaceEligibleStatus(product.service)) {
         skipped++;
         continue;
       }

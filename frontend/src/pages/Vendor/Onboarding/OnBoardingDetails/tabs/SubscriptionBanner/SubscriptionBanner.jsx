@@ -9,7 +9,8 @@ export default function SubscriptionBanner() {
     !loading &&
     (
       !sub ||              // nu există abonament
-      sub.status !== "active" // sau nu e activ (canceled, expired, etc.)
+      // anulat la final de perioadă / în grație: planul și magazinele sunt încă active
+      !["active", "canceled_at_period_end", "past_due"].includes(sub.status)
     );
 
   if (!show) return null;
@@ -22,7 +23,7 @@ export default function SubscriptionBanner() {
           <span>Magazinele tale nu sunt vizibile în platformă.</span>
         </div>
 
-        <a  href="/onboarding/details?tab=plata&solo=1" className={styles.link}>
+        <a  href="/setari?tab=subscription" className={styles.link}>
           Reia abonamentul →
         </a>
       </div>

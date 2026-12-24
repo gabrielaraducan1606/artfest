@@ -1,6 +1,7 @@
 // backend/src/services/orderMessaging.js
 import { prisma } from "../db.js";
-import { sendOrderCancelledEmail } from "../lib/mailer.js";
+import { sendGuestOrderCancelledEmail, sendOrderCancelledEmail } from "../lib/mailer.js";
+import { SALES_CHANNELS } from "../lib/salesChannel.js";
 
 /**
  * Creează / recuperează thread user ↔ vendor (opțional legat de o comandă)
@@ -117,6 +118,46 @@ function buildCancelledMessageBody({
 }
 
 /**
+ * Emailul de anulare pentru o comandă plasată FĂRĂ CONT (marketplace sau site propriu); comenzile cu cont și cele
+ * adăugate manual de furnizor sunt ignorate. shipmentId = anulată de furnizor (doar livrarea lui); fără el = toată
+ * comanda (Admin). O singură trimitere per anulare; eșecul nu blochează anularea.
+ */
+export async function notifyGuestOrderCancelled({ orderId, shipmentId = null, cancelReason = null, cancelReasonNote = null }) {
+  if (!orderId) return null;
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { shipments: { include: { service: { select: { title: true, profile: { select: { displayName: true } } } }, vendor: { select: { displayName: true } } } } },
+    });
+    if (!order || order.userId || order.isGuestOrder !== true) return null;
+
+    const address = order.shippingAddress || {};
+    const to = order.customerEmail || address.email || null;
+    if (!to) return null;
+
+    const outbound = (order.shipments || []).filter((s) => s.direction !== "RETURN");
+    const cancelled = shipmentId ? outbound.filter((s) => s.id === shipmentId) : outbound;
+    const names = [...new Set(cancelled.map((s) => s.service?.profile?.displayName || s.service?.title || s.vendor?.displayName).filter(Boolean))];
+
+    return await sendGuestOrderCancelledEmail({
+      to,
+      order,
+      cancelKey: shipmentId || order.id,
+      ownStore: order.salesChannel === SALES_CHANNELS.OWN_STORE,
+      storeName: names.join(", "),
+      partial: order.status !== "CANCELLED" && outbound.length > cancelled.length,
+      customerName: order.customerName || address.name || [address.firstName, address.lastName].filter(Boolean).join(" "),
+      cancelReason,
+      cancelReasonNote,
+      paidOnline: Boolean(order.paidAt || order.stripeChargeId || cancelled.some((s) => s.depositStatus === "PAID")),
+    });
+  } catch (e) {
+    console.error("sendGuestOrderCancelledEmail failed:", orderId, e?.message || e);
+    return null;
+  }
+}
+
+/**
  * Trimite mesaj AUTOMAT când o comandă este anulată de vendor.
  * Se cheamă din PATCH /api/vendor/orders/:id/status când status === "cancelled"
  */
@@ -130,7 +171,9 @@ export async function sendOrderCancelledMessage({
   cancelReason,
   cancelReasonNote,
 }) {
-  if (!userId || !vendorId || !orderId) return;
+  // comandă fără cont: nu există inbox, doar emailul
+  if (!userId) return notifyGuestOrderCancelled({ orderId, shipmentId, cancelReason, cancelReasonNote });
+  if (!vendorId || !orderId) return;
 
   const [vendor, user] = await Promise.all([
     prisma.vendor.findUnique({

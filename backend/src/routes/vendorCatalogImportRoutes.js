@@ -1,5 +1,6 @@
 // src/routes/vendorCatalogImportRoutes.js
 
+import { createProductWithinLimit } from "../services/productLimits.js";
 import express from "express";
 import multer from "multer";
 import * as XLSX from "xlsx";
@@ -29,7 +30,12 @@ const router = express.Router();
  * (nu blochează importul; la eșec feed-ul folosește title).
  */
 async function createProductWithFeedTitle(args) {
-  const product = await prisma.product.create(args);
+  // limita de produse a magazinului (services/productLimits.js), sub blocarea magazinului
+  const product = await createProductWithinLimit({
+    db: prisma,
+    serviceId: args?.data?.serviceId,
+    create: (tx) => tx.product.create(args),
+  });
   queueFeedTitleRefresh(product.id);
   return product;
 }

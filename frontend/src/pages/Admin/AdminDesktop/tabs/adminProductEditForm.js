@@ -23,11 +23,13 @@ const GPSR_KEYS = [
 ];
 
 // Câmpurile pe care editorul Admin le poate trimite. NU sunt trimise
-// niciodată: prețul / moneda (gestionate de vânzător - doar afișate),
-// imaginile / video (needitate aici).
+// niciodată: prețul / moneda (gestionate de vânzător - doar afișate), video.
+// Imaginile: doar ordinea / imaginea principală / eliminarea celor existente
+// (fără încărcare nouă; serverul cere cel puțin una, maximum 10).
 export const ADMIN_EDITABLE_KEYS = [
   "title",
   "description",
+  "images",
   "category",
   "additionalCategories",
   "color",
@@ -211,6 +213,10 @@ export function buildAdminProductPatch(initial, form) {
  * Întoarce mesajul de eroare sau "".
  */
 export function validateAdminProductForm(form, payload) {
+  if ("images" in payload && !asArray(form.images).length) {
+    return "Produsul trebuie să aibă cel puțin o fotografie.";
+  }
+
   if ("title" in payload && !String(form.title || "").trim()) {
     return "Titlul nu poate fi gol.";
   }
@@ -236,4 +242,86 @@ export function validateAdminProductForm(form, payload) {
   }
 
   return "";
+}
+
+/* ---------------- fotografii (doar cele existente) ---------------- */
+
+/** Mută fotografia de la `from` la `to` (listă nouă; indici invalizi -> aceeași listă). */
+export function moveImage(images, from, to) {
+  const list = asArray(images).slice();
+  if (from < 0 || from >= list.length || to < 0 || to >= list.length || from === to) return list;
+  const [item] = list.splice(from, 1);
+  list.splice(to, 0, item);
+  return list;
+}
+
+/** Fotografia de la `index` devine principală (prima). */
+export const setMainImage = (images, index) => moveImage(images, index, 0);
+
+/** Elimină fotografia de la `index`; ultima fotografie nu se poate elimina. */
+export function removeImage(images, index) {
+  const list = asArray(images);
+  if (list.length <= 1 || index < 0 || index >= list.length) return list.slice();
+  return list.filter((_, i) => i !== index);
+}
+
+/**
+ * Fotografiile Admin în galeria COMUNĂ (ProductPhotoUploader, fără adăugare): starea și operațiile
+ * cozii, calculate din lista de URL-uri. Rezultatul fiecărei operații ajunge în onChange(images).
+ */
+export function adminPhotoGallery(images, onChange, { maxPhotos = 10 } = {}) {
+  const list = asArray(images);
+  const items = list.map((url, index) => ({ id: `${index}:${url}`, url, status: "done", source: "existing" }));
+  const indexOf = (id) => items.findIndex((item) => item.id === id);
+  const state = {
+    items,
+    urls: list,
+    maxPhotos,
+    remaining: Math.max(0, maxPhotos - list.length),
+    pendingCount: 0,
+    failedCount: 0,
+    doneCount: list.length,
+  };
+  const queue = {
+    addFiles: async () => ({ added: 0, rejected: [] }),
+    retry() {},
+    retryAll() {},
+    move(id, delta) {
+      const from = indexOf(id);
+      if (from >= 0) onChange(moveImage(list, from, from + delta));
+    },
+    moveTo(id, to) {
+      const from = indexOf(id);
+      if (from >= 0) onChange(moveImage(list, from, Math.max(0, Math.min(list.length - 1, to))));
+    },
+    makeMain(id) {
+      const from = indexOf(id);
+      if (from > 0) onChange(setMainImage(list, from));
+    },
+    remove(id) {
+      const from = indexOf(id);
+      if (from >= 0) onChange(removeImage(list, from));
+    },
+  };
+  return { state, queue };
+}
+
+/* ---------------- informații suplimentare (câmpurile vechi, păstrate) ---------------- */
+
+export const ADMIN_EXTRA_FIELDS = [
+  ["color", "Culoare (cod din listă, ex. white)"],
+  ["materialMain", "Material principal"],
+  ["technique", "Tehnică"],
+  ["dimensions", "Dimensiuni"],
+  ["styleTags", "Stil (separate prin virgulă)"],
+  ["occasionTags", "Ocazii (separate prin virgulă)"],
+];
+export const ADMIN_EXTRA_TEXT_FIELDS = [
+  ["careInstructions", "Instrucțiuni de îngrijire"],
+  ["specialNotes", "Mențiuni speciale"],
+];
+
+/** Câte câmpuri suplimentare au date (secțiunea se deschide singură dacă există). */
+export function countFilledExtraFields(form) {
+  return [...ADMIN_EXTRA_FIELDS, ...ADMIN_EXTRA_TEXT_FIELDS].filter(([field]) => String(form?.[field] ?? "").trim()).length;
 }

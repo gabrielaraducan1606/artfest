@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import AdminSubscriptionBillingPanels from "./AdminSubscriptionBillingPanels.jsx";
+import OnboardingInterestPanel from "./OnboardingInterestPanel.jsx";
 import s from "./AdminVendorPlansPage.module.css";
+import { adminPlanCommissionView } from "../../../features/commissionPolicy/commissionPolicyView.js";
 
 async function apiGet(url) {
   const res = await fetch(url, { credentials: "include" });
@@ -71,13 +74,6 @@ function prettyStatus(status) {
   return status.replaceAll("_", " ");
 }
 
-function formatCommission(bps) {
-  if (bps == null) return "—";
-  const pct = Number(bps) / 100; // 1200 -> 12
-  if (!Number.isFinite(pct)) return "—";
-  return `${Number.isInteger(pct) ? pct : pct.toFixed(2)}%`;
-}
-
 function formatMoney(cents, currency = "RON") {
   if (cents == null) return "—";
   const n = Number(cents);
@@ -99,6 +95,7 @@ export default function AdminVendorPlansPage() {
   const [trialDraft, setTrialDraft] = useState({}); // { [vendorId]: string }
 
   const [selected, setSelected] = useState(null); // item selectat pt drawer
+  const [commissionPolicy, setCommissionPolicy] = useState(null); // politica de comision în vigoare (server)
 
   const take = 50;
   const [page, setPage] = useState(0);
@@ -117,6 +114,7 @@ export default function AdminVendorPlansPage() {
     const r = await apiGet(url);
     setItems(r.items || []);
     setTotal(r.total || 0);
+    setCommissionPolicy(r.commissionPolicy || null);
   }
 
   useEffect(() => {
@@ -129,6 +127,7 @@ export default function AdminVendorPlansPage() {
         if (!mounted) return;
         setItems(r.items || []);
         setTotal(r.total || 0);
+        setCommissionPolicy(r.commissionPolicy || null);
       })
       .catch((e) => {
         if (!mounted) return;
@@ -149,6 +148,9 @@ export default function AdminVendorPlansPage() {
   return (
     <div className={s.page}>
       <h2 className={s.title}>Admin · Planuri vânzători</h2>
+
+      <AdminSubscriptionBillingPanels />
+      <OnboardingInterestPanel />
 
       <div className={s.card}>
         <div className={s.toolbar}>
@@ -411,6 +413,7 @@ export default function AdminVendorPlansPage() {
         {/* Drawer detalii */}
         {selected && (
           <VendorPlanDetailsDrawer
+            commissionPolicy={commissionPolicy}
             item={selected}
             onClose={() => setSelected(null)}
           />
@@ -422,7 +425,7 @@ export default function AdminVendorPlansPage() {
 
 /* ===================== Drawer ===================== */
 
-function VendorPlanDetailsDrawer({ item, onClose }) {
+function VendorPlanDetailsDrawer({ item, onClose, commissionPolicy = null }) {
   if (!item) return null;
   if (typeof document === "undefined") return null;
 
@@ -441,7 +444,12 @@ function VendorPlanDetailsDrawer({ item, onClose }) {
   const planName = plan ? `${plan.name} (${plan.code})` : "—";
   const price = plan ? formatMoney(plan.priceCents, plan.currency) : "—";
   const interval = plan?.interval || sub?.meta?.interval || "—";
-  const commission = formatCommission(plan?.commissionBps ?? null);
+  // comisionul comenzilor NOI, după politica în vigoare (features/commissionPolicy)
+  const commissionView = adminPlanCommissionView({
+    planCode: plan?.code,
+    planCommissionBps: plan?.commissionBps ?? null,
+    rawPolicy: commissionPolicy,
+  });
   const maxProducts =
     plan?.maxProducts == null ? "nelimitat" : String(plan.maxProducts);
 
@@ -547,10 +555,10 @@ function VendorPlanDetailsDrawer({ item, onClose }) {
             <div className={s.drawerField}>
               <span>Comision</span>
               <span>
-                {commission}
-                {plan?.commissionBps != null ? (
-                  <span className={s.subText} style={{ marginLeft: 6 }}>
-                    ({plan.commissionBps} bps)
+                {plan ? commissionView.value : "—"}
+                {plan ? (
+                  <span className={s.subText} style={{ display: "block" }}>
+                    {commissionView.note}
                   </span>
                 ) : null}
               </span>

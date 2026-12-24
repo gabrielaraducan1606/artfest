@@ -1,3 +1,4 @@
+import { onMarketplaceVisibilityChange } from "../../../lib/marketplaceVisibility.js";
 // src/routes/assistant/assistantProducts.utils.js
 
 /* ======================================================
@@ -11,6 +12,9 @@ const SEARCH_CACHE_CLEANUP_MS =
   10 * 60 * 1000;
 
 const searchCache = new Map();
+
+// eligibilitatea unui magazin s-a schimbat: rezultatele salvate pot conține produse care nu mai sunt în marketplace
+onMarketplaceVisibilityChange(() => searchCache.clear());
 
 /*
  * Curățăm periodic căutările expirate.

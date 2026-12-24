@@ -25,6 +25,7 @@
 
 import { openai } from "../lib/openai.js";
 import { normalizeSearchText } from "../lib/textRelevance.js";
+import { aiResponsesCreate } from "../services/ai/aiUsageContext.js";
 
 export const SUPPORT_DECISIONS = {
   RESOLVE_WITH_AI: "RESOLVE_WITH_AI",
@@ -243,7 +244,7 @@ export async function evaluateSupportRequest({
     };
   }
 
-  const response = await openai.responses.create({
+  const response = await aiResponsesCreate(openai, "support_escalation", {
     model: "gpt-4.1",
 
     text: { format: { type: "json_object" } },

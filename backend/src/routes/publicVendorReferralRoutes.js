@@ -15,6 +15,7 @@
  * GET /api/public/vendor-referral/attribution?ref=<referralCode>
  */
 
+import { marketplaceEligibleClause, marketplaceFieldsSupported } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 
 import { prisma } from "../db.js";
@@ -77,7 +78,14 @@ router.get("/attribution", async (req, res) => {
       },
     });
 
-    if (!vendor || vendor.isActive === false) {
+    // referral marketplace: doar furnizori cu cel puțin un magazin eligibil (magazinele mixte nu blochează contul)
+    // (doar criteriul de eligibilitate; înainte de migrație comportamentul rămâne cel de azi)
+    const hasMarketplaceStore =
+      vendor && vendor.isActive !== false && marketplaceFieldsSupported()
+        ? await prisma.vendorService.count({ where: { vendorId: vendor.id, ...marketplaceEligibleClause() } })
+        : 1;
+
+    if (!vendor || vendor.isActive === false || !hasMarketplaceStore) {
       return res.status(404).json({
         ok: false,
         error: "vendor_not_found",

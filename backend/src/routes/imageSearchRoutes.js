@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { marketplaceFieldsSupported, marketplaceOptOutSupported } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { uploadSearchImage } from "../middleware/imageSearchUpload.js";
@@ -64,9 +66,22 @@ router.post("/search/image", (req, res) => {
 
       const pgVec = toPgVectorLiteral(emb);
 
+      // doar produsele magazinelor eligibile marketplace (după migrație; înainte: neschimbat)
+      // + preferința furnizorului (marketplaceOptOut), după migrația participării
+      const eligibleOnly = !marketplaceFieldsSupported()
+        ? Prisma.empty
+        : marketplaceOptOutSupported()
+          ? Prisma.sql`WHERE "productId" IN (
+            SELECT p."id" FROM "Product" p JOIN "VendorService" s ON s."id" = p."serviceId"
+            WHERE s."marketplaceStatus" = ${"ELIGIBLE"}::"MarketplaceStatus" AND s."marketplaceOptOut" = false)`
+          : Prisma.sql`WHERE "productId" IN (
+            SELECT p."id" FROM "Product" p JOIN "VendorService" s ON s."id" = p."serviceId"
+            WHERE s."marketplaceStatus" = ${"ELIGIBLE"}::"MarketplaceStatus")`;
+
       const rows = await prisma.$queryRaw`
         SELECT "productId", MIN(embedding <=> CAST(${pgVec} AS vector)) AS score
         FROM public.product_image_embeddings
+        ${eligibleOnly}
         GROUP BY "productId"
         ORDER BY score ASC
         LIMIT ${IMAGE_SEARCH_K}

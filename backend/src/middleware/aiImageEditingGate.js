@@ -35,3 +35,23 @@ export function requireAiImageEditingEnabled(_req, res, next) {
     message: AI_IMAGE_EDITING_DISABLED_MESSAGE,
   });
 }
+
+/*
+ * Editorul profesional de imagini al produselor („Editează cu AI”, /api/ai/product-image-edit):
+ * comutator PROPRIU, separat de fluxurile vechi de mai sus (care rămân oprite).
+ *
+ *   AI_PRODUCT_IMAGE_EDITOR_ENABLED = "1" / "true"  -> pornit LOCAL / DEV
+ *   pe un server publicat (NODE_ENV=production, Render, Vercel) rămâne OPRIT, chiar cu variabila setată,
+ *   până la aprobarea explicită AI_PRODUCT_IMAGE_EDITOR_PRODUCTION=approved.
+ */
+export function isProductImageEditorEnabled(env = process.env) {
+  const raw = String(env.AI_PRODUCT_IMAGE_EDITOR_ENABLED ?? "").trim().toLowerCase();
+  if (raw !== "1" && raw !== "true") return false;
+  const deployed = String(env.NODE_ENV ?? "").trim().toLowerCase() === "production" || Boolean(env.RENDER || env.RENDER_SERVICE_ID || env.VERCEL);
+  return !deployed || String(env.AI_PRODUCT_IMAGE_EDITOR_PRODUCTION ?? "").trim() === "approved";
+}
+
+export function requireProductImageEditorEnabled(_req, res, next) {
+  if (isProductImageEditorEnabled()) return next();
+  return res.status(503).json({ error: AI_IMAGE_EDITING_DISABLED_ERROR, message: AI_IMAGE_EDITING_DISABLED_MESSAGE });
+}

@@ -1,0 +1,516 @@
+/* Admin „Consum AI” - aceleași tokenuri ca AdminCouriersPage. */
+.page {
+  /* bara graficelor: violetul de brand, validat pe suprafața light și dark */
+  --ai-usage-bar: #8b5cf6;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 18px 16px 40px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+:global(html[data-theme="dark"]) .page {
+  --ai-usage-bar: #9b72f7;
+}
+
+.header {
+  display: grid;
+  gap: 6px;
+}
+
+.h1 {
+  font-family: var(--font-title);
+  font-size: 22px;
+  margin: 0;
+}
+
+.h2 {
+  font-size: 16px;
+  margin: 0 0 10px;
+}
+
+.h3 {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+
+.estimate,
+.warning {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  border: 1px solid var(--color-border);
+}
+
+.estimate {
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+.warning {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+}
+
+.muted {
+  color: var(--color-muted);
+  font-size: 13px;
+  margin: 0 0 8px;
+  font-style: normal;
+}
+
+.error {
+  color: #b42318;
+  margin: 0;
+  font-size: 14px;
+}
+
+.success {
+  color: #067647;
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+
+.stack {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+}
+
+.tab {
+  border: 0;
+  background: none;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--color-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.tabActive {
+  color: var(--color-text);
+  border-bottom-color: var(--color-primary);
+  font-weight: 600;
+}
+
+/* filtre: un singur rând deasupra graficelor, se rup pe mobil */
+.filters {
+  display: grid;
+  gap: 10px;
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  min-height: 34px;
+}
+
+.presetActive {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--on-primary, #fff);
+}
+
+.dates,
+.selects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.dates label,
+.selects label,
+.field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--color-muted);
+  min-width: 0;
+}
+
+.selects select,
+.dates input,
+.field input,
+.field select {
+  font: inherit;
+  font-size: 14px;
+  color: var(--color-text);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  min-height: 36px;
+  max-width: 100%;
+}
+
+.selects select {
+  min-width: 170px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.kpi,
+.card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 14px;
+  min-width: 0;
+}
+
+.kpi {
+  display: grid;
+  gap: 4px;
+}
+
+.kpiTitle,
+.statLabel {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.kpiValue {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiSub,
+.statHint {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.statValue {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart {
+  width: 100%;
+  min-width: 0;
+}
+
+.tooltip {
+  display: grid;
+  gap: 2px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+}
+
+.twoCols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.barList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.barRow {
+  display: grid;
+  gap: 4px;
+}
+
+.barHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.barLabel {
+  overflow-wrap: anywhere;
+}
+
+.barValue {
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.barTrack {
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-border) 60%, transparent);
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ai-usage-bar);
+}
+
+.tableWrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.table th {
+  color: var(--color-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.plainList,
+.statusList,
+.toggles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.plainList li,
+.statusList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.statusList li {
+  padding-left: 10px;
+  border-left: 3px solid var(--color-border);
+}
+
+.statusLabel {
+  font-weight: 600;
+}
+
+.tone_good {
+  border-left-color: #12b76a !important;
+}
+
+.tone_warning {
+  border-left-color: #f59e0b !important;
+}
+
+.tone_neutral {
+  border-left-color: var(--color-border);
+}
+
+.linkBtn {
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.primaryBtn,
+.secondaryBtn {
+  font: inherit;
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  min-height: 38px;
+  cursor: pointer;
+}
+
+.primaryBtn {
+  background: var(--color-primary);
+  color: var(--on-primary, #fff);
+  border: 1px solid var(--color-primary);
+}
+
+.secondaryBtn {
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+}
+
+.primaryBtn:disabled,
+.secondaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.inputWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inputWrap input {
+  flex: 1;
+  min-width: 0;
+}
+
+.suffix {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.toggle {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  align-items: center;
+  font-size: 14px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+
+.toggle input {
+  width: 18px;
+  height: 18px;
+}
+
+.on {
+  color: #067647;
+  font-size: 12px;
+}
+
+.off {
+  color: #b42318;
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+@media (max-width: 760px) {
+  .page {
+    padding: 14px 12px 32px;
+  }
+
+  .kpis,
+  .twoCols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kpiValue {
+    font-size: 21px;
+  }
+
+  .selects label,
+  .selects select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .selects {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Credite: bonus + pachete */
+.field textarea {
+  font: inherit;
+  font-size: 14px;
+  color: var(--color-text);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+  resize: vertical;
+}
+.table td input:not([type="checkbox"]) {
+  font: inherit;
+  font-size: 14px;
+  color: var(--color-text);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  min-height: 36px;
+  width: 100%;
+  min-width: 64px;
+  box-sizing: border-box;
+}

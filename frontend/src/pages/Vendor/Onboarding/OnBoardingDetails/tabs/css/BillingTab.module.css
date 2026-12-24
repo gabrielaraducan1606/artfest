@@ -687,3 +687,20 @@ textarea.input {
   display: block;
   margin-top: 4px;
 }
+/* venit din abonament: ce lipsește / înapoi la plată */
+.resumeNote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 9%, var(--surface));
+  border-radius: calc(var(--radius) + 4px);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+.resumeNote p {
+  flex: 1 1 260px;
+}

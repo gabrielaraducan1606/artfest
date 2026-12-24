@@ -18,6 +18,7 @@ export default function StoreModals({
   categories,
   handleSaveProduct,
   storeSlug,
+  serviceId = null,
   productModalStep = "images",
 }) {
   return (
@@ -48,6 +49,7 @@ export default function StoreModals({
         onSave={(e) => handleSaveProduct(e, prodForm)}
         uploadFile={uploadProductFile}
         storeSlug={storeSlug}
+        serviceId={serviceId}
         initialStep={productModalStep}
       />
     </Suspense>

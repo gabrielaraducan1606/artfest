@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../../../../../lib/api.js";
+import {
+  BUCHAREST,
+  BUCHAREST_SECTORS,
+  COUNTIES_RO,
+  CITY_MAX,
+  billingLocalityErrors,
+  billingResumeFromSearch,
+  cityAfterCountyChange,
+  subscriptionResumeUrl,
+} from "../../../../../features/billing/billingLocality.js";
 import styles from "./css/BillingTab.module.css";
 
 const DRAFT_PREFIX = "onboarding.billing.draft:";
@@ -24,6 +35,8 @@ const EMPTY_BILLING = {
   cui: "",
   regCom: "",
   address: "",
+  county: "",
+  city: "",
   email: "",
   contactPerson: "",
   phone: "",
@@ -43,6 +56,8 @@ const DIRTY_KEYS = [
   "cui",
   "regCom",
   "address",
+  "county",
+  "city",
   "email",
   "contactPerson",
   "phone",
@@ -77,6 +92,8 @@ function pickBillingFromApi(b) {
     cui: b.cui ?? "",
     regCom: b.regCom ?? "",
     address: b.address ?? "",
+    county: b.county ?? "",
+    city: b.city ?? "",
     email: b.email ?? "",
     contactPerson: b.contactPerson ?? "",
     phone: b.phone ?? "",
@@ -186,6 +203,9 @@ function validate(values) {
     cui: values.cui || "",
     regCom: (values.regCom || "").toUpperCase().trim(),
     address: (values.address || "").trim(),
+    // opționale; cerute doar înainte de un abonament plătit nou
+    county: (values.county || "").trim(),
+    city: (values.city || "").trim(),
     email: (values.email || "").trim(),
     contactPerson: (values.contactPerson || "").trim(),
     phone: (values.phone || "").replace(/\s+/g, "").trim(),
@@ -216,6 +236,7 @@ function validate(values) {
 
   if (!v.vendorName) errors.vendorName = "Completează numele vendorului.";
   if (!v.address) errors.address = "Completează adresa.";
+  Object.assign(errors, billingLocalityErrors(v));
   if (!v.email) errors.email = "Completează emailul de facturare.";
   else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) {
     errors.email = "Email invalid.";
@@ -480,6 +501,20 @@ function BillingForm({ onSaved, onStatusChange }) {
   useEffect(() => {
     onStatusChange?.(status);
   }, [status, onStatusChange]);
+
+  // venit din abonament (?resume=subscription&plan=...): după salvare, înapoi la planul ales
+  const [resume] = useState(() => (typeof window === "undefined" ? null : billingResumeFromSearch(window.location.search)));
+  const [savedForResume, setSavedForResume] = useState(false);
+  const localityRef = useRef(null);
+  const resumeRef = useRef(null);
+
+  useEffect(() => {
+    if (resume && hydrated) localityRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }, [resume, hydrated]);
+
+  useEffect(() => {
+    if (savedForResume) resumeRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }, [savedForResume]);
   
 useEffect(() => {
   let alive = true;
@@ -637,6 +672,17 @@ useEffect(() => {
     };
   }
 
+  function onCountyChange(e) {
+    setHasInteracted(true);
+    const value = e.target.value;
+
+    setBilling((prev) => {
+      const next = { ...prev, county: value, city: cityAfterCountyChange(prev.county, value, prev.city) };
+      if (touched.county || touched.city) setErrorsState(validate(next));
+      return next;
+    });
+  }
+
   function onCheckboxChange(name) {
     return (e) => {
       setHasInteracted(true);
@@ -678,6 +724,8 @@ useEffect(() => {
       cui: true,
       regCom: true,
       address: true,
+      county: true,
+      city: true,
       email: true,
       contactPerson: true,
       phone: true,
@@ -709,6 +757,8 @@ useEffect(() => {
 
       const fresh = await api("/api/vendors/me/billing", { method: "GET" });
       const fromApi = pickBillingFromApi(fresh?.billing);
+      const savedValues = fromApi || payload;
+      setSavedForResume(Boolean(resume && savedValues.county && savedValues.city));
 
       if (fromApi) {
         setBilling(fromApi);
@@ -794,6 +844,27 @@ useEffect(() => {
           )}
         </div>
       </header>
+
+      {resume && (
+        <div ref={resumeRef} className={styles.resumeNote} role="status">
+          {savedForResume && !isDirty ? (
+            <>
+              <p className={styles.noMargin}>
+                Datele de facturare sunt salvate. Revino la abonamentul ales și confirmă plata.
+              </p>
+              <Link className={styles.primaryBtn} to={subscriptionResumeUrl(resume)}>
+                Continuă cu abonamentul
+              </Link>
+            </>
+          ) : (
+            <p className={styles.noMargin}>
+              Pentru activarea abonamentului completează <strong>județul</strong> și{" "}
+              <strong>localitatea</strong> (și orice alt câmp lipsă), apoi apasă „Salvează”. După salvare
+              revii la abonamentul ales.
+            </p>
+          )}
+        </div>
+      )}
 
       <InfoNoteResponsive summary={BILLING_PURPOSE_SUMMARY}>
         <ul>
@@ -1067,6 +1138,68 @@ useEffect(() => {
           {errors.address && (
             <small className={styles.fieldError}>{errors.address}</small>
           )}
+        </div>
+
+        <div className={styles.fieldGroup} ref={localityRef}>
+          <label className={styles.label} htmlFor="county">
+            Județ
+          </label>
+          <select
+            id="county"
+            className={`${styles.input} ${errors.county ? styles.inputError : ""}`}
+            value={billing.county}
+            onChange={onCountyChange}
+            onBlur={onFieldBlur("county")}
+            aria-describedby="county-help"
+          >
+            <option value="">Alege județul</option>
+            {COUNTIES_RO.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          {errors.county ? (
+            <small className={styles.fieldError}>{errors.county}</small>
+          ) : (
+            <small id="county-help" className={styles.help}>
+              Necesar pentru factura abonamentului Pro sau Business.
+            </small>
+          )}
+        </div>
+
+        <div className={styles.fieldGroup}>
+          <label className={styles.label} htmlFor="city">
+            {billing.county === BUCHAREST ? "Sector" : "Localitate"}
+          </label>
+          {billing.county === BUCHAREST ? (
+            <select
+              id="city"
+              className={`${styles.input} ${errors.city ? styles.inputError : ""}`}
+              value={billing.city}
+              onChange={onFieldChange("city")}
+              onBlur={onFieldBlur("city")}
+            >
+              <option value="">Alege sectorul</option>
+              {BUCHAREST_SECTORS.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="city"
+              className={`${styles.input} ${errors.city ? styles.inputError : ""}`}
+              value={billing.city}
+              onChange={onFieldChange("city")}
+              onBlur={onFieldBlur("city")}
+              maxLength={CITY_MAX}
+              autoComplete="address-level2"
+              placeholder="ex. Cluj-Napoca"
+            />
+          )}
+          {errors.city && <small className={styles.fieldError}>{errors.city}</small>}
         </div>
 
         <div className={styles.fieldGroup}>

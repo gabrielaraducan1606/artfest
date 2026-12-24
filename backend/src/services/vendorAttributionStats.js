@@ -19,8 +19,7 @@
 
 import { prisma } from "../db.js";
 import {
-  computeVendorEarningForShipment,
-  getActivePlanForVendor,
+  getFixedEarningForShipment,
 } from "../routes/vendorOrdersRoutes.js";
 import { computeOwnSaleBenefit } from "./vendorReferralEarnings.js";
 
@@ -57,7 +56,7 @@ export async function computeAdminAttributionRow({
   let earning = null;
 
   try {
-    earning = await computeVendorEarningForShipment({
+    earning = await getFixedEarningForShipment({
       vendorId: sellerVendorId,
       shipmentId: shipment.id,
     });
@@ -90,16 +89,17 @@ export async function computeAdminAttributionRow({
     let ownSaleBenefit = null;
 
     try {
-      const plan = await getActivePlanForVendor(sellerVendorId);
-
       ownSaleBenefit = computeOwnSaleBenefit({
         commissionBaseGross: earning.commissionBaseGross,
         platformDiscountGross: earning.platformDiscountGross,
         vendorDiscountGross: earning.vendorDiscountGross,
         vatRate: earning.vatRate,
-        standardCommissionBps: Number(plan?.commissionBps || 0),
-        actualCommissionNet: earning.commissionNet,
+        // comisionul standard al planului de la data comenzii, nu al celui curent
+        standardCommissionBps: earning.planCommissionBps,
+        actualCommissionNet: earning.saleCommissionNet ?? earning.commissionNet,
+        platformDiscountRule: earning.platformDiscountRule,
       });
+      ownSaleBenefit = round2(ownSaleBenefit * (earning.keptShare ?? 1));
     } catch {
       ownSaleBenefit = null;
     }
@@ -134,7 +134,7 @@ export async function computeAdminAttributionRow({
   const promoterEarning =
     confirmedEarningNet != null
       ? Number(confirmedEarningNet)
-      : round2((artfestCommissionGross * commissionBpsSnapshot) / 10000);
+      : round2((Math.max(0, artfestCommissionGross) * commissionBpsSnapshot) / 10000);
 
   return {
     promotionType: "CROSS_VENDOR",
@@ -372,7 +372,7 @@ async function getVendorNetByShipmentId(shipmentVendorPairs = []) {
   await Promise.all(
     unique.map(async ({ shipmentId, vendorId }) => {
       try {
-        const earning = await computeVendorEarningForShipment({
+        const earning = await getFixedEarningForShipment({
           vendorId,
           shipmentId,
         });
@@ -380,7 +380,7 @@ async function getVendorNetByShipmentId(shipmentVendorPairs = []) {
         map.set(shipmentId, Number(earning?.vendorNet || 0));
       } catch (error) {
         console.error(
-          "[vendorAttributionStats] computeVendorEarningForShipment failed:",
+          "[vendorAttributionStats] getFixedEarningForShipment failed:",
           shipmentId,
           error
         );

@@ -59,7 +59,12 @@ function ModalShell({ me, storeSlug, productId = "", onClose, onOpenAdvanced, on
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === "Escape") {
-        requestClose("escape");
+        // o fereastră deschisă PESTE formular (editorul de imagini, previzualizarea pentru client, asistentul
+        // de variante) se închide singură; Escape nu închide și formularul de dedesubt
+        const above = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+          (node) => dialogRef.current && !dialogRef.current.contains(node) && node !== dialogRef.current
+        );
+        if (!above) requestClose("escape");
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;

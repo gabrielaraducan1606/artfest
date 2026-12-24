@@ -129,9 +129,16 @@ export function buildCardSaleAllocation({ payout, shipments }) {
   const split = (total, weights) =>
     allocateCentsByWeights(toCents(total), weights);
 
+  // comision fixat per shipment: exact valorile lui când totalul coincide (și cu unele negative,
+  // reducere Artfest peste comision, unde ponderile nu pot reproduce semnul)
+  const exactOr = (key, total, fallback) => {
+    const values = useEarningWeights ? shipments.map((s) => toCents(s.earning[key])) : [];
+    return values.length && sum(values) === toCents(total) ? values : fallback();
+  };
+
   const itemsNet = split(payout.itemsNetExVat, wItems);
-  const commissionNet = split(payout.commissionNet, wCommission);
-  const subsidy = split(payout.platformSubsidyAmount, wCommission);
+  const commissionNet = exactOr("commissionNet", payout.commissionNet, () => split(payout.commissionNet, wCommission));
+  const subsidy = exactOr("platformSubsidyAmount", payout.platformSubsidyAmount, () => split(payout.platformSubsidyAmount, wCommission));
   const commissionBase = split(payout.commissionBase, wItems);
   const shippingNetExVat = split(payout.shippingNetExVat, wShipping);
   const shippingGross = split(payout.shippingGross, wShipping);
@@ -237,6 +244,7 @@ export function buildCardSaleEntryMeta({
     commissionBps: Number(payout.commissionBps || 0),
     planCode: payout.planCode || null,
     planName: payout.planName || null,
+    ...(payout.planCommissionBps != null ? { planCommissionBps: payout.planCommissionBps } : {}),
 
     commissionBase: row.commissionBase,
     commissionAmount: row.commissionAmount,
@@ -254,6 +262,8 @@ export function buildCardSaleEntryMeta({
     ...(row.earning?.vendorDiscountGross != null
       ? { vendorDiscountGross: Number(row.earning.vendorDiscountGross) }
       : {}),
+
+    ...(row.earning?.platformDiscountRule ? { platformDiscountRule: row.earning.platformDiscountRule } : {}),
 
     // VendorCollection per item (din snapshot-ul itemilor) - citite de
     // ledger-ul de referral / dashboard, la fel ca la COD

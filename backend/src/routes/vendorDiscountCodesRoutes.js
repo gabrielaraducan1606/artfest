@@ -58,7 +58,7 @@ import {
 } from "../services/vendorAttributionStats.js";
 
 import {
-  computeVendorEarningForShipment,
+  getFixedEarningForShipment,
 } from "./vendorOrdersRoutes.js";
 
 const router = Router();
@@ -942,7 +942,7 @@ router.get("/:id/orders", async (req, res) => {
 
     /*
      * Net vendor pe COMPONENTĂ (shipment) - reutilizează
-     * computeVendorEarningForShipment, aceeași sursă ca Order
+     * getFixedEarningForShipment, aceeași sursă ca Order
      * Details. Poate fi net-ul vendorului care a vândut efectiv
      * produsul (nu neapărat proprietarul codului, dacă a fost folosit
      * cross-vendor pe scope ALL_PRODUCTS).
@@ -962,7 +962,7 @@ router.get("/:id/orders", async (req, res) => {
       await Promise.all(
         uniqueShipments.map(async ({ shipmentId, vendorId }) => {
           try {
-            const earning = await computeVendorEarningForShipment({
+            const earning = await getFixedEarningForShipment({
               vendorId,
               shipmentId,
             });

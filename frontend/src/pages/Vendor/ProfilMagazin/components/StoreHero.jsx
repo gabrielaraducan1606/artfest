@@ -1,3 +1,4 @@
+import { productLimitCounter, productLimitMessage } from "../productLimitText.js";
 import React, { useState } from "react";
 import { FaCopy, FaPlus, FaCamera } from "react-icons/fa";
 import { onImgError } from "../../../../components/utils/imageFallback";
@@ -596,7 +597,7 @@ Hai să ajungem împreună la 1000 de creatori!
                       title={
                         canAddProduct
                           ? "Adaugă produs"
-                          : `Ai atins limita (${prodLimits?.currentProducts}/${prodLimits?.maxProducts}). Upgrade necesar.`
+                          : productLimitMessage(prodLimits) || "Ai atins limita de produse a planului."
                       }
                       style={{
                         display:
@@ -617,6 +618,17 @@ Hai să ajungem împreună la 1000 de creatori!
                       <FaPlus />
                       Adaugă produs
                     </button>
+
+                    {productLimitCounter(prodLimits) ? (
+                      <span style={{ display: "block", fontSize: 12, opacity: 0.75, marginTop: 4 }} data-testid="product-limit-counter">
+                        {productLimitCounter(prodLimits)}
+                      </span>
+                    ) : null}
+                    {productLimitMessage(prodLimits) ? (
+                      <p style={{ fontSize: 12, margin: "4px 0 0", maxWidth: 360 }} role="note" data-testid="product-limit-message">
+                        {productLimitMessage(prodLimits)}
+                      </p>
+                    ) : null}
 
                     {showAddProductHint && (
                       <div

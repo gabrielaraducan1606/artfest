@@ -3,8 +3,10 @@
 import {
   getPlatformManifestForAI,
 } from "./manifests/index.js";
+import { commissionPolicyPromptSection } from "./commissionPolicyKnowledge.js";
 
-export function getVendorPlatformKnowledge() {
+// commissionPolicy: politica de comision în vigoare (sub cea actuală textul rămâne neschimbat)
+export function getVendorPlatformKnowledge({ commissionPolicy = null } = {}) {
   const platform =
     getPlatformManifestForAI();
 
@@ -114,5 +116,5 @@ ${JSON.stringify(
   null,
   2
 )}
-`;
+${commissionPolicyPromptSection(commissionPolicy)}`;
 }

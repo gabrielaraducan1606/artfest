@@ -16,6 +16,9 @@ import {
 import {
   getVendorPlatformKnowledge,
 } from "../../../ai/vendorPlatformKnowledge.js";
+import { currentCommissionPolicy } from "../../../ai/commissionPolicyKnowledge.js";
+
+import { guardFreeAssistantRequest } from "../../../services/ai/freeAssistantGuard.js";
 
 const router = Router();
 
@@ -415,13 +418,17 @@ router.post(
           req.body?.history
         );
 
+      // asistent gratuit: cererile de generare / analiză sunt doar numărate până la lansarea creditelor
+      const paidActionRequired = guardFreeAssistantRequest({ req, message, surface: "vendor_platform" });
+      if (paidActionRequired) return res.json(paidActionRequired);
+
       const pageContext =
         normalizePageContext(
           req.body?.pageContext
         );
 
       const knowledge =
-        getVendorPlatformKnowledge();
+        getVendorPlatformKnowledge({ commissionPolicy: await currentCommissionPolicy() });
 
       const historyText =
         history.length

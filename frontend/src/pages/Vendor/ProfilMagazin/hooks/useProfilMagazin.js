@@ -495,6 +495,9 @@ quoteSchema: [],
 
 export default function useProfilMagazin(slug, opts = {}) {
   const meFromProps = opts.me ?? null;
+  // „Vezi cum vede clientul magazinul”: proprietarul vede pagina ca un client (fără rute private,
+  // fără instrumente de administrare, cu un cache separat de cel al proprietarului)
+  const clientView = Boolean(opts.clientView);
   const requestIdRef = useRef(0);
   // Slug-ul pentru care `isOwner` a fost deja confirmat de un fetch
   // real (nu doar moștenit din starea vizuală a magazinului anterior).
@@ -682,7 +685,7 @@ export default function useProfilMagazin(slug, opts = {}) {
 
     const requestId = ++requestIdRef.current;
     const currentSlug = slug;
-    const cacheKey = `pm:v17:${currentSlug}`;
+    const cacheKey = `pm:v17:${clientView ? "client:" : ""}${currentSlug}`;
 
     const isCurrent = () =>
       requestIdRef.current === requestId;
@@ -850,7 +853,7 @@ export default function useProfilMagazin(slug, opts = {}) {
               ? productsResponse
               : [];
         } catch {
-          if (meNow) {
+          if (meNow && !clientView) {
             try {
               const shop = await api(
                 `/api/vendors/store/${encodeURIComponent(
@@ -910,11 +913,12 @@ export default function useProfilMagazin(slug, opts = {}) {
       }
 
       const owner =
-        ownerFromPrivateRoute ||
+        !clientView &&
+        (ownerFromPrivateRoute ||
         (!!meNow &&
           !!normalizedShop?.userId &&
           (meNow.id === normalizedShop.userId ||
-            meNow.sub === normalizedShop.userId));
+            meNow.sub === normalizedShop.userId)));
 
       if (owner && !normalizedShop.sellerType) {
         try {
@@ -1213,7 +1217,7 @@ if (owner) {
       setRating(0);
       setLoading(false);
     }
-  }, [slug, meFromProps, loadCategoriesOnce]);
+  }, [slug, meFromProps, loadCategoriesOnce, clientView]);
 
   useEffect(() => {
     fetchEverything();

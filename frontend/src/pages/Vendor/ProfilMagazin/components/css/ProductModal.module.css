@@ -2015,3 +2015,149 @@
     font-size: 16px;
   }
 }
+
+/* „Informații suplimentare”: câmpurile opționale ale produsului, pliate implicit */
+.extraInfo {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 0 16px;
+  background: var(--surface);
+}
+
+.extraInfo[open] {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+
+/* grupurile din interior: fără al doilea chenar */
+.extraInfo .fieldGroup {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.extraInfoSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 12px 0;
+  cursor: pointer;
+  font-weight: 600;
+  list-style-position: inside;
+}
+
+.extraInfoSummary:focus-visible {
+  outline: 2px solid var(--color-primary, #4f46e5);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.extraInfoMeta {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+/* „Încearcă produsul ca un client” (în „Vezi cum vede clientul”) */
+.trialCheck {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.9rem;
+}
+
+.trialGroup {
+  display: grid;
+  gap: 8px;
+}
+
+.trialMember {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+}
+
+.trialOk,
+.trialFail {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+}
+
+.trialOk {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+
+.trialFail {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+
+.trialIssues {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.trialIssues li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+}
+
+.error {
+  color: #b91c1c;
+  margin: 0;
+}
+
+/* ===== Configurare comandă - prezentarea compactă (Smart Listing, prop `compact`) ===== */
+.orderLayoutCompact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.orderLayoutCompact .orderEditor {
+  gap: 10px;
+}
+.orderModeCardCompact {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.orderModeCardCompact > strong {
+  grid-column: 1 / -1;
+}
+.orderModeCardCompact > .orderModeGrid {
+  display: none;
+}
+.orderModeCardCompact .orderModeButton {
+  min-height: 0;
+  padding: 8px 10px;
+  text-align: center;
+}
+.orderModeCardCompact .orderModeTitle {
+  justify-content: center;
+  font-size: 0.85rem;
+}
+@media (max-width: 560px) {
+  .orderModeCardCompact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.compactFold > summary {
+  cursor: pointer;
+  font-weight: 700;
+  padding: 6px 0;
+}
+.compactFold[open] > summary {
+  margin-bottom: 6px;
+}

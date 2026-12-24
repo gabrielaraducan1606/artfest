@@ -1,12 +1,12 @@
 // src/pages/Admin/AdminMarketing/creatorsPending.js
 //
-// Contorul profilurilor Artfest Creators „în verificare” (PENDING): lista din Admin
+// Contorul Artfest Creators „de verificat” (profiluri PENDING + oferte PENDING): lista din Admin
 // îl anunță după fiecare încărcare (inclusiv după o decizie de moderare), iar
 // meniul Admin și subtabul „Profiluri Creators” îl afișează fără cereri în plus.
 
 export const CREATORS_PENDING_EVENT = "artfest:creators-pending";
 
-/** Numărul real de profiluri PENDING (o numărătoare pe server), anunțat tuturor ascultătorilor. */
+/** Numărul real de profiluri + oferte PENDING (numărători pe server), anunțat tuturor ascultătorilor. */
 export async function refreshCreatorsPending(api) {
   try {
     const r = await api("/api/admin/creators/pending-count");

@@ -28,7 +28,7 @@ import { OCCASION_TAGS_DETAILED } from "../../../../backend/src/constants/occasi
 import { checkProductForPublish } from "../../utils/productPublishCheck.js";
 import ProductVideoField from "../../components/ProductVideoField.jsx";
 
-import { FIELD_STATUS, applyProposalToDraft, resolveSuggestion } from "./smartListingProposal.js";
+import { ARTFEST_CATEGORY_FIELDS, FIELD_STATUS, applyProposalToDraft, resolveSuggestion } from "./smartListingProposal.js";
 import {
   CUSTOM_FIELD_TYPES,
   SALE_TYPES,
@@ -42,6 +42,9 @@ import ProductPhotoUploader from "../../components/ProductPhotoUploader/ProductP
 import { prepareProductImage } from "../../lib/productImages/prepareProductImage.js";
 import { MAX_PRODUCT_PHOTOS as MAX_PHOTOS } from "../../lib/productImages/productImageRules.js";
 import { useProductImageQueue } from "../../lib/productImages/useProductImageQueue.js";
+import { useAiPhotoEditor } from "../aiImageEditor/useAiPhotoEditor.jsx";
+import { AI_PRODUCT_IMAGE_EDITOR_ENABLED } from "../../config/features.js";
+import AdditionalCategoriesField from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/AdditionalCategoriesField.jsx";
 import {
   PRODUCER_KINDS,
   centralGpsrWillChange,
@@ -97,6 +100,13 @@ import { countUnsavableImages } from "./smartListingServerErrors.js";
 import { buildPublishIssues, issuesForStep, messagesByAnchor, serverIssues, STEP_ORDER } from "./smartListingIssues.js";
 import { ATTACH_FAILED_LINE, attachProductToCollections, describeAttachResult, normalizeCollectionIds } from "./smartListingCollections.js";
 import styles from "./SmartListing.module.css";
+import ProductClientPreviewModal from "../../pages/Vendor/ProfilMagazin/modals/ProductModal/components/ProductClientPreviewModal.jsx";
+import { EditorLayout, ProductPreviewCard, ProductReadinessCard } from "../productEditor/ProductEditorLayout.jsx";
+import editorStyles from "../productEditor/ProductEditorLayout.module.css";
+import { useBeforeUnloadGuard, useKeyboardOpen } from "../productEditor/useEditorGuards.js";
+import StoreCategoryPicker from "../storeCategories/StoreCategoryPicker.jsx";
+import { useStoreCategorySelection } from "../storeCategories/useStoreCategorySelection.js";
+import { isIndependentStore } from "../storeCategories/storeCategoriesLogic.js";
 import {
   answerHint,
   lostOnNo,
@@ -164,6 +174,8 @@ const CUSTOM_TYPE_LABELS = {
   date: "Dată",
   file: "Fotografie",
 };
+
+const ADDITIONAL_CATEGORY_OPTIONS = CATEGORIES_DETAILED.map((item) => ({ key: item.key, label: item.label, group: item.group, groupLabel: item.groupLabel }));
 
 const CATEGORY_GROUPS = CATEGORIES_DETAILED.reduce((groups, item) => {
   (groups[item.groupLabel] ||= []).push(item);
@@ -261,6 +273,8 @@ export default function SmartListingPage({
     prepare: (file, info) =>
       isPreview ? Promise.resolve({ file }) : (servicesRef.current.prepareImage || prepareProductImage)(file, info),
   });
+  // „Editează cu AI” pe fiecare fotografie încărcată (nu în previzualizarea Admin: fără upload / AI acolo)
+  const photoAi = useAiPhotoEditor({ queue: photoQueue, state: photoState, resolveUrl: services.resolveUrl, enabled: AI_PRODUCT_IMAGE_EDITOR_ENABLED && !isPreview });
   const photos = useMemo(
     () =>
       photoState.items.map((item) => ({
@@ -306,6 +320,8 @@ export default function SmartListingPage({
   // declarația GPSR: NU se salvează în ciornă (se bifează la publicare, de fiecare dată)
   const [gpsrConfirmed, setGpsrConfirmed] = useState(false);
   const [orderAiOpen, setOrderAiOpen] = useState(false);
+  const [clientPreviewOpen, setClientPreviewOpen] = useState(false); // „Vezi cum vede clientul” (configurația nesalvată)
+  const keyboardOpen = useKeyboardOpen(); // telefon: bara de jos nu acoperă câmpul cu tastatura deschisă
   // rămâne la închiderea ferestrei: conversația nu se pierde și nu atinge formularul
   const [orderAi, setOrderAi] = useState({ message: "", history: [], proposal: null, status: "idle", error: "" });
   const [focusId, setFocusId] = useState(null);
@@ -342,7 +358,11 @@ export default function SmartListingPage({
         if (!alive) return;
         const items = (Array.isArray(data?.items) ? data.items : [])
           .filter((service) => service?.type?.code === "products" && service?.profile?.slug)
-          .map((service) => ({ slug: service.profile.slug, name: service.profile.displayName || service.title || service.profile.slug }));
+          .map((service) => ({
+            slug: service.profile.slug,
+            serviceId: service.id,
+            name: service.profile.displayName || service.title || service.profile.slug,
+          }));
         setStores({ status: "ready", items });
         setStoreSlug((current) => (items.some((item) => item.slug === current) ? current : items.length === 1 ? items[0].slug : ""));
       })
@@ -575,17 +595,22 @@ export default function SmartListingPage({
     .map((photo) => photo.uploadedUrl || photo.previewUrl);
   const uploadingCount = photos.filter((photo) => photo.status === "uploading").length;
   const failedCount = photos.filter((photo) => photo.status === "error").length;
+  // reîncărcarea / închiderea tabului în timpul încărcării sau publicării: avertizare (ciorna rămâne pe dispozitiv)
+  useBeforeUnloadGuard(uploadingCount > 0 || saving);
 
   /* ---------------- AI real ---------------- */
 
   const applyAiResult = (result) => {
-    const applied = applyProposalToDraft(details, result.proposal, { touched });
+    // magazin INDEPENDENT_ONLY: AI-ul nu completează categoria Artfest (câmpul e ascuns)
+    const applied = applyProposalToDraft(details, result.proposal, {
+      touched,
+      skipFields: artfestCategoryOptional ? ARTFEST_CATEGORY_FIELDS : [],
+    });
     setDetails({ ...EMPTY_DETAILS, ...applied.draft });
     setFieldStatus(applied.fieldStatus);
     setConflicts(applied.conflicts);
     setHints(applied.hints);
-    // cu indicii de variante întrebăm; fără, „nu” e implicit (un click mai puțin)
-    setWantsOptions((current) => (current === true ? true : result.proposal.variantHints.length ? null : current));
+    // produs nou: implicit simplu (fără variante); indiciile AI rămân sugestii pe care furnizorul le acceptă cu „Da”
     setAi({ status: "done", proposal: result.proposal, error: "", dropped: result.dropped });
     setStep("details");
   };
@@ -594,7 +619,7 @@ export default function SmartListingPage({
     if (isPreview) return; // previzualizare: fără apel la AI
     setAi({ status: "loading", proposal: null, error: "", dropped: [] });
     try {
-      const result = await analyzeProductPhotos({ imageUrls: uploadedUrls, api, resolveUrl: services.resolveUrl });
+      const result = await analyzeProductPhotos({ imageUrls: uploadedUrls, api, resolveUrl: services.resolveUrl, serviceId: currentServiceId });
       applyAiResult(result);
     } catch (error) {
       setAi({ status: "failed", proposal: null, error: error?.message || "Analiza nu a reușit.", dropped: [] });
@@ -643,6 +668,7 @@ export default function SmartListingPage({
       if (lost.length && !window.confirm(lostOnNoMessage(lost, { fromHint: true }))) return;
     }
     const next = answerHint({ hint, yes, variants, variantAnswers, wantsOptions, variantHints, nextId });
+    if (next.wantsOptions === true && wantsOptions !== true) preferMadeToOrder();
     setVariants(next.variants);
     setVariantAnswers(next.variantAnswers);
     setWantsOptions(next.wantsOptions);
@@ -650,12 +676,30 @@ export default function SmartListingPage({
 
   const answerCustomHint = (hint, yes) => {
     setCustomAnswers((current) => ({ ...current, [hint.key]: yes ? "yes" : "no" }));
-    if (yes) setWantsPersonalization(true);
+    if (yes) {
+      if (!wantsPersonalization) preferMadeToOrder();
+      setWantsPersonalization(true);
+    }
     setCustomFields((current) => {
       const without = current.filter((field) => field.fromHint !== hint.key);
       if (!yes) return without;
       return [...without, { id: nextId("custom"), fromHint: hint.key, label: hint.label, type: hint.type, required: true }];
     });
+  };
+
+  // variante / personalizare activate de furnizor: vânzarea trece pe „Îl fac după comandă” (singura compatibilă);
+  // stocul scris rămâne în ciornă, iar „Prețul depinde de cerințe” nu se schimbă
+  const autoMadeToOrderRef = useRef(false); // schimbarea a făcut-o formularul, nu furnizorul
+  const preferMadeToOrder = () =>
+    setCommerce((current) => {
+      if (current.saleType !== SALE_TYPES.IN_STOCK) return current;
+      autoMadeToOrderRef.current = true;
+      return { ...current, saleType: SALE_TYPES.WITH_OPTIONS };
+    });
+  // alegerea explicită a furnizorului rămâne neatinsă
+  const chooseSaleType = (value) => {
+    autoMadeToOrderRef.current = false;
+    setCommerce((current) => ({ ...current, saleType: value }));
   };
 
   // „Nu” doar ascunde: variantele scrise rămân în ciornă și revin la „Da”
@@ -670,6 +714,12 @@ export default function SmartListingPage({
   // pe produs ajunge doar ce e activat; personalizarea și variantele sunt independente
   const activeVariants = wantsOptions === true ? variants : EMPTY_LIST;
   const activeCustomFields = wantsPersonalization ? customFields : EMPTY_LIST;
+  // „Nu” la variante și la personalizare după o schimbare automată: revine la produsul simplu, din stoc
+  useEffect(() => {
+    if (!autoMadeToOrderRef.current || wantsOptions === true || wantsPersonalization) return;
+    autoMadeToOrderRef.current = false;
+    setCommerce((current) => (current.saleType === SALE_TYPES.WITH_OPTIONS ? { ...current, saleType: SALE_TYPES.IN_STOCK } : current));
+  }, [wantsOptions, wantsPersonalization]);
 
   const updateVariant = (id, patch) =>
     setVariants((current) => current.map((variant) => (variant.id === id ? { ...variant, ...patch } : variant)));
@@ -725,6 +775,14 @@ export default function SmartListingPage({
     setProducerEditor(null);
   };
 
+  // categoriile individuale ale magazinului ales (Pro / Business) + statusul marketplace (doar citire)
+  const currentServiceId = stores.items.find((item) => item.slug === storeSlug)?.serviceId || null;
+  const storeCategories = useStoreCategorySelection({
+    serviceId: currentServiceId,
+    enabled: Boolean(access.canSave && currentServiceId),
+  });
+  const artfestCategoryOptional = isIndependentStore(storeCategories.marketplaceStatus);
+
   const accountForSuggestions = useMemo(() => {
     const store = stores.items.find((item) => item.slug === storeSlug);
     return { storeName: store?.name || "", legalName: "", accountEmail: me?.email || "" };
@@ -770,8 +828,9 @@ export default function SmartListingPage({
         vendorGpsr,
         isNewProduct: true,
         samedayShipping: false,
+        artfestCategoryOptional,
       }),
-    [draft.form, vendorGpsr]
+    [draft.form, vendorGpsr, artfestCategoryOptional]
   );
 
   const pendingConfirmations = useMemo(
@@ -789,6 +848,15 @@ export default function SmartListingPage({
     // „Are variante?” nerăspuns (AI a propus variante): „Da” sau „Nu”
     if (wantsOptions === null) {
       extra.push({ code: "OPTIONS_UNANSWERED", message: "Răspunde dacă clientul alege o variantă: „Da” sau „Nu”.", step: "sell" });
+    }
+    // „Am produsul gata” + variante / personalizare: serverul ar elimina variantele (modul din stoc) -> nu publicăm
+    if (commerce.saleType === SALE_TYPES.IN_STOCK && (activeVariants.length || activeCustomFields.length)) {
+      extra.push({
+        code: "SALE_TYPE_CONFLICT",
+        message:
+          "Un produs gata, din stoc, nu poate avea variante sau personalizare. Alege „Îl fac după comandă” sau răspunde „Nu” la variante și personalizare. Ce ai completat rămâne salvat.",
+        step: "sell",
+      });
     }
     if (uploadingCount) extra.push({ code: "PHOTOS_UPLOADING", message: "Se încarcă încă fotografiile.", step: "photos" });
     if (failedCount) {
@@ -838,7 +906,7 @@ export default function SmartListingPage({
       extraBlockers: extra,
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [check, draft.errors, pendingConfirmations, conflicts, producerCheck, selectedProducer, producerChoice, uploadingCount, failedCount, gpsrWillChange, gpsrConfirmed, wantsOptions, isPreview, uploadedUrls.join("|")]);
+  }, [check, draft.errors, pendingConfirmations, conflicts, producerCheck, selectedProducer, producerChoice, uploadingCount, failedCount, gpsrWillChange, gpsrConfirmed, wantsOptions, isPreview, uploadedUrls.join("|"), commerce.saleType, activeVariants.length, activeCustomFields.length]);
 
   /*
    * Lista UNICĂ de probleme (smartListingIssues.js), în ordinea formularului:
@@ -888,6 +956,15 @@ export default function SmartListingPage({
       return setProducerEditor({ profile: selectedProducer, isNew: false });
     }
     return goTo(issue.step, issue.anchor);
+  };
+
+  // recomandările verificării comune -> pasul formularului (nu blochează)
+  const RECOMMENDATION_STEP = { images: "photos", details: "details", customization: "sell" };
+  const readinessErrors = issues.map((issue, index) => ({ code: `${issue.anchor || issue.step}-${index}`, message: issue.summary || issue.message, target: issue }));
+  const readinessTips = (check.recommendations || []).map((item) => ({ ...item, target: { recommendationStep: RECOMMENDATION_STEP[item.target?.step] || "details" } }));
+  const goToReadiness = (target) => {
+    if (target?.recommendationStep) return goTo(target.recommendationStep);
+    return goToIssue(target);
   };
 
   /* ---------------- publicare (salvare reală) ---------------- */
@@ -957,6 +1034,12 @@ export default function SmartListingPage({
         view.lines = [...view.lines, `După actualizarea datelor de producător, Artfest a publicat și ${autoApproved} produs(e) care așteptau doar aceste date.`];
       }
       if (collectionLines.length) view.lines = [...view.lines, ...collectionLines];
+      // categoriile individuale ale magazinului: după crearea produsului; o eroare nu anulează produsul creat
+      try {
+        if (await storeCategories.save(saved?.id)) view.lines = [...view.lines, "Produsul a fost adăugat în categoriile alese ale magazinului."];
+      } catch {
+        view.lines = [...view.lines, "Produsul a fost salvat, dar categoriile magazinului nu. Le poți alege din editarea produsului."];
+      }
       setSaveResult({ saved, view });
     } catch (error) {
       // doar un răspuns pierdut la creare lasă produsul „poate creat”: verificăm înainte de a reîncerca
@@ -1114,7 +1197,7 @@ export default function SmartListingPage({
     if (!message || orderAi.status === "loading") return;
     setOrderAi((current) => ({ ...current, status: "loading", error: "" }));
     try {
-      const proposal = await askOrderAssistant({ api, message, form: draft.form, history: orderAi.history, images: uploadedUrls });
+      const proposal = await askOrderAssistant({ api, message, form: draft.form, history: orderAi.history, images: uploadedUrls, serviceId: currentServiceId });
       setOrderAi((current) => ({
         ...current,
         status: "ready",
@@ -1139,6 +1222,7 @@ export default function SmartListingPage({
     if (next.variants.length) setWantsOptions(true);
     else if (wantsOptions === null) setWantsOptions(false);
     if (next.customFields.length) setWantsPersonalization(true);
+    if (next.variants.length || next.customFields.length) preferMadeToOrder();
     setOrderAi((current) => ({ ...current, proposal: null, status: "idle" }));
     setOrderAiOpen(false);
   };
@@ -1265,7 +1349,7 @@ export default function SmartListingPage({
     ) : null;
 
   return (
-    <div className={`${styles.page} ${embedded ? styles.pageEmbedded : ""}`}>
+    <div className={`${styles.page} ${styles.pageWide} ${embedded ? styles.pageEmbedded : ""}`}>
       {embedded && (
         <header className={styles.modalHeader}>
           <div className={styles.modalHeading}>
@@ -1393,6 +1477,32 @@ export default function SmartListingPage({
         })}
       </nav>
 
+      <div className={styles.compactForm}>
+      <EditorLayout
+        testId="sl-layout"
+        aside={
+          <>
+            <ProductPreviewCard
+              form={draft.form}
+              resolveUrl={services.resolveUrl}
+              onOpenPreview={photos.length ? () => setClientPreviewOpen(true) : null}
+              previewLabel="Vezi cum vede clientul · simulează comanda"
+              buttonClassName={styles.secondaryBtn}
+            />
+            {step === "photos" && !photos.length ? (
+              <p className={editorStyles.muted}>Adaugă fotografiile: Artfest completează apoi denumirea, descrierea și categoria, iar tu verifici totul.</p>
+            ) : (
+              <ProductReadinessCard
+                errors={readinessErrors}
+                recommendations={readinessTips}
+                onGo={goToReadiness}
+                errorTitle="De completat înainte de publicare"
+                okText="Totul este completat. Produsul poate fi publicat."
+              />
+            )}
+          </>
+        }
+        main={
       <main className={styles.main}>
         {step === "photos" && (
           <PhotosStep
@@ -1408,6 +1518,7 @@ export default function SmartListingPage({
             onAnalyze={runAnalysis}
             onManual={continueManually}
             fieldErrors={fieldErrors}
+            renderPhotoExtra={photoAi.renderItemExtra}
           />
         )}
 
@@ -1425,15 +1536,24 @@ export default function SmartListingPage({
             onConflict={decideConflict}
             onHint={decideHint}
             onRetry={() => setStep("photos")}
+            storeCategories={storeCategories}
+            hideArtfestCategory={artfestCategoryOptional}
           />
         )}
 
         {step === "sell" && (
           <SellStep
             wantsOptions={wantsOptions}
-            onWantsOptions={(yes) => (yes ? setWantsOptions(true) : setNoOptions())}
+            onWantsOptions={(yes) => {
+              if (!yes) return setNoOptions();
+              if (wantsOptions !== true) preferMadeToOrder();
+              return setWantsOptions(true);
+            }}
             wantsPersonalization={wantsPersonalization}
-            onWantsPersonalization={setWantsPersonalization}
+            onWantsPersonalization={(yes) => {
+              if (yes && !wantsPersonalization) preferMadeToOrder();
+              setWantsPersonalization(yes);
+            }}
             fieldErrors={fieldErrors}
             activeOptionCount={activeVariants.length + activeCustomFields.length}
             onOpenOrderAi={() => setOrderAiOpen(true)}
@@ -1457,6 +1577,7 @@ export default function SmartListingPage({
             onRemoveCustom={removeCustomField}
             commerce={commerce}
             setCommerce={setCommerce}
+            onChooseSaleType={chooseSaleType}
             saleType={draft.saleType}
             notices={draft.notices}
             orderModeHint={ai.proposal?.orderModeHint}
@@ -1525,13 +1646,17 @@ export default function SmartListingPage({
           </ReviewStep>
         )}
       </main>
+        }
+      />
+      </div>
+      {photoAi.modal}
       </>
       )}
       </Body>
 
       {/* bara de acțiuni - mereu vizibilă */}
       {!choosingDraft && (
-      <div className={styles.actionBar} data-sl-bar>
+      <div className={`${styles.actionBar} ${keyboardOpen ? styles.actionBarKeyboard : ""}`} data-sl-bar>
         {saveError && (
           <div className={styles.actionBarError} role="alert" data-testid="sl-save-error" data-error-code={saveError.code || undefined}>
             <span>{saveError.message}</span>
@@ -1706,6 +1831,18 @@ export default function SmartListingPage({
           hasExisting={variants.length > 0 || customFields.length > 0}
         />
       )}
+      {/* previzualizarea pentru client + simularea comenzii, din formularul nesalvat */}
+      <ProductClientPreviewModal
+        open={clientPreviewOpen}
+        onClose={() => setClientPreviewOpen(false)}
+        form={draft.form}
+        resolveProductImageUrl={services.resolveUrl}
+        zIndex={1000100}
+        onResolve={() => {
+          setClientPreviewOpen(false);
+          goTo("sell");
+        }}
+      />
       {previewEditorForm && (
         <SmartListingPreviewEditor initialForm={previewEditorForm} onClose={() => setPreviewEditorForm(null)} />
       )}
@@ -1780,22 +1917,20 @@ function PhotosStep({
   onAnalyze,
   onManual,
   fieldErrors = {},
+  renderPhotoExtra = null,
 }) {
   const uploading = photos.some((photo) => photo.status === "uploading");
 
   return (
     <section className={styles.card} aria-labelledby="sl-photos-title">
       <h2 id="sl-photos-title" className={styles.cardTitle}>
-        Fotografii și video
+        Fotografii
       </h2>
-      <p className={styles.muted}>
-        Încarcă 1-{MAX_PHOTOS} fotografii clare ale produsului tău. Artfest AI le analizează și propune titlul, descrierea și
-        caracteristicile - tu doar verifici.
-      </p>
+      <p className={styles.muted}>1-{MAX_PHOTOS} fotografii clare. Artfest AI propune apoi denumirea și descrierea.</p>
 
       {/* selectorul COMUN de fotografii (coadă, status, retry, ordine, principală) */}
       <div id="sl-photos" data-sl-field className={fieldErrors["sl-photos"]?.length ? styles.blockInvalid : undefined}>
-        <ProductPhotoUploader queue={photoQueue} state={photoState} resolveUrl={resolveUrl} idPrefix="sl-photos" />
+        <ProductPhotoUploader queue={photoQueue} state={photoState} resolveUrl={resolveUrl} idPrefix="sl-photos" renderItemExtra={renderPhotoExtra} />
         <FieldErrors messages={fieldErrors["sl-photos"]} id={fieldErrors["sl-photos"]?.length ? "sl-photos-error" : undefined} />
       </div>
 
@@ -1804,14 +1939,17 @@ function PhotosStep({
       )}
 
       {/* video: componenta EXISTENTĂ (MP4/WebM, 50 MB, previzualizare, înlocuire, eliminare, fără sunet) */}
-      <fieldset disabled={isPreview} className={styles.plainFieldset}>
-        <ProductVideoField
-          videoUrl={video?.url || null}
-          videoMuted={Boolean(video?.muted)}
-          onChange={onVideoChange}
-          onMutedChange={onVideoMuted}
-        />
-      </fieldset>
+      <details className={styles.moreDetails} open={Boolean(video?.url) || undefined}>
+        <summary>Video (opțional)</summary>
+        <fieldset disabled={isPreview} className={styles.plainFieldset}>
+          <ProductVideoField
+            videoUrl={video?.url || null}
+            videoMuted={Boolean(video?.muted)}
+            onChange={onVideoChange}
+            onMutedChange={onVideoMuted}
+          />
+        </fieldset>
+      </details>
 
       {ai.status === "loading" && (
         <div className={styles.aiLoading} role="status">
@@ -1951,13 +2089,17 @@ function DetailsStep({
   onHint,
   onRetry,
   fieldErrors = {},
+  storeCategories = null,
+  hideArtfestCategory = false,
 }) {
   const filled = Object.keys(fieldStatus).length;
+  const extraFilled = ["color", "materialMain", "technique", "careInstructions", "dimensions"].filter((key) => String(details[key] || "").trim()).length +
+    (details.styleTags?.length ? 1 : 0) + (details.occasionTags?.length ? 1 : 0);
 
   return (
     <section className={styles.card} aria-labelledby="sl-details-title">
       <h2 id="sl-details-title" className={styles.cardTitle}>
-        Ce am înțeles din fotografii
+        Produs
       </h2>
 
       {ai.status === "done" ? (
@@ -1977,9 +2119,9 @@ function DetailsStep({
         </div>
       ) : (
         <div className={styles.aiSummaryMuted}>
-          Completezi manual. Poți reveni oricând la fotografii ca să încerci analiza AI.{" "}
+          Completezi manual.{" "}
           <button type="button" className={styles.linkBtn} onClick={onRetry}>
-            Înapoi la fotografii
+            Completează cu AI din fotografii
           </button>
         </div>
       )}
@@ -2011,7 +2153,7 @@ function DetailsStep({
 
       <Field
         id={FIELD_ANCHORS.title}
-        label="Titlu"
+        label="Denumire"
         status={fieldStatus.title}
         onConfirm={() => onConfirm("title")}
         errors={fieldErrors[FIELD_ANCHORS.title]}
@@ -2043,32 +2185,82 @@ function DetailsStep({
         />
       </Field>
 
-      <Field
-        id={FIELD_ANCHORS.category}
-        label="Categorie"
-        status={fieldStatus.category}
-        onConfirm={() => onConfirm("category")}
-        errors={fieldErrors[FIELD_ANCHORS.category]}
-      >
-        <select
+      {/* magazin din „alte domenii” (INDEPENDENT_ONLY): „Categorii Artfest” ascunse, valoarea rămâne */}
+      {hideArtfestCategory ? null : (
+        <Field
           id={FIELD_ANCHORS.category}
-          className={styles.input}
-          value={details.category}
-          onChange={(event) => onEdit("category", event.target.value)}
+          label="Categorie principală"
+          status={fieldStatus.category}
+          onConfirm={() => onConfirm("category")}
+          errors={fieldErrors[FIELD_ANCHORS.category]}
         >
-          <option value="">Alege categoria</option>
-          {Object.entries(CATEGORY_GROUPS).map(([group, items]) => (
-            <optgroup key={group} label={group}>
-              {items.map((item) => (
-                <option key={item.key} value={item.key}>
-                  {item.label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      </Field>
+          <select
+            id={FIELD_ANCHORS.category}
+            className={styles.input}
+            value={details.category}
+            onChange={(event) => onEdit("category", event.target.value)}
+          >
+            <option value="">Alege categoria</option>
+            {Object.entries(CATEGORY_GROUPS).map(([group, items]) => (
+              <optgroup key={group} label={group}>
+                {items.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </Field>
+      )}
 
+      {hideArtfestCategory ? null : (
+        <div className={styles.field} id="sl-additional-categories-field">
+          <AdditionalCategoriesField
+            inputId="sl-additional-categories"
+            value={details.additionalCategories}
+            onChange={(next) => onEdit("additionalCategories", next)}
+            options={ADDITIONAL_CATEGORY_OPTIONS}
+            primaryCategory={details.category || ""}
+          />
+        </div>
+      )}
+
+      {storeCategories ? <StoreCategoryPicker selection={storeCategories} /> : null}
+
+      {hints.length > 0 && (
+        <p className={styles.muted}>Materialul și modul de lucru nu se pot confirma dintr-o fotografie - confirmă tu:</p>
+      )}
+      {hints.length > 0 && (
+        <ul className={styles.hintList}>
+          {hints.map((hint) => (
+            <li key={hint.field} className={styles.hintItem}>
+              <span>
+                AI crede că <strong>{FIELD_LABELS[hint.field].toLowerCase()}</strong> ar putea fi:{" "}
+                <em>{displayValue(hint.field, hint.value)}</em>
+              </span>
+              <div className={styles.rowActions}>
+                <button type="button" className={styles.secondaryBtn} onClick={() => onHint(hint, true)}>
+                  Da, e corect
+                </button>
+                <button type="button" className={styles.ghostBtn} onClick={() => onHint(hint, false)}>
+                  Nu
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* închise implicit; se deschid singure doar când un câmp de aici are o eroare */}
+      <details
+        className={styles.moreDetails}
+        open={["sl-material", "sl-technique", "sl-care", "sl-dimensions", FIELD_ANCHORS.color, FIELD_ANCHORS.styleTags, FIELD_ANCHORS.occasionTags].some((anchor) => fieldErrors[anchor]?.length) || undefined}
+      >
+        <summary>
+          Informații suplimentare (opțional)
+          {extraFilled ? <span className={styles.foldCount}> · {extraFilled} completate</span> : " · culoare, stil, ocazii, material, dimensiuni"}
+        </summary>
       <Field id={FIELD_ANCHORS.color} label="Culoare principală" status={fieldStatus.color} onConfirm={() => onConfirm("color")}>
         <select
           id={FIELD_ANCHORS.color}
@@ -2110,41 +2302,7 @@ function DetailsStep({
         />
       </Field>
 
-      {hints.length > 0 && (
-        <p className={styles.muted}>Materialul și modul de lucru nu se pot confirma dintr-o fotografie - confirmă tu:</p>
-      )}
-      {hints.length > 0 && (
-        <ul className={styles.hintList}>
-          {hints.map((hint) => (
-            <li key={hint.field} className={styles.hintItem}>
-              <span>
-                AI crede că <strong>{FIELD_LABELS[hint.field].toLowerCase()}</strong> ar putea fi:{" "}
-                <em>{displayValue(hint.field, hint.value)}</em>
-              </span>
-              <div className={styles.rowActions}>
-                <button type="button" className={styles.secondaryBtn} onClick={() => onHint(hint, true)}>
-                  Da, e corect
-                </button>
-                <button type="button" className={styles.ghostBtn} onClick={() => onHint(hint, false)}>
-                  Nu
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
 
-      <details
-        className={styles.moreDetails}
-        open={Boolean(
-          details.materialMain ||
-            details.technique ||
-            details.careInstructions ||
-            details.dimensions ||
-            ["sl-material", "sl-technique", "sl-care", "sl-dimensions"].some((anchor) => fieldErrors[anchor]?.length)
-        )}
-      >
-        <summary>Mai multe detalii (opțional) · material, tehnică, îngrijire, dimensiuni</summary>
       <div className={styles.grid2}>
         <Field id="sl-material" label="Material principal" errors={fieldErrors["sl-material"]}>
           <input
@@ -2259,7 +2417,7 @@ function SellStep(props) {
   return (
     <section className={styles.card} aria-labelledby="sl-sell-title">
       <h2 id="sl-sell-title" className={styles.cardTitle}>
-        Preț și opțiuni
+        Vânzare, preț și variante
       </h2>
 
       {/* „Cere ajutor echipei Artfest” e mereu în bara de jos: aici doar asistentul AI */}
@@ -2270,8 +2428,7 @@ function SellStep(props) {
       </div>
 
       <div id="sl-options" className={`${styles.optionsBlock} ${optionsMessages.length ? styles.blockInvalid : ""}`} tabIndex={-1} data-sl-field>
-        <strong>Clientul alege o variantă?</strong>
-        <span className={styles.hint}>De exemplu mărimea, culoarea, aroma sau materialul.</span>
+        <strong>Variante? <span className={styles.hintInline}>(mărime, culoare, aromă…)</span></strong>
 
         {hasHints ? (
           <div className={styles.questionCards}>
@@ -2337,10 +2494,7 @@ function SellStep(props) {
       </div>
 
       <div id="sl-personalization" className={styles.optionsBlock} tabIndex={-1} data-sl-field>
-        <strong>Permiți personalizarea produsului?</strong>
-        <span className={styles.hint}>
-          Clientul completează ce îi ceri, de exemplu un nume, o dată sau o fotografie. Se poate folosi împreună cu variantele.
-        </span>
+        <strong>Personalizare? <span className={styles.hintInline}>(un nume, o dată, o fotografie…)</span></strong>
 
         {personalizationHints.map((hint) => (
           <div key={hint.key} className={styles.questionCard}>
@@ -2432,10 +2586,7 @@ function SellStep(props) {
               + Cere o informație (ex. un nume)
             </button>
             {!customFields.length && <p className={styles.hint}>Adaugă cel puțin o informație pe care o completează clientul.</p>}
-            <p className={styles.hint}>
-              Pentru o personalizare cu preț în plus, adaug-o ca variantă (ex. „Gravură”), unde poți seta suma: câmpurile de aici nu
-              modifică prețul.
-            </p>
+            <p className={styles.hint}>Personalizare cu preț în plus? Adaug-o ca variantă (ex. „Gravură”).</p>
           </>
         )}
       </div>
@@ -2596,9 +2747,9 @@ function VariantEditor({ variant, observed, onChange, onRemove, fieldErrors = {}
   );
 }
 
-function CommerceFields({ commerce, setCommerce, saleType, hasOptions, notices, orderModeHint, fieldErrors = {} }) {
+function CommerceFields({ commerce, setCommerce, onChooseSaleType, saleType, hasOptions, notices, orderModeHint, fieldErrors = {} }) {
   const set = (field) => (event) => setCommerce((current) => ({ ...current, [field]: event.target.value }));
-  const choose = (value) => setCommerce((current) => ({ ...current, saleType: value }));
+  const choose = (value) => (onChooseSaleType ? onChooseSaleType(value) : setCommerce((current) => ({ ...current, saleType: value })));
 
   const choices = [
     { value: SALE_TYPES.IN_STOCK, title: "Am produsul gata", text: "Îl trimit imediat, din stoc." },
@@ -2612,15 +2763,13 @@ function CommerceFields({ commerce, setCommerce, saleType, hasOptions, notices, 
       <span className={styles.label}>Cum vinzi produsul?</span>
       <div className={styles.saleChoices} role="radiogroup">
         {choices.map((choice) => {
-          const disabled = hasOptions && choice.value === SALE_TYPES.IN_STOCK;
-          const active = saleType === choice.value;
+          const active = (commerce.saleType || saleType) === choice.value;
           return (
             <button
               key={choice.value}
               type="button"
               role="radio"
               aria-checked={active}
-              disabled={disabled}
               className={`${styles.saleChoice} ${active ? styles.saleChoiceActive : ""}`}
               onClick={() => choose(choice.value)}
             >
@@ -3203,10 +3352,7 @@ function ReviewStep({
 
       {beforePublish}
 
-      <p className={styles.hint}>
-        Apasă „Publică produsul” jos. Produsul trece apoi prin verificarea automată Artfest: poate fi publicat imediat sau după o
-        verificare suplimentară.
-      </p>
+      <p className={styles.hint}>După publicare, produsul trece prin verificarea automată Artfest.</p>
     </section>
   );
 }

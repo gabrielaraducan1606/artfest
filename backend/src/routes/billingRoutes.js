@@ -3,6 +3,7 @@ import { prisma } from "../db.js";
 import { authRequired, enforceTokenVersion } from "../api/auth.js";
 import { vendorAccessRequired } from "../middleware/vendorAccessRequired.js";
 import { verifyCuiAtAnaf } from "../utils/anaf.js";
+import { normalizeBillingLocality } from "../lib/billingLocality.js";
 import { z } from "zod";
 
 const router = Router();
@@ -81,6 +82,9 @@ const BillingSchema = z
     ),
 
     address: z.string().trim().min(1),
+    // opționale; cerute doar înainte de un abonament plătit nou (lib/billingLocality.js)
+    county: z.string().max(200).optional().nullable(),
+    city: z.string().max(200).optional().nullable(),
     email: z.string().trim().email(),
     contactPerson: z.string().trim().min(1),
     phone: z.string().trim().min(1),
@@ -100,6 +104,11 @@ const BillingSchema = z
     independentTermsConfirmed: z.boolean().optional().default(false),
   })
   .superRefine((data, ctx) => {
+    const locality = normalizeBillingLocality(data).errors;
+    for (const [key, message] of Object.entries(locality)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message });
+    }
+
     if (data.sellerType === "verified_business") {
       if (!data.legalType) {
         ctx.addIssue({
@@ -335,6 +344,13 @@ router.put(
 
     if (!payload) {
       return sendError(res, "invalid_seller_type", 400);
+    }
+
+    // județul / localitatea se schimbă doar dacă formularul le trimite: o versiune mai veche a
+    // formularului (fără aceste câmpuri) nu le șterge
+    const locality = normalizeBillingLocality(input).value;
+    for (const key of ["county", "city"]) {
+      if (Object.prototype.hasOwnProperty.call(req.body || {}, key)) payload[key] = locality[key];
     }
 
     const saved = await prisma.vendorBilling.upsert({

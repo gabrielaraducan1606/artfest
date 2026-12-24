@@ -1,5 +1,6 @@
 // src/routes/vendorCatalogProductsRoutes.js
 
+import { ProductLimitError, createProductWithinLimit, productLimitErrorBody } from "../services/productLimits.js";
 import express from "express";
 
 import {
@@ -93,7 +94,12 @@ function normalizeIds(
  * fundal (nu blochează; la eșec feed-ul folosește title).
  */
 async function createProductWithFeedTitle(args) {
-  const product = await prisma.product.create(args);
+  // limita de produse a magazinului (services/productLimits.js), sub blocarea magazinului
+  const product = await createProductWithinLimit({
+    db: prisma,
+    serviceId: args?.data?.serviceId,
+    create: (tx) => tx.product.create(args),
+  });
   queueFeedTitleRefresh(product.id);
   return product;
 }
@@ -1448,6 +1454,7 @@ router.post(
           },
         });
     } catch (error) {
+      if (error instanceof ProductLimitError) return res.status(402).json(productLimitErrorBody(error.info));
       console.error(
         "[catalog-products] duplicate:",
         error

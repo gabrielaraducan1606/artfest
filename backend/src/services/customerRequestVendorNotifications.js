@@ -20,6 +20,7 @@
 //     emailul pleacă DOAR când notificarea a fost creată acum;
 //   - un email eșuat e doar logat - notificarea și cererea rămân.
 
+import { marketplaceEligibleClause } from "../lib/marketplaceVisibility.js";
 import { prisma } from "../db.js";
 import {
   CATEGORY_LABELS,
@@ -93,6 +94,8 @@ export async function findVendorsForCustomerRequest({ categories, excludeUserId 
         some: {
           isActive: true,
           status: "ACTIVE",
+          // cererile publice ale clienților marketplace-ului: doar magazinele eligibile
+          ...marketplaceEligibleClause(),
           type: { is: { code: "products" } },
           products: {
             some: {

@@ -1,11 +1,13 @@
 import { useState } from "react";
+import AiImageEditorModal from "../../../../../../features/aiImageEditor/AiImageEditorModal.jsx";
+import { addEditedImage } from "../../../../../../features/aiImageEditor/aiImageEditorLogic.js";
 
 import styles from "../../../components/css/ProductModal.module.css";
 import localStyles from "./ProductImagesSection.module.css";
 import ProductVideoField from "../../../../../../components/ProductVideoField";
 import ProductPhotoUploader from "../../../../../../components/ProductPhotoUploader/ProductPhotoUploader.jsx";
 import {
-  AI_IMAGE_EDITING_ENABLED,
+  AI_PRODUCT_IMAGE_EDITOR_ENABLED,
   AI_IMAGE_EDITING_UNAVAILABLE_MESSAGE,
 } from "../../../../../../config/features.js";
 
@@ -14,7 +16,8 @@ import {
  * rămân vizibile, dar disabled + aria-disabled și fără onClick.
  * Încărcarea, ștergerea, reordonarea și „Completează detalii” nu depind de flag.
  */
-const imageEditingOff = !AI_IMAGE_EDITING_ENABLED;
+// „Editează cu AI” = editorul profesional (comutator propriu); fluxul vechi de înlocuire rămâne oprit
+const imageEditingOff = !AI_PRODUCT_IMAGE_EDITOR_ENABLED;
 
 export default function ProductImagesSection({
   form,
@@ -63,22 +66,22 @@ export default function ProductImagesSection({
       <div className={localStyles.photoAiRow}>
         <button
           type="button"
-          onClick={imageEditingOff ? undefined : () => handleAiEnhanceImage(idx)}
+          onClick={imageEditingOff ? undefined : () => setEditorIndex(idx)}
           disabled={imageEditingOff || aiImageLoading || !isUploadedImage?.(item.url)}
           aria-disabled={imageEditingOff || undefined}
           title={
             imageEditingOff
               ? `Îmbunătățește fotografia - ${AI_IMAGE_EDITING_UNAVAILABLE_MESSAGE.toLowerCase()}`
-              : "Fotografie profesională - îmbunătățește fundalul, lumina și claritatea acestei poze, fără să modifice produsul"
+              : "Fundal de catalog, studio, lumină, decor sau imagine de promovare - originalul rămâne în galerie"
           }
           aria-label={
             imageEditingOff
               ? `Îmbunătățește fotografia ${idx + 1} cu AI - ${AI_IMAGE_EDITING_UNAVAILABLE_MESSAGE.toLowerCase()}`
-              : `Îmbunătățește fotografia ${idx + 1} cu AI`
+              : `Editează fotografia ${idx + 1} cu AI`
           }
           className={`${localStyles.photoAiBtn} ${imageEditingOff ? localStyles.aiEditUnavailable : ""}`}
         >
-          ✨ Îmbunătățește cu AI
+          ✨ Editează cu AI
         </button>
         {processingThis ? (
           <span className={localStyles.photoAiBusy} role="status">
@@ -93,6 +96,9 @@ export default function ProductImagesSection({
     imagesHelpOpen,
     setImagesHelpOpen,
   ] = useState(false);
+
+  // editorul profesional („Editează cu AI”): indexul fotografiei alese; null = închis
+  const [editorIndex, setEditorIndex] = useState(null);
 
   return (
     <>
@@ -613,11 +619,7 @@ export default function ProductImagesSection({
                 ) : (
                   <button
                     type="button"
-                    onClick={() =>
-                      handleAiEnhanceImage(
-                        0
-                      )
-                    }
+                    onClick={() => setEditorIndex(0)}
                     disabled={
                       aiImageLoading ||
                       !mainImageReadyForAi
@@ -628,7 +630,7 @@ export default function ProductImagesSection({
                       ? "Retușez fotografia..."
                       : !mainImageReadyForAi
                       ? "Se încarcă imaginea..."
-                      : "Îmbunătățește fotografia"}
+                      : "Editează cu AI"}
                   </button>
                 )}
               </div>
@@ -677,6 +679,23 @@ export default function ProductImagesSection({
           }
         />
       </div>
+
+      {!imageEditingOff && editorIndex !== null ? (
+        <AiImageEditorModal
+          open
+          images={form.images || []}
+          initialIndex={editorIndex}
+          resolveUrl={(url) => resolveProductImageUrl?.(url) || url}
+          onClose={() => setEditorIndex(null)}
+          // rezultatul confirmat: adăugat lângă original (sau primul); nimic nu se înlocuiește
+          onApply={(_images, info) =>
+            setForm?.((current) => ({
+              ...current,
+              images: addEditedImage(current.images, info.url, { asMain: info.asMain }).images,
+            }))
+          }
+        />
+      ) : null}
     </>
   );
 }

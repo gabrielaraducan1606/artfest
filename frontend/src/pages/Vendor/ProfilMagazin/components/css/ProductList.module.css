@@ -186,12 +186,14 @@
 @media (max-width: 720px) {
   .panel {
     inset-inline: 0;
+    inset-block-start: auto; /* altfel rămâne ancorat sus (regula de bază) și iese ~180px în ecran când e închis */
     inset-block-end: 0;
     inline-size: 100%;
     block-size: min(80dvh, 620px);
     border-left: 0;
     border-top: 1px solid var(--color-border);
-    transform: translateY(110%);
+    /* închis: complet sub ecran, inclusiv peste marginea rezervată barei de jos */
+    transform: translateY(calc(110% + var(--app-bottombar-h, 0px)));
     margin-bottom: var(--app-bottombar-h);
   }
   .panel.open { transform: translateY(0); }

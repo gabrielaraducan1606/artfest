@@ -3,7 +3,7 @@
 // Artfest Creators - pagina principală a influencerului (/influencer/creatori):
 // statusul profilului (setup / draft / în verificare / modificări / aprobat /
 // respins / suspendat), cele 4 secțiuni (Profilul meu, Ofertele mele,
-// Colaborările mele, Rezultatele mele), pauza temporară și turul ghidat.
+// Cereri de colaborare, Rezultatele mele), pauza temporară și turul ghidat.
 // Separat de dashboardul de afiliere (/influencer).
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,6 +15,7 @@ import { CREATORS_API, CREATOR_ROUTES, friendlyError, profileSectionView, should
 import { ConfirmDialog, CreatorProfilePreview, SkeletonBlock } from "./creatorsShared.jsx";
 import { cx, useCreatorState } from "./creatorsClient.js";
 import CreatorTour from "./CreatorTour.jsx";
+import { COLLAB_PATHS, CREATOR_COLLAB_API } from "./collabs/collabLogic.js";
 import styles from "./Creators.module.css";
 
 export default function CreatorsHomePage() {
@@ -28,6 +29,20 @@ export default function CreatorsHomePage() {
   const tourShown = useRef(false);
 
   const profile = state?.profile || null;
+  const [collabCounts, setCollabCounts] = useState(null);
+  const hasProfile = Boolean(profile);
+
+  // cererile de colaborare noi (etapa 2a) - doar contoarele; o eroare nu blochează pagina
+  useEffect(() => {
+    if (!hasProfile) return undefined;
+    let alive = true;
+    api(`${CREATOR_COLLAB_API}?status=PENDING&pageSize=1`)
+      .then((res) => alive && setCollabCounts(res.counts || null))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [hasProfile]);
 
   // influencer nou (invitat după lansare) => direct în onboarding
   useEffect(() => {
@@ -174,9 +189,18 @@ export default function CreatorsHomePage() {
 
         <section className={sectionClass("creator-collabs")} data-tour="creator-collabs" aria-labelledby="sec-collabs">
           <h2 id="sec-collabs" className={styles.sectionTitle}>
-            <Handshake size={18} aria-hidden="true" /> Colaborările mele
+            <Handshake size={18} aria-hidden="true" /> Cereri de colaborare
           </h2>
-          <p className={cx(styles.muted, styles.small)}>Propunerile de la magazine vor apărea aici, după deschiderea catalogului Artfest Creators.</p>
+          <p className={cx(styles.muted, styles.small)}>
+            {collabCounts?.pending
+              ? `Ai ${collabCounts.pending} ${collabCounts.pending === 1 ? "cerere nouă" : "cereri noi"} de la magazine.`
+              : "Propunerile de colaborare în schimbul produselor, primite de la magazinele Artfest."}
+          </p>
+          {profile && (
+            <Link className={styles.btn} to={COLLAB_PATHS.influencerList} data-collabs-link>
+              Vezi cererile{collabCounts?.awaitingMe ? ` (${collabCounts.awaitingMe} așteaptă răspunsul tău)` : ""}
+            </Link>
+          )}
         </section>
 
         <section className={sectionClass("creator-results")} data-tour="creator-results" aria-labelledby="sec-results">

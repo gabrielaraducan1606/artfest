@@ -157,6 +157,8 @@ model User {
   fairDeliveryNotesIssued    ArtfestFairDeliveryNote[]      @relation("ArtfestFairDeliveryNoteIssuedBy")
   fairDeliveryNotesCancelled ArtfestFairDeliveryNote[]      @relation("ArtfestFairDeliveryNoteCancelledBy")
 
+  vendorAttributions CustomerVendorAttribution[]
+
   @@index([vendorDeactivateToken])
   @@index([emailChangeToken])
 }
@@ -335,28 +337,35 @@ model UserVendorBlock {
 /// ==================== Vendor & Billing ====================
 
 model Vendor {
-  id                     String    @id @default(uuid())
-  userId                 String?   @unique
-  displayName            String
-  about                  String?
-  isActive               Boolean   @default(true)
-  createdAt              DateTime  @default(now())
-  logoUrl                String?
-  coverUrl               String?
-  phone                  String?
-  email                  String?
-  website                String?
-  socials                Json?
-  address                String?
-  delivery               String[]
-  entitySelfDeclared     Boolean   @default(false)
-  entitySelfDeclaredAt   DateTime?
-  city                   String?
-  citySlug               String?   @db.VarChar(64)
-  entitySelfDeclaredIp   String?
-  entitySelfDeclaredMeta Json?
-  entitySelfDeclaredUa   String?
-  productLimitOverride   Int?
+  id          String  @id @default(uuid())
+  userId      String? @unique
+  displayName String
+  about       String?
+  isActive    Boolean @default(true)
+
+  // Marketplace vs magazine independente: domeniul de activitate CONFIRMAT (Admin). Declarația din
+  // onboarding (VendorOnboardingChoice) e doar intenție. HANDMADE_EVENTS = comportamentul existent.
+  activityDomain              VendorActivityDomain          @default(HANDMADE_EVENTS)
+  activityDomainConfirmedAt   DateTime?
+  activityDomainConfirmedById String?
+  marketplaceEvents           MarketplaceEligibilityEvent[]
+  createdAt                   DateTime                      @default(now())
+  logoUrl                     String?
+  coverUrl                    String?
+  phone                       String?
+  email                       String?
+  website                     String?
+  socials                     Json?
+  address                     String?
+  delivery                    String[]
+  entitySelfDeclared          Boolean                       @default(false)
+  entitySelfDeclaredAt        DateTime?
+  city                        String?
+  citySlug                    String?                       @db.VarChar(64)
+  entitySelfDeclaredIp        String?
+  entitySelfDeclaredMeta      Json?
+  entitySelfDeclaredUa        String?
+  productLimitOverride        Int?
 
   /**
    * Vendorul a ales „Continuă fără integrare” în dialogul „Nu ai conectat
@@ -446,11 +455,16 @@ model Vendor {
   referralClicks   VendorReferralClick[]
   referralEarnings VendorReferralEarningEntry[]
 
-  visitors       Visitor[]
-  earningEntries VendorEarningEntry[]
-  payouts        VendorPayout[]
-  chatUsage      ChatUsage[]
-  returnRequests ReturnRequest[]
+  visitors          Visitor[]
+  earningEntries    VendorEarningEntry[]
+  payouts           VendorPayout[]
+  orderTransfers    OrderTransfer[]
+  costCharges       VendorCostCharge[]
+  codCollections    CodCollection[]
+  invoicingSettings VendorInvoicingSettings?
+  settlements       VendorSettlement[]
+  chatUsage         ChatUsage[]
+  returnRequests    ReturnRequest[]
 
   quoteRequests QuoteRequest[]
 
@@ -474,6 +488,20 @@ model Vendor {
   deliveryNoteSeries        ArtfestDeliveryNoteSeries[]
 
   externalStoreConnections ExternalStoreConnection[]
+
+  customerAttributions CustomerVendorAttribution[]
+
+  billingLocality             VendorBillingLocality?
+  subscriptionInvoiceRequests SubscriptionInvoiceRequest[]
+
+  onboardingChoice VendorOnboardingChoice?
+
+  // Abonamente Pro/Business: domenii incluse, discuții telefonice, notițe Admin
+  domainRequests VendorDomainRequest[]
+  meetings       VendorMeeting[]
+  adminNotes     VendorAdminNote[]
+  // Administrare domenii (Admin): domeniile proprii ale furnizorului
+  domains        VendorDomain[]
 
   @@index([isActive], map: "vendor_isActive_idx")
   @@index([citySlug], map: "vendor_citySlug_idx")
@@ -516,6 +544,8 @@ model VendorBilling {
   cui           String?
   regCom        String?
   address       String
+  county        String? @db.VarChar(64) // județul pentru factură; opțional, cerut doar la un abonament plătit nou
+  city          String? @db.VarChar(120) // localitatea; în București: Sector 1 - Sector 6
   iban          String?
   bank          String?
   email         String
@@ -622,6 +652,33 @@ model VendorService {
 
   // Târg Artfest: produse manuale asociate acestui magazin
   artfestFairInventoryItems ArtfestFairInventoryItem[]
+
+  // Store Builder: magazinul independent construit pe acest magazin
+  independentStore IndependentStore?
+
+  // domeniul inclus în abonament, asociat acestui magazin
+  domainRequest VendorDomainRequest?
+  // domeniile tehnice (activ: cel mult unul, index parțial în migrație)
+  domains       VendorDomain[]
+
+  // Eligibilitatea pentru marketplace-ul Artfest, PE MAGAZIN (lib/marketplaceVisibility.js).
+  // ELIGIBLE = comportamentul existent (toate magazinele existente). Modificabil doar de Admin.
+  marketplaceStatus            MarketplaceStatus             @default(ELIGIBLE)
+  // domeniul de activitate AL MAGAZINULUI (opțional): lipsă = domeniul contului (Vendor.activityDomain).
+  // OTHER => magazinul rămâne exclusiv independent, fără să afecteze celelalte magazine ale furnizorului.
+  activityDomain               VendorActivityDomain?
+  marketplaceStatusChangedAt   DateTime?
+  marketplaceStatusChangedById String?
+  // PREFERINȚA furnizorului (Pro / Business), separată de decizia Admin (marketplaceStatus): true = a ales
+  // să nu apară în marketplace. Vizibil în marketplace = ELIGIBLE ȘI marketplaceOptOut = false.
+  // false = comportamentul existent (toate magazinele existente). Nu se resetează la schimbarea planului.
+  marketplaceOptOut            Boolean                       @default(false)
+  marketplaceOptOutChangedAt   DateTime?
+  marketplaceOptOutChangedById String?
+  marketplaceEvents            MarketplaceEligibilityEvent[]
+  /// categoriile individuale ale acestui magazin (independente de categoriile Artfest)
+  storeCategories              StoreCategory[]
+  storefrontCustomers          StorefrontCustomer[]
 
   @@index([vendorId, typeId])
   @@index([vendorId, createdAt], map: "vendor_service_vendor_created_idx")
@@ -1099,6 +1156,7 @@ model Product {
   // Categorii SUPLIMENTARE (doar discovery intern, max 3). Categoria
   // principală rămâne Product.category (breadcrumb, SEO, canonical, feed-uri).
   additionalCategories ProductAdditionalCategory[]
+  storeCategories      ProductStoreCategory[]
 
   costing ProductCosting?
 
@@ -1906,6 +1964,13 @@ model Order {
   stripeChargeId          String?   @db.VarChar(255)
   paidAt                  DateTime?
 
+  // Canalul comercial în care comanda a fost FINALIZATĂ (lib/salesChannel.js), stabilit DOAR de server:
+  // MARKETPLACE | OWN_STORE | VENDOR_MANUAL. NULL = comandă anterioară câmpului, neclasificată (nu se
+  // completează cu valori presupuse; vezi scripts/salesChannelHistoricalReport.mjs).
+  salesChannel         String? @db.VarChar(20)
+  // contul clientului magazinului independent (doar comenzile noi plasate autentificat; migrația 20261222140000)
+  storefrontCustomerId String?
+
   invoices       Invoice[]
   messageThreads MessageThread[]
 
@@ -1913,6 +1978,9 @@ model Order {
 
   shipments                    Shipment[]
   vendorEarningEntries         VendorEarningEntry[]
+  orderTransfers               OrderTransfer[]
+  orderRefunds                 OrderRefund[]
+  costCharges                  VendorCostCharge[]
   influencerEarningEntries     InfluencerEarningEntry[]
   vendorReferralEarningEntries VendorReferralEarningEntry[]
 
@@ -1928,6 +1996,7 @@ model Order {
   @@index([customerPhone])
   @@index([isGuestOrder, createdAt])
   @@index([guestAccessExpiresAt])
+  @@index([storefrontCustomerId, createdAt])
   @@index([guestPaymentReminderSentAt])
   @@index([isGuestOrder, paymentMethod, status, createdAt])
 }
@@ -2043,9 +2112,10 @@ model Shipment {
   courierAwbs            CourierAwb[]
   // alegerea livrării validată la checkout (Sameday: adresă / easybox / Sameday Point)
   delivery               ShipmentDelivery?
+  commissionSnapshot     ShipmentCommissionSnapshot?
   trackingEvents         ShipmentTrackingEvent[]
-  returnRequest          ReturnRequest?          @relation(fields: [returnRequestId], references: [id], onDelete: SetNull)
-  originalReturnRequests ReturnRequest[]         @relation("ReturnOriginalShipment")
+  returnRequest          ReturnRequest?              @relation(fields: [returnRequestId], references: [id], onDelete: SetNull)
+  originalReturnRequests ReturnRequest[]             @relation("ReturnOriginalShipment")
 
   @@index([deliveredAt])
   @@index([refusedAt])
@@ -2072,6 +2142,189 @@ model Shipment {
   @@index([vendorId, depositStatus, createdAt], map: "ship_vendor_deposit_status_created_idx")
   @@index([campaignId])
   @@index([vendorId, campaignId, createdAt], map: "ship_vendor_campaign_created_idx")
+}
+
+/**
+ * Comisionul fixat la PLASAREA comenzii (services/commissionSnapshot.js). Scris o singură dată,
+ * în tranzacția comenzii; nu se actualizează și nu se completează pentru comenzile vechi.
+ * planId / subscriptionId / serviceId / vendorId / orderId: valori istorice, fără chei străine.
+ */
+model ShipmentCommissionSnapshot {
+  id         String  @id @default(cuid())
+  shipmentId String  @unique
+  orderId    String
+  vendorId   String
+  serviceId  String? // magazinul
+
+  // planul efectiv la plasare
+  planId           String?
+  planCode         String  @db.VarChar(80)
+  planName         String  @db.VarChar(120)
+  planTermsVersion String? @db.VarChar(40)
+  subscriptionId   String?
+  rulesVersion     String  @db.VarChar(40)
+
+  // ARTFEST | OWN | MIXED (unele produse proprii, altele nu)
+  orderChannel      String  @db.VarChar(20)
+  // ATTRIBUTION_SOURCES (services/commissionSnapshot.js)
+  attributionSource String  @db.VarChar(40)
+  // canalul comercial al comenzii la plasare (copie din Order.salesChannel), baza comisionului pe canal;
+  // NULL = snapshot anterior câmpului (comisionul lui rămâne cel fixat)
+  salesChannel      String? @db.VarChar(20)
+
+  artfestOrdersBps Int
+  ownOrdersBps     Int
+  commissionBps    Int? // null = procente diferite pe produse (vezi earning.commissionGroups)
+
+  currency              String  @db.VarChar(8)
+  vatStatus             String? @db.VarChar(40)
+  vatRate               Decimal @db.Decimal(5, 2)
+  // prețul inițial al produselor, fără transport; celelalte sume sunt fără TVA
+  commissionBaseGross   Decimal @db.Decimal(12, 2)
+  platformDiscountGross Decimal @db.Decimal(12, 2)
+  vendorDiscountGross   Decimal @db.Decimal(12, 2)
+  commissionBase        Decimal @db.Decimal(12, 2)
+  commissionAmount      Decimal @db.Decimal(12, 2)
+  platformSubsidyAmount Decimal @db.Decimal(12, 2)
+  commissionNet         Decimal @db.Decimal(12, 2)
+  vendorNet             Decimal @db.Decimal(12, 2)
+  earning               Json
+
+  createdAt DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([vendorId, createdAt])
+}
+
+/**
+ * Clientul adus de un vânzător prin sursele lui proprii (services/ownAttribution.js): câte un rând
+ * pentru fiecare client și vânzător. Nu are legătură cu comenzile deja plasate.
+ */
+model CustomerVendorAttribution {
+  id       String  @id @default(cuid())
+  ownerKey String  @db.VarChar(80) // "u:<userId>" sau "v:<sha256(id vizitator)>"
+  userId   String?
+  vendorId String
+  storeKey String  @default("") @db.VarChar(64) // "" = toate magazinele vânzătorului, altfel serviceId
+
+  source       String   @db.VarChar(40) // OWN_LINK / OWN_DOMAIN
+  firstTouchAt DateTime
+  lastTouchAt  DateTime
+  expiresAt    DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user   User?  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerKey, vendorId, storeKey])
+  @@index([userId])
+  @@index([vendorId])
+  @@index([expiresAt])
+}
+
+/**
+ * Setările din Admin ale unei oferte de abonament (services/launchOffer.js).
+ * Termenii (preț, durată, plafon) sunt în config/subscriptionPlans.js.
+ */
+model SubscriptionOffer {
+  code        String    @id @db.VarChar(40)
+  enabled     Boolean   @default(false)
+  maxClaims   Int
+  endsAt      DateTime?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+enum SubscriptionOfferClaimStatus {
+  RESERVED // Checkout deschis
+  USED // prima plată confirmată; definitiv
+  RELEASED // Checkout închis fără plată
+}
+
+/**
+ * Locul unui vânzător într-o ofertă: UN rând per vânzător, deci un singur beneficiu.
+ * Fără cheie străină: un cont șters își păstrează locul ocupat.
+ */
+model SubscriptionOfferClaim {
+  offerCode            String                       @db.VarChar(40)
+  vendorId             String
+  status               SubscriptionOfferClaimStatus @default(RESERVED)
+  taxId                String?                      @db.VarChar(32) // același CUI = același beneficiar
+  vendorSubscriptionId String?
+  stripeSubscriptionId String?                      @db.VarChar(255)
+  reservedAt           DateTime                     @default(now())
+  usedAt               DateTime?
+  releasedAt           DateTime?
+  updatedAt            DateTime                     @updatedAt
+
+  @@id([offerCode, vendorId])
+  @@index([offerCode, status])
+}
+
+/**
+ * ÎNLOCUITĂ de VendorBilling.county / city (migrația 20261217120000 a copiat valorile o singură dată).
+ * Nu se mai citește și nu se mai scrie; păstrată temporar, se elimină într-o migrație ulterioară.
+ */
+model VendorBillingLocality {
+  vendorId  String   @id
+  county    String   @db.VarChar(64)
+  city      String   @db.VarChar(120) // în București: Sector 1 - Sector 6
+  country   String   @default("Romania") @db.VarChar(64)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+}
+
+enum SubscriptionInvoiceRequestStatus {
+  PENDING
+  ISSUING // trimisă furnizorului; fără răspuns salvat -> NEEDS_REVIEW, niciodată retrimisă automat
+  ISSUED
+  FAILED // refuz clar: factura sigur nu există
+  NEEDS_REVIEW // nu știm dacă factura există
+}
+
+/**
+ * Cererea de factură fiscală pentru o plată de abonament confirmată de Stripe
+ * (services/subscriptionInvoices.js). stripeInvoiceId unic = o singură factură per plată.
+ */
+model SubscriptionInvoiceRequest {
+  id                   String                           @id @default(uuid())
+  stripeInvoiceId      String                           @unique @db.VarChar(255)
+  vendorId             String
+  vendorSubscriptionId String
+  stripeSubscriptionId String                           @db.VarChar(255)
+  stripePaymentId      String?                          @db.VarChar(255)
+  livemode             Boolean
+  kind                 String                           @db.VarChar(40) // billing_reason din Stripe
+  planName             String                           @db.VarChar(64)
+  amountCents          Int
+  currency             String                           @db.VarChar(8)
+  periodFrom           DateTime?
+  periodTo             DateTime?
+  paidAt               DateTime
+  status               SubscriptionInvoiceRequestStatus @default(PENDING)
+  attempts             Int                              @default(0)
+  nextAttemptAt        DateTime                         @default(now())
+  startedAt            DateTime?
+  lastError            String?
+  clientSnapshot       Json?
+  providerResult       Json?
+  history              Json                             @default("[]")
+  invoiceId            String?                          @unique
+  createdAt            DateTime                         @default(now())
+  updatedAt            DateTime                         @updatedAt
+
+  vendor  Vendor   @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([vendorId, paidAt])
 }
 
 enum PaymentDepositStatus {
@@ -2496,6 +2749,8 @@ model Invoice {
   vendorPayout     VendorPayout?
   influencerPayout InfluencerPayout?
 
+  subscriptionInvoiceRequest SubscriptionInvoiceRequest?
+
   lines InvoiceLine[]
 
   @@unique([vendorId, number])
@@ -2867,6 +3122,7 @@ enum InvoiceType {
   SHIPPING
   INFLUENCER_COMMISSION
   OTHER
+  AI_CREDITS // pachete de credite AI (migrația 20261222120000)
 }
 
 enum InvoiceLineType {
@@ -3477,6 +3733,8 @@ enum InvoiceProvider {
   LOCAL
   SMARTBILL
   STRIPE
+  EXTERNAL // factura furnizorului emisă în alt program, încărcată ca PDF (stocare privată)
+  OBLIO // factura furnizorului emisă prin contul Oblio al furnizorului
 }
 
 model UserPolicy {
@@ -5292,6 +5550,7 @@ model CourierAwb {
   courierAccount CourierAccount? @relation(fields: [courierAccountId], references: [id], onDelete: SetNull)
 
   trackingEvents ShipmentTrackingEvent[]
+  codCollection  CodCollection?
 
   @@unique([provider, awbNumber])
   @@index([shipmentId, createdAt])
@@ -5593,6 +5852,15 @@ model ArtfestFair {
   // adresa reală de livrare a mărfii (setată de Admin); fără ea nu se emit avize
   deliveryAddress String?                   @db.VarChar(500)
   deliveryNotes   ArtfestFairDeliveryNote[]
+
+  // catalogul public (artfest.ro/cadou) + rezervări online: tabele separate, citesc doar inventarul
+  catalogSettings      ArtfestFairCatalogSettings?
+  catalogCategories    ArtfestFairCatalogCategory[]
+  catalogItems         ArtfestFairCatalogItem[]
+  catalogAiSuggestions ArtfestFairCatalogAiSuggestion[]
+  catalogPackaging     ArtfestFairCatalogPackaging[]
+  catalogPromos        ArtfestFairCatalogPromo[]
+  reservations         ArtfestFairReservation[]
 
   @@index([registrationOpen])
   @@index([startsAt, endsAt])
@@ -5918,6 +6186,13 @@ model ArtfestFairInventoryItem {
   returnLines       ArtfestFairReturnLine[]
   deliveryNoteLines ArtfestFairDeliveryNoteLine[]
 
+  // catalogul public: metadate separate (categorii, recomandat / ascuns, ambalaj) + liniile rezervărilor
+  catalogCategories   ArtfestFairCatalogItemCategory[]
+  catalogItem         ArtfestFairCatalogItem?
+  catalogAiSuggestion ArtfestFairCatalogAiSuggestion?
+  catalogPackaging    ArtfestFairCatalogPackaging?
+  reservationLines    ArtfestFairReservationLine[]
+
   @@unique([registrationId, productId, variantKey])
   @@index([fairId, status])
   @@index([fairId, vendorId, status])
@@ -6099,11 +6374,13 @@ model ArtfestFairSale {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  fair      ArtfestFair             @relation(fields: [fairId], references: [id], onDelete: Restrict)
-  createdBy User                    @relation("ArtfestSaleCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  voidedBy  User?                   @relation("ArtfestSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
-  lines     ArtfestFairSaleLine[]
-  returns   ArtfestFairSaleReturn[]
+  fair        ArtfestFair             @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  createdBy   User                    @relation("ArtfestSaleCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy    User?                   @relation("ArtfestSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  lines       ArtfestFairSaleLine[]
+  returns     ArtfestFairSaleReturn[]
+  // rezervarea online finalizată prin această vânzare (cel mult una)
+  reservation ArtfestFairReservation?
 
   @@unique([fairId, saleNumber])
   @@index([fairId, soldAt])
@@ -6459,6 +6736,183 @@ model AiUsageDaily {
   @@index([feature, scope, day])
 }
 
+// =========================================================
+// Monitorizarea persistentă a consumului AI (toate funcționalitățile).
+// Separat de AiUsageDaily (care rămâne DOAR pentru cotele colecțiilor).
+// Scris doar prin SQL brut (INSERT ... ON CONFLICT DO UPDATE, în bloc):
+// backend/src/services/ai/aiUsageStore.js. subjectId "" = rândul agregat.
+// Migrația 20261210120000_ai_usage_stats_and_config.
+// =========================================================
+model AiUsageStat {
+  day              String   @db.VarChar(10)
+  feature          String   @db.VarChar(48)
+  category         String   @db.VarChar(24)
+  aiModel          String   @default("") @db.VarChar(48)
+  role             String   @default("") @db.VarChar(16)
+  subjectId        String   @default("") @db.VarChar(64)
+  requests         Int      @default(0)
+  failures         Int      @default(0)
+  billableFailures Int      @default(0)
+  inputTokens      BigInt   @default(0)
+  outputTokens     BigInt   @default(0)
+  costMicroUsd     BigInt   @default(0)
+  shadowCredits    Int      @default(0)
+  durationMs       BigInt   @default(0)
+  updatedAt        DateTime @default(now()) @updatedAt
+
+  @@id([day, feature, aiModel, role, subjectId])
+  @@index([subjectId, day])
+}
+
+// Configurarea AI din Admin (credite pe abonament, prețuri, limite, praguri, opriri).
+// Append-only: ultima revizie e activă. backend/src/services/ai/aiSettings.js.
+model AiConfigRevision {
+  id              Int      @id @default(autoincrement())
+  config          Json
+  createdAt       DateTime @default(now())
+  createdByUserId String?  @db.VarChar(64)
+  note            String?  @db.VarChar(200)
+}
+
+// =========================================================
+// Portofelul de credite AI (docs/credite-ai-analiza.md §14). Doar credite, nu bani.
+// Scris doar prin SQL brut, în tranzacții cu blocarea rândului portofelului:
+// backend/src/services/ai/aiCreditWallet.js. Migrația 20261211120000_ai_credit_wallet
+// (conține și CHECK >= 0 pe solduri, nereprezentat în Prisma).
+// =========================================================
+model AiCreditWallet {
+  vendorId         String   @id @db.VarChar(64)
+  monthlyCredits   Int      @default(0)
+  purchasedCredits Int      @default(0)
+  deficitCredits   Int      @default(0)
+  bonusCredits     Int      @default(0)
+  monthlyAllowance Int      @default(0)
+  monthlyPeriod    String?  @db.VarChar(7)
+  planCode         String?  @db.VarChar(32)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @default(now()) @updatedAt
+
+  @@index([deficitCredits])
+}
+
+model AiCreditReservation {
+  id             String    @id @db.VarChar(40)
+  vendorId       String    @db.VarChar(64)
+  feature        String    @db.VarChar(48)
+  credits        Int
+  coveredCredits Int
+  overdraft      Boolean   @default(false)
+  status         String    @default("active") @db.VarChar(16)
+  idempotencyKey String    @unique @db.VarChar(120)
+  chargedCredits Int       @default(0)
+  deficitCredits Int       @default(0)
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  settledAt      DateTime?
+
+  @@index([vendorId, status])
+}
+
+model AiCreditLedger {
+  id              BigInt   @id @default(autoincrement())
+  vendorId        String   @db.VarChar(64)
+  kind            String   @db.VarChar(24)
+  credits         Int
+  monthlyAfter    Int
+  purchasedAfter  Int
+  deficitAfter    Int
+  bonusAfter      Int      @default(0)
+  reservationId   String?  @db.VarChar(40)
+  reference       String?  @db.VarChar(120)
+  feature         String?  @db.VarChar(48)
+  createdByUserId String?  @db.VarChar(64)
+  note            String?  @db.VarChar(300)
+  createdAt       DateTime @default(now())
+
+  @@unique([vendorId, kind, reference])
+  @@index([kind, createdAt])
+  @@index([vendorId, createdAt])
+}
+
+/// Pachete de credite AI (Admin). Create inactive; plata (Stripe) neconectată. Migrația 20261212120000.
+model AiCreditPack {
+  id              String   @id @db.VarChar(40)
+  name            String   @db.VarChar(80)
+  credits         Int
+  priceCents      Int
+  currency        String   @default("RON") @db.VarChar(3)
+  sortOrder       Int      @default(0)
+  isActive        Boolean  @default(false)
+  createdByUserId String?  @db.VarChar(64)
+  updatedByUserId String?  @db.VarChar(64)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@index([isActive, sortOrder])
+}
+
+/// Achiziția unui pachet de credite AI (plată unică Stripe). Creditele se alocă DOAR după plata confirmată
+/// (webhook), o singură dată (referința din AiCreditLedger = id-ul achiziției). Migrația 20261222120000.
+model AiCreditPurchase {
+  id                      String    @id @default(uuid())
+  vendorId                String
+  packId                  String    @db.VarChar(40)
+  packName                String    @db.VarChar(80)
+  credits                 Int
+  priceCents              Int
+  currency                String    @default("RON") @db.VarChar(3)
+  status                  String    @default("PENDING") @db.VarChar(24)
+  stripeCheckoutSessionId String?   @unique @db.VarChar(255)
+  stripePaymentIntentId   String?   @unique @db.VarChar(255)
+  livemode                Boolean   @default(false)
+  idempotencyKey          String?   @db.VarChar(120)
+  returnPath              String?   @db.VarChar(300)
+  paidAt                  DateTime?
+  creditedAt              DateTime?
+  refundedCents           Int       @default(0)
+  refundedCredits         Int       @default(0)
+  lastError               String?
+  createdByUserId         String?   @db.VarChar(64)
+  history                 Json      @default("[]")
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @default(now()) @updatedAt
+
+  @@unique([vendorId, idempotencyKey])
+  @@index([vendorId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Documentul fiscal al unei achiziții de credite (PURCHASE) sau al unei rambursări (REFUND, storno).
+/// Separat de facturile abonamentelor și comisioanelor. Migrația 20261222120000.
+model AiCreditInvoiceRequest {
+  id                String                           @id @default(uuid())
+  purchaseId        String
+  vendorId          String
+  kind              String                           @db.VarChar(16)
+  sourceRef         String                           @db.VarChar(255)
+  amountCents       Int
+  credits           Int
+  currency          String                           @default("RON") @db.VarChar(3)
+  livemode          Boolean                          @default(false)
+  paidAt            DateTime
+  status            SubscriptionInvoiceRequestStatus @default(PENDING)
+  attempts          Int                              @default(0)
+  nextAttemptAt     DateTime                         @default(now())
+  startedAt         DateTime?
+  lastError         String?
+  clientSnapshot    Json?
+  providerResult    Json?
+  history           Json                             @default("[]")
+  invoiceId         String?                          @unique
+  originalInvoiceId String?
+  createdAt         DateTime                         @default(now())
+  updatedAt         DateTime                         @default(now()) @updatedAt
+
+  @@unique([purchaseId, kind, sourceRef])
+  @@index([status, nextAttemptAt])
+  @@index([vendorId, paidAt])
+}
+
 /// Declarația GPSR a vânzătorului PER PRODUS (append-only, auditabilă).
 /// Generată doar pe server (lib/gpsrDeclaration.js): vânzătorul și
 /// utilizatorul din sesiune, versiunea curentă a informării, ora serverului.
@@ -6715,6 +7169,20 @@ enum CreatorProfileEventType {
   PAUSED
   RESUMED
   OFFER_DEACTIVATED_BY_ADMIN
+  // moderarea ofertelor (etapa 1c) - evenimentul are after.offerId / after.version
+  OFFER_SUBMITTED
+  OFFER_APPROVED
+  OFFER_CHANGES_REQUESTED
+  OFFER_REJECTED
+}
+
+/// Verificarea versiunii CURENTE a unei oferte (currentVersion). Vânzătorii văd doar
+/// approvedVersion; o versiune nouă în verificare nu o ascunde pe cea aprobată.
+enum CreatorOfferReviewStatus {
+  PENDING
+  APPROVED
+  CHANGES_REQUESTED
+  REJECTED
 }
 
 enum CreatorEmailStatus {
@@ -6775,11 +7243,13 @@ model CreatorProfile {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  influencer InfluencerProfile      @relation(fields: [influencerId], references: [id], onDelete: Cascade)
-  socials    CreatorSocialAccount[]
-  portfolio  CreatorPortfolioItem[]
-  offers     CreatorOffer[]
-  events     CreatorProfileEvent[]
+  influencer     InfluencerProfile      @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  socials        CreatorSocialAccount[]
+  portfolio      CreatorPortfolioItem[]
+  offers         CreatorOffer[]
+  events         CreatorProfileEvent[]
+  // etapa 2a: cererile de colaborare primite de la vânzători
+  collaborations CreatorCollaboration[]
 
   @@index([status, updatedAt])
   @@index([status, suspendedAt, pausedAt])
@@ -6831,6 +7301,15 @@ model CreatorOffer {
   // dezactivată de Admin (moderare): influencerul nu o poate reactiva
   disabledByAdminAt DateTime?
 
+  // moderare (etapa 1c): statusul versiunii curente + ultima versiune aprobată (publică)
+  reviewStatus    CreatorOfferReviewStatus @default(PENDING)
+  approvedVersion Int?
+  approvedAt      DateTime?
+  submittedAt     DateTime?
+  reviewedAt      DateTime?
+  reviewedById    String?
+  reviewMessage   String?                  @db.Text
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -6838,6 +7317,7 @@ model CreatorOffer {
   versions CreatorOfferVersion[]
 
   @@index([profileId, isActive])
+  @@index([reviewStatus, submittedAt])
 }
 
 model CreatorOfferVersion {
@@ -6889,6 +7369,163 @@ model CreatorProfileEvent {
 
   @@index([profileId, createdAt])
   @@index([emailStatus, createdAt])
+}
+
+/**
+ * ---------------- Artfest Creators 2a: colaborări în schimbul produselor ----------------
+ */
+
+/// Statusul unei colaborări vânzător -> influencer. Tranzițiile sunt validate DOAR pe server
+/// (services/creators/creatorCollaborationService.js). Clarificările NU schimbă statusul.
+enum CreatorCollabStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  IN_PROGRESS
+  CONTENT_SUBMITTED
+  COMPLETED
+  CANCELED
+}
+
+enum CreatorCollabEventType {
+  CREATED
+  CLARIFICATION
+  ACCEPTED
+  REJECTED
+  STARTED
+  CONTENT_SUBMITTED
+  REVISION_REQUESTED
+  COMPLETED
+  CANCELED
+}
+
+/// Problemă raportată Adminului de una dintre părți (fără penalizări automate).
+enum CreatorCollabIssueStatus {
+  OPEN
+  RESOLVED
+}
+
+/// Cerere de colaborare (etapa 2a: doar în schimbul produselor, fără plăți / comision /
+/// AWB / comenzi). vendorId fără relație Prisma: tabelele magazinului rămân neatinse.
+model CreatorCollaboration {
+  id              String              @id @default(cuid())
+  profileId       String
+  vendorId        String
+  createdByUserId String
+  // cheia de idempotență generată de formular: dublu-clic / retry => aceeași cerere
+  requestKey      String              @db.VarChar(64)
+  status          CreatorCollabStatus @default(PENDING)
+  // „PRODUCTS” = în schimbul produselor (singurul tip permis în 2a)
+  compensation    String              @default("PRODUCTS") @db.VarChar(20)
+
+  formats     String[]  @default([])
+  otherFormat String?   @db.VarChar(120)
+  brief       String    @db.Text
+  notes       String?   @db.Text
+  publishBy   DateTime?
+
+  // clarificări (fără schimbarea statusului): cine trebuie să răspundă - VENDOR | INFLUENCER
+  awaitingReplyFrom String? @db.VarChar(20)
+
+  // dovada promovării (fără verificare automată pe platforme)
+  contentUrl         String?   @db.VarChar(500)
+  contentPlatform    String?   @db.VarChar(20)
+  contentNote        String?   @db.Text
+  contentSubmittedAt DateTime?
+
+  respondedAt    DateTime?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  canceledAt     DateTime?
+  canceledByRole String?   @db.VarChar(20)
+  closeReason    String?   @db.Text
+
+  // concurență optimistă: fiecare tranziție crește versiunea
+  version Int @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  profile  CreatorProfile                @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  products CreatorCollaborationProduct[]
+  events   CreatorCollaborationEvent[]
+  issues   CreatorCollaborationIssue[]
+
+  @@unique([vendorId, requestKey])
+  @@index([vendorId, status, createdAt])
+  @@index([profileId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Produsele propuse: instantaneu (titlu, imagine, preț) la momentul cererii.
+/// productId fără relație: produsul poate fi editat / șters ulterior fără efect aici.
+model CreatorCollaborationProduct {
+  id              String  @id @default(cuid())
+  collaborationId String
+  productId       String
+  title           String  @db.VarChar(300)
+  imageUrl        String? @db.VarChar(1000)
+  priceCents      Int?
+  currency        String  @default("RON") @db.VarChar(8)
+  sort            Int     @default(0)
+
+  collaboration CreatorCollaboration @relation(fields: [collaborationId], references: [id], onDelete: Cascade)
+
+  @@unique([collaborationId, productId])
+  @@index([productId])
+}
+
+/// Istoric append-only: cine (rol + user), ce, când; mesajele de clarificare stau tot aici.
+model CreatorCollaborationEvent {
+  id              String                 @id @default(cuid())
+  collaborationId String
+  type            CreatorCollabEventType
+  actorUserId     String?
+  actorRole       String                 @db.VarChar(20)
+  fromStatus      CreatorCollabStatus?
+  toStatus        CreatorCollabStatus?
+  message         String?                @db.Text
+  meta            Json?
+  createdAt       DateTime               @default(now())
+
+  // email către cealaltă parte (outbox pe eveniment): NONE = evenimentul nu are email;
+  // emailSentTo = destinatarii deja serviți (reîncercarea nu retrimite)
+  emailStatus   CreatorEmailStatus @default(NONE)
+  emailAttempts Int                @default(0)
+  emailError    String?            @db.VarChar(200)
+  emailSentAt   DateTime?
+  emailSentTo   String[]           @default([])
+
+  collaboration CreatorCollaboration @relation(fields: [collaborationId], references: [id], onDelete: Cascade)
+
+  @@index([collaborationId, createdAt])
+  @@index([emailStatus, createdAt])
+}
+
+/// Problemă raportată de vânzător / influencer. Vizibilă doar raportorului și Adminului.
+/// openKey = "<colaborare>:<rol>" cât timp e deschisă (unic => o singură problemă deschisă
+/// per parte), null după rezolvare.
+model CreatorCollaborationIssue {
+  id               String                   @id @default(cuid())
+  collaborationId  String
+  reporterUserId   String
+  reporterRole     String                   @db.VarChar(20)
+  requestKey       String                   @db.VarChar(64)
+  category         String                   @db.VarChar(40)
+  description      String                   @db.Text
+  status           CreatorCollabIssueStatus @default(OPEN)
+  openKey          String?                  @unique @db.VarChar(120)
+  resolution       String?                  @db.Text
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  collaboration CreatorCollaboration @relation(fields: [collaborationId], references: [id], onDelete: Cascade)
+
+  @@unique([reporterUserId, requestKey])
+  @@index([status, createdAt])
+  @@index([collaborationId, createdAt])
 }
 
 /// „Sameday prin Artfest”: tariful simplu Artfest pe metodă de livrare (HOME | LOCKER | PUDO),
@@ -6970,4 +7607,1219 @@ model ProductCreateRequest {
 
   @@unique([vendorId, idempotencyKey])
   @@index([createdAt])
+}
+
+/**
+ * Store Builder - magazinul independent al unui VendorService (cel mult unul per magazin).
+ * Vendorul se află MEREU prin service.vendorId. Produsele, stocul și comenzile rămân cele din Artfest.
+ * Ciorna (draftConfig) nu e servită niciodată public; publicul vede doar publishedVersion.
+ * Pierderea abonamentului nu se scrie aici: accesul public se calculează din planul efectiv.
+ */
+enum IndependentStoreStatus {
+  UNPUBLISHED
+  PUBLISHED
+}
+
+model IndependentStore {
+  id        String @id @default(cuid())
+  serviceId String @unique
+
+  draftConfig    Json
+  draftRevision  Int      @default(1)
+  draftUpdatedAt DateTime @default(now())
+
+  status             IndependentStoreStatus @default(UNPUBLISHED)
+  publishedVersionId String?                @unique
+  publishedAt        DateTime?
+  unpublishedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  service          VendorService             @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  publishedVersion IndependentStoreVersion?  @relation("IndependentStorePublishedVersion", fields: [publishedVersionId], references: [id], onDelete: SetNull)
+  versions         IndependentStoreVersion[] @relation("IndependentStoreVersions")
+}
+
+/// Versiune publicată: se creează la publicare și nu se mai modifică.
+model IndependentStoreVersion {
+  id      String @id @default(cuid())
+  storeId String
+  number  Int
+
+  config        Json
+  draftRevision Int
+
+  publishedByUserId String?
+  createdAt         DateTime @default(now())
+
+  store       IndependentStore  @relation("IndependentStoreVersions", fields: [storeId], references: [id], onDelete: Cascade)
+  publishedIn IndependentStore? @relation("IndependentStorePublishedVersion")
+
+  @@unique([storeId, number])
+}
+
+/**
+ * Alegerile furnizorului la înregistrare (config/vendorOnboarding.js). DOAR intenție: planCode nu
+ * activează nimic; abonamentul efectiv e în VendorSubscription.
+ */
+model VendorOnboardingChoice {
+  vendorId       String   @id
+  businessDomain String   @db.VarChar(32)
+  siteType       String   @db.VarChar(32)
+  planCode       String   @db.VarChar(32)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+}
+
+/**
+ * ==================== Abonamente Pro/Business: domenii și discuții ====================
+ * services/planServices/*. Migrația 20261210180000_vendor_domain_meetings.
+ * Nimic de aici nu cumpără domenii și nu schimbă starea plăților: plata rămâne în Stripe.
+ */
+
+enum VendorDomainRequestStatus {
+  OPEN // de contactat / așteaptă discuția
+  IN_PROGRESS // discuția a avut loc, domeniul e în verificare / configurare
+  COMPLETED // domeniul e înregistrat și configurat
+  CANCELLED // închisă fără domeniu (ex. furnizorul renunță)
+}
+
+/**
+ * Solicitarea de domeniu inclus. Creată automat după PRIMA plată confirmată a unui abonament
+ * Pro/Business (slot 1). (vendorId, slot) unic = webhookuri repetate, reînnoiri, schimbări de plan
+ * și reactivări nu creează altă solicitare. Sloturile 2-3 (Business) le adaugă doar Admin:
+ * acordarea progresivă e încă în analiză. serviceId poate lipsi și se asociază ulterior.
+ * Solicitarea NU rezervă și NU cumpără domeniul.
+ */
+model VendorDomainRequest {
+  id                   String                    @id @default(cuid())
+  vendorId             String
+  slot                 Int                       @default(1)
+  serviceId            String?                   @unique
+  vendorSubscriptionId String?
+  stripeSubscriptionId String?                   @db.VarChar(255)
+  planCode             String                    @db.VarChar(32)
+  source               String                    @default("first_payment") @db.VarChar(32) // first_payment | admin
+  triggerInvoiceId     String?                   @db.VarChar(255)
+  status               VendorDomainRequestStatus @default(OPEN)
+  preferredDomain      String?                   @db.VarChar(253)
+  configuredDomain     String?                   @db.VarChar(253)
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  // „Domeniu confirmat” cu furnizorul (configuredDomain = denumirea confirmată), înainte de achiziție
+  confirmedAt          DateTime?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  vendor   Vendor          @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  service  VendorService?  @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  meetings VendorMeeting[]
+  domain   VendorDomain?
+
+  @@unique([vendorId, slot])
+  @@index([status, createdAt])
+}
+
+/**
+ * Calendarul unui membru al echipei (sau al echipei), cu disponibilitatea editabilă din Admin.
+ * Azi există unul singur (key "artfest-domenii"), doar pentru discuții telefonice despre domeniu.
+ * availability: vezi services/planServices/meetingAvailability.js (validată la salvare).
+ */
+model MeetingCalendar {
+  id           String   @id @default(cuid())
+  key          String   @unique @db.VarChar(64)
+  name         String   @db.VarChar(120)
+  hostUserId   String?
+  meetingTypes String[]
+  timezone     String   @default("Europe/Bucharest") @db.VarChar(64)
+  isActive     Boolean  @default(true)
+  availability Json
+  revision     Int      @default(1)
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  meetings VendorMeeting[]
+}
+
+enum VendorMeetingStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_ANSWER
+}
+
+enum VendorMeetingType {
+  DOMAIN_SETUP
+}
+
+enum VendorMeetingChannel {
+  PHONE
+}
+
+/**
+ * Discuție telefonică programată. Suprapunerile se previn în services/planServices/vendorMeetings.js
+ * (lock tranzacțional pe calendar) + indexuri parțiale în migrație (Prisma nu le poate exprima):
+ * - un singur SCHEDULED per (calendarId, startsAt);
+ * - un singur SCHEDULED per solicitare de domeniu.
+ * Reprogramarea anulează rândul vechi și creează unul nou (rescheduledFromId) = istoric complet.
+ * Telefonul și notițele interne nu ies niciodată pe rute publice.
+ */
+model VendorMeeting {
+  id                String               @id @default(cuid())
+  calendarId        String
+  vendorId          String
+  domainRequestId   String?
+  type              VendorMeetingType    @default(DOMAIN_SETUP)
+  channel           VendorMeetingChannel @default(PHONE)
+  status            VendorMeetingStatus  @default(SCHEDULED)
+  startsAt          DateTime
+  endsAt            DateTime
+  durationMinutes   Int
+  phone             String               @db.VarChar(32)
+  preferredDomain   String?              @db.VarChar(253)
+  createdByRole     String               @db.VarChar(16) // VENDOR | ADMIN
+  createdByUserId   String?
+  vendorConfirmedAt DateTime?
+  cancelledAt       DateTime?
+  cancelledByRole   String?              @db.VarChar(16)
+  cancelReason      String?              @db.VarChar(500)
+  rescheduledFromId String?              @unique
+  outcomeAt         DateTime?
+  outcomeByUserId   String?
+  internalNotes     String?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  calendar        MeetingCalendar      @relation(fields: [calendarId], references: [id], onDelete: Restrict)
+  vendor          Vendor               @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  domainRequest   VendorDomainRequest? @relation(fields: [domainRequestId], references: [id], onDelete: SetNull)
+  rescheduledFrom VendorMeeting?       @relation("VendorMeetingReschedule", fields: [rescheduledFromId], references: [id], onDelete: SetNull)
+  rescheduledTo   VendorMeeting?       @relation("VendorMeetingReschedule")
+
+  @@index([calendarId, status, startsAt])
+  @@index([vendorId, status, startsAt])
+  @@index([domainRequestId, status])
+  @@index([startsAt])
+}
+
+/**
+ * Notițe interne Admin despre un furnizor (abonament, domeniu). Niciodată vizibile furnizorului.
+ */
+model VendorAdminNote {
+  id           String   @id @default(cuid())
+  vendorId     String
+  scope        String   @default("subscription") @db.VarChar(32)
+  body         String
+  authorUserId String?
+  createdAt    DateTime @default(now())
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@index([vendorId, scope, createdAt])
+}
+
+/**
+ * Emailurile și notificările acestui flux, fără duplicate: rândul se REVENDICĂ (insert, key unic)
+ * înainte de trimitere. key = <tip>:<id> (ex. meeting:<id>:confirmed). FAILED se reia de job,
+ * cu aceeași cheie de idempotență la Resend.
+ */
+model PlanServiceDispatch {
+  key       String    @id @db.VarChar(191)
+  kind      String    @db.VarChar(48)
+  vendorId  String?
+  refId     String?
+  status    String    @default("PENDING") @db.VarChar(16) // PENDING | SENT | FAILED | SKIPPED
+  attempts  Int       @default(0)
+  lastError String?   @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+  updatedAt DateTime  @updatedAt
+
+  @@index([status, updatedAt])
+}
+
+/**
+ * ==================== Administrare domenii (Admin) ====================
+ * services/domains/*. Migrația 20261212180000_vendor_domains (NEAPLICATĂ până la aprobare).
+ * Domeniul e cumpărat MANUAL de Admin la RoTLD, pe numele furnizorului; Artfest nu cumpără și nu
+ * reînnoiește nimic automat. Statusul TEHNIC de aici e separat de abonament (VendorSubscription) și de
+ * publicarea magazinului (IndependentStore): „activ / suspendat / pregătit” se calculează, nu se scriu.
+ */
+enum VendorDomainTechStatus {
+  PURCHASED // achiziționat, pregătit pentru conectare
+  CONNECTING // operațiune în curs (lock scurt)
+  NEEDS_VERIFICATION // Vercel cere TXT _vercel (domeniul e folosit în alt cont Vercel)
+  AWAITING_NAMESERVERS // nameserverele de la RoTLD nu indică încă furnizorul DNS ales
+  AWAITING_DNS // delegarea / înregistrările DNS nu sunt încă propagate
+  AWAITING_SSL // DNS corect, certificatul HTTPS nu e încă emis
+  CONNECTED // conectat tehnic (DNS + SSL + HTTPS verificate)
+  ERROR // eroare de configurare / API; lastErrorCode + mesaj
+  DISCONNECTED // scos controlat din proiectul comun (operațiune confirmată și auditată)
+}
+
+/// Domeniul propriu al unui furnizor, asociat unui magazin (VendorService). hostname = domeniul principal (apex).
+model VendorDomain {
+  id              String  @id @default(cuid())
+  vendorId        String
+  serviceId       String?
+  domainRequestId String? @unique
+  hostname        String  @unique @db.VarChar(253)
+  wwwEnabled      Boolean @default(true)
+
+  // date generale (titularul: strict ce justifică achiziția; restul vine din profilul furnizorului)
+  registrar          String   @default("RoTLD") @db.VarChar(64)
+  registrantType     String   @db.VarChar(16) // PERSON | COMPANY
+  registrantName     String   @db.VarChar(200)
+  registrantTaxId    String?  @db.VarChar(32) // doar CUI-ul firmei; fără CNP
+  registrantVerified Boolean  @default(false)
+  purchasedAt        DateTime
+  expiresAt          DateTime
+  notes              String?
+
+  // date tehnice
+  techStatus             VendorDomainTechStatus @default(PURCHASED)
+  dnsMode                String                 @default("vercel_nameservers") @db.VarChar(32) // vercel_nameservers | external_records
+  provider               String                 @default("simulated") @db.VarChar(32) // simulated | vercel
+  providerProjectRef     String?                @db.VarChar(128)
+  providerState          Json? // ultimul răspuns relevant (verificare, înregistrări recomandate, nameservere)
+  sslStatus              String?                @db.VarChar(32) // pending | issued | error
+  wwwStatus              String?                @db.VarChar(32) // pending | redirecting | error
+  httpsStatus            String?                @db.VarChar(32) // pending | ok | error
+  siteStatus             String?                @db.VarChar(32) // pending | ok | error
+  existingRecords        Json? // MX / TXT găsite înainte de schimbarea nameserverelor (doar citire)
+  existingRecordsAckAt   DateTime?
+  existingRecordsAckById String?
+  nameserversConfirmedAt DateTime?
+  nameserversConfirmedBy String?
+  lastCheckedAt          DateTime?
+  lastErrorCode          String?                @db.VarChar(64)
+  lastError              String?                @db.VarChar(500)
+  operationLockId        String?                @db.VarChar(64)
+  operationLockedAt      DateTime?
+  connectedAt            DateTime?
+
+  // publicarea pe domeniu: aprobarea Admin (verificările se recalculează la fiecare cerere)
+  publicationApprovedAt DateTime?
+  publicationApprovedBy String?
+
+  disconnectedAt   DateTime?
+  disconnectedById String?
+  disconnectReason String?   @db.VarChar(500)
+  createdById      String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  vendor        Vendor                 @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  service       VendorService?         @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  domainRequest VendorDomainRequest?   @relation(fields: [domainRequestId], references: [id], onDelete: SetNull)
+  costs         VendorDomainCost[]
+  documents     VendorDomainDocument[]
+  events        VendorDomainEvent[]
+
+  @@index([vendorId])
+  @@index([serviceId])
+  @@index([techStatus, updatedAt])
+  @@index([expiresAt])
+}
+
+/// Costul unei achiziții sau reînnoiri. Doar se ADAUGĂ: corecțiile sunt rânduri noi (supersedesId), nu suprascrieri.
+model VendorDomainCost {
+  id                   String    @id @default(cuid())
+  domainId             String
+  kind                 String    @db.VarChar(16) // PURCHASE | RENEWAL
+  amountCents          Int
+  currency             String    @default("RON") @db.VarChar(3)
+  artfestCostCents     Int // costul efectiv suportat de Artfest (0 dacă îl plătește furnizorul)
+  paidAt               DateTime?
+  serviceProvider      String    @default("RoTLD") @db.VarChar(64)
+  invoiceNumber        String?   @db.VarChar(64)
+  invoiceDate          DateTime?
+  invoiceBeneficiary   String?   @db.VarChar(200)
+  paymentMethod        String?   @db.VarChar(32) // company_card | bank_transfer | other (fără date de card)
+  docsStatus           String    @default("MISSING") @db.VarChar(16) // MISSING | UPLOADED | VERIFIED | REJECTED
+  docsVerifiedAt       DateTime?
+  docsVerifiedById     String?
+  periodFrom           DateTime?
+  expiresAtAfter       DateTime? // la reînnoire: noua dată de expirare
+  vendorSubscriptionId String?
+  planCode             String?   @db.VarChar(32)
+  notes                String?
+  supersedesId         String?   @unique
+  idempotencyKey       String    @db.VarChar(64)
+  createdById          String?
+  createdAt            DateTime  @default(now())
+
+  domain     VendorDomain           @relation(fields: [domainId], references: [id], onDelete: Restrict)
+  supersedes VendorDomainCost?      @relation("VendorDomainCostCorrection", fields: [supersedesId], references: [id], onDelete: Restrict)
+  correction VendorDomainCost?      @relation("VendorDomainCostCorrection")
+  documents  VendorDomainDocument[]
+
+  @@unique([domainId, idempotencyKey])
+  @@index([paidAt])
+  @@index([docsStatus])
+}
+
+/// Factura RoTLD / dovada plății: PRIVATE, în baza de date (nu pe URL public); servite doar Admin, prin rută autorizată.
+model VendorDomainDocument {
+  id           String   @id @default(cuid())
+  domainId     String
+  costId       String
+  kind         String   @db.VarChar(16) // INVOICE | PAYMENT_PROOF | OTHER
+  fileName     String   @db.VarChar(200)
+  mimeType     String   @db.VarChar(64)
+  sizeBytes    Int
+  sha256       String   @db.VarChar(64)
+  content      Bytes
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  domain VendorDomain     @relation(fields: [domainId], references: [id], onDelete: Restrict)
+  cost   VendorDomainCost @relation(fields: [costId], references: [id], onDelete: Restrict)
+
+  @@unique([costId, sha256])
+  @@index([domainId])
+}
+
+/// Istoricul operațiunilor (audit): cine, ce, când, din ce stare în ce stare. Fără secrete în details.
+enum MarketplaceStatus {
+  ELIGIBLE // apare în marketplace (după moderarea produselor)
+  INDEPENDENT_ONLY // doar magazin independent: niciodată în marketplace
+  PENDING_REVIEW // a cerut intrarea în marketplace; până la decizia Admin = ca INDEPENDENT_ONLY
+}
+
+enum VendorActivityDomain {
+  HANDMADE_EVENTS
+  OTHER
+}
+
+// Istoricul eligibilității marketplace (append-only): magazin, domeniu de activitate, reverificări.
+model MarketplaceEligibilityEvent {
+  id          String   @id @default(cuid())
+  vendorId    String
+  serviceId   String?
+  action      String   @db.VarChar(48)
+  fromValue   String?  @db.VarChar(32)
+  toValue     String?  @db.VarChar(32)
+  reason      String?  @db.VarChar(1000)
+  actorUserId String?
+  actorRole   String?  @db.VarChar(16)
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  vendor  Vendor         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  service VendorService? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([vendorId, createdAt])
+  @@index([serviceId, createdAt])
+}
+
+model VendorDomainEvent {
+  id          String   @id @default(cuid())
+  domainId    String
+  action      String   @db.VarChar(48)
+  actorUserId String?
+  fromStatus  String?  @db.VarChar(32)
+  toStatus    String?  @db.VarChar(32)
+  message     String?  @db.VarChar(500)
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  domain VendorDomain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([domainId, createdAt])
+}
+
+// ==================== Târg Artfest - catalog public (artfest.ro/cadou) + rezervări online ====================
+// Tabele NOI, aditive. Sursa de adevăr pentru produse, prețuri și stoc rămâne ArtfestFairInventoryItem
+// (aceleași reguli de vandabilitate ca POS-ul). Rezervările NU scad stocul și NU sunt vânzări: vânzarea
+// se face doar prin POS (createSale), iar rezervarea păstrează legătura cu vânzarea (saleId).
+
+enum ArtfestCatalogCategoryKind {
+  CATEGORY
+  RECIPIENT
+}
+
+enum ArtfestCatalogPackagingKind {
+  BAG
+  WRAP
+  // accesorii propuse înainte de rezervare (scrisori, felicitări, seturi) - produse proprii Artfest din inventar
+  ACCESSORY
+}
+
+enum ArtfestCatalogPromoScope {
+  ALL
+  VENDOR
+  CATEGORY
+  ITEMS
+  ARTFEST_OWN
+}
+
+// ARTFEST = reducerea procentuală la casă (discountBps pe linie, vânzătorul neutru);
+// VENDOR  = prețul efectiv introdus la casă (reducere suportată de vânzător, doar cu acordul înregistrat)
+enum ArtfestCatalogPromoFunding {
+  ARTFEST
+  VENDOR
+}
+
+enum ArtfestCatalogPromoStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+enum ArtfestReservationStatus {
+  PENDING
+  CONFIRMED
+  READY_FOR_PICKUP
+  COMPLETED
+  CANCELED
+  REJECTED
+  EXPIRED
+}
+
+enum ArtfestReservationPaymentMethod {
+  CASH_ON_PICKUP
+  CARD_ON_PICKUP
+  ONLINE_CARD
+}
+
+enum ArtfestReservationPaymentStatus {
+  UNPAID
+  PAID_CASH
+  PAID_CARD
+  ONLINE_PENDING
+  PAID_ONLINE
+  PAYMENT_FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum ArtfestReservationLineKind {
+  PRODUCT
+  PACKAGING
+}
+
+// setările catalogului, per târg; totul OPRIT implicit
+model ArtfestFairCatalogSettings {
+  id                      String    @id @default(cuid())
+  fairId                  String    @unique
+  catalogEnabled          Boolean   @default(false)
+  reservationsEnabled     Boolean   @default(false)
+  heroTitle               String?   @db.VarChar(160)
+  heroMessage             String?   @db.VarChar(300)
+  bannerImageUrl          String?
+  locationText            String?   @db.VarChar(200)
+  periodText              String?   @db.VarChar(160)
+  directionsUrl           String?
+  // termenul implicit de ridicare după confirmare (ore); limitat de reservationsCloseAt
+  pickupHours             Int       @default(24)
+  // după acest moment: fără solicitări noi; termenele de ridicare nu îl pot depăși (NULL = fair.endsAt)
+  reservationsCloseAt     DateTime?
+  pickupSlots             String[]  @default([])
+  // clasificarea AI a catalogului, pornită / oprită din Admin (oprit implicit; folosește OPENAI_API_KEY existentă)
+  aiClassificationEnabled Boolean   @default(false)
+  // campaniile de reducere ale catalogului: aprobare explicită din Admin (NULL = blocate). Înlocuiește
+  // variabila de mediu; FAIR_CATALOG_PROMOS_ACTIVATION=off rămâne doar oprire de urgență (opțională).
+  promosApprovedAt        DateTime?
+  promosApprovedById      String?
+  promosApprovalNote      String?   @db.VarChar(300)
+  updatedById             String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  fair ArtfestFair @relation(fields: [fairId], references: [id], onDelete: Restrict)
+}
+
+model ArtfestFairCatalogCategory {
+  id        String                     @id @default(cuid())
+  fairId    String
+  kind      ArtfestCatalogCategoryKind @default(CATEGORY)
+  slug      String                     @db.VarChar(80)
+  name      String                     @db.VarChar(80)
+  imageUrl  String?
+  sortOrder Int                        @default(0)
+  isActive  Boolean                    @default(true)
+  createdAt DateTime                   @default(now())
+  updatedAt DateTime                   @updatedAt
+
+  fair  ArtfestFair                      @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  items ArtfestFairCatalogItemCategory[]
+
+  @@unique([fairId, slug])
+  @@index([fairId, kind, isActive, sortOrder])
+}
+
+// produs <-> categorie (mai multe categorii per produs, fără duplicarea produsului / stocului)
+model ArtfestFairCatalogItemCategory {
+  categoryId      String
+  inventoryItemId String
+  createdById     String?
+  createdAt       DateTime @default(now())
+
+  category      ArtfestFairCatalogCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  inventoryItem ArtfestFairInventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@id([categoryId, inventoryItemId])
+  @@index([inventoryItemId])
+}
+
+// prezentarea în catalog (recomandat / ascuns); lipsa rândului = vizibil, nerecomandat
+model ArtfestFairCatalogItem {
+  inventoryItemId     String   @id
+  fairId              String
+  featured            Boolean  @default(false)
+  hidden              Boolean  @default(false)
+  // fotografie doar pentru prezentarea în catalog (nu modifică inventarul); are prioritate față de cea din inventar
+  imageUrl            String?
+  // prezentare DOAR în catalogul /cadou (editorul Admin); NULL / gol = datele originale din inventar / marketplace
+  titleOverride       String?  @db.VarChar(200)
+  descriptionOverride String?  @db.Text
+  // galeria catalogului, ordonată (prima = principală, max. 12); poate conține și fotografii originale
+  extraImageUrls      String[] @default([])
+  updatedById         String?
+  updatedAt           DateTime @updatedAt
+
+  inventoryItem ArtfestFairInventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  fair          ArtfestFair              @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, featured])
+}
+
+// Sugestia AI (categorii + destinatari) pentru un produs din inventarul târgului: o singură sugestie
+// curentă per produs. NU se publică: se aplică în ArtfestFairCatalogItemCategory doar după acceptarea
+// din Admin (doar adăugări; atribuirile existente nu se modifică). inputHash = amprenta datelor
+// trimise (denumire, descriere, fotografie, preț, categorii permise, model, prompt): aceeași amprentă
+// => fără un nou apel AI. status: PENDING | ACCEPTED | REJECTED | FAILED.
+model ArtfestFairCatalogAiSuggestion {
+  inventoryItemId String    @id
+  fairId          String
+  inputHash       String    @db.VarChar(64)
+  status          String    @default("PENDING") @db.VarChar(16)
+  // id-uri ArtfestFairCatalogCategory (validate la generare și din nou la acceptare)
+  categoryIds     String[]  @default([])
+  // [{ id, confidence }] - pentru afișare; motivul scurt în note
+  details         Json      @default("[]")
+  note            String?   @db.VarChar(300)
+  model           String?   @db.VarChar(40)
+  usedImage       Boolean   @default(false)
+  inputTokens     Int       @default(0)
+  outputTokens    Int       @default(0)
+  costMicroUsd    Int       @default(0)
+  error           String?   @db.VarChar(120)
+  createdById     String?
+  decidedById     String?
+  decidedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  inventoryItem ArtfestFairInventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  fair          ArtfestFair              @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, status])
+}
+
+// pungi de cadou / împachetare alese de client. Se vând prin POS doar ca produse Artfest - stoc propriu din
+// inventar (inventoryItemId): prețul și stocul vin de acolo. displayPriceCents = configurația dorită
+// (referință în Admin); o opțiune nelegată de inventar nu apare public.
+model ArtfestFairCatalogPackaging {
+  id                String                      @id @default(cuid())
+  fairId            String
+  kind              ArtfestCatalogPackagingKind
+  name              String                      @db.VarChar(80)
+  description       String?                     @db.VarChar(300)
+  imageUrl          String?
+  displayPriceCents Int
+  inventoryItemId   String?                     @unique
+  sortOrder         Int                         @default(0)
+  isActive          Boolean                     @default(false)
+  updatedById       String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+
+  fair             ArtfestFair                  @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  inventoryItem    ArtfestFairInventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  reservationLines ArtfestFairReservationLine[]
+
+  @@index([fairId, isActive, sortOrder])
+}
+
+// campanii de reducere ale catalogului; activarea e blocată până la aprobarea mecanismului financiar
+model ArtfestFairCatalogPromo {
+  id             String                     @id @default(cuid())
+  fairId         String
+  name           String                     @db.VarChar(120)
+  percentBps     Int
+  scope          ArtfestCatalogPromoScope
+  vendorId       String?
+  categoryId     String?
+  itemIds        String[]                   @default([])
+  funding        ArtfestCatalogPromoFunding @default(ARTFEST)
+  status         ArtfestCatalogPromoStatus  @default(DRAFT)
+  startsAt       DateTime?
+  endsAt         DateTime?
+  // acordurile vânzătorilor (funding VENDOR): [{ vendorId, recordedAt, recordedById, note }]
+  vendorConsents Json                       @default("[]")
+  createdById    String?
+  activatedAt    DateTime?
+  activatedById  String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  fair ArtfestFair @relation(fields: [fairId], references: [id], onDelete: Restrict)
+
+  @@index([fairId, status])
+}
+
+// solicitarea / rezervarea online. Totalurile = cotația serverului (bani întregi), la trimitere sau după
+// ultima modificare Admin (revision). Nu e vânzare: încasarea există doar prin saleId (POS).
+model ArtfestFairReservation {
+  id                    String                          @id @default(cuid())
+  fairId                String
+  number                Int
+  reference             String                          @unique @db.VarChar(20)
+  status                ArtfestReservationStatus        @default(PENDING)
+  paymentMethod         ArtfestReservationPaymentMethod
+  paymentStatus         ArtfestReservationPaymentStatus @default(UNPAID)
+  // date personale: doar Admin; NULL după anonimizare
+  customerName          String?                         @db.VarChar(120)
+  customerPhone         String?                         @db.VarChar(20)
+  phoneHash             String?                         @db.VarChar(64)
+  pickupDate            DateTime                        @db.Date
+  pickupSlot            String?                         @db.VarChar(40)
+  customerNotes         String?                         @db.Text
+  wrapNotes             String?                         @db.Text
+  adminNotes            String?                         @db.Text
+  pickupDeadlineAt      DateTime?
+  productsListCents     Int
+  productsDiscountCents Int                             @default(0)
+  bagsCents             Int                             @default(0)
+  wrapCents             Int                             @default(0)
+  totalCents            Int
+  revision              Int                             @default(1)
+  // modificare Admin încă necomunicată clientului (preț / conținut)
+  changeNoticePending   Boolean                         @default(false)
+  setAsideConfirmed     Boolean                         @default(false)
+  // prima deschidere în Admin (NULL = nouă, necitită)
+  viewedAt              DateTime?
+  idempotencyKey        String                          @unique @db.VarChar(100)
+  requestHash           String                          @db.VarChar(64)
+  contentHash           String                          @db.VarChar(64)
+  saleId                String?                         @unique
+  completedPartially    Boolean                         @default(false)
+  confirmedAt           DateTime?
+  confirmedById         String?
+  readyAt               DateTime?
+  completedAt           DateTime?
+  completedById         String?
+  canceledAt            DateTime?
+  rejectedAt            DateTime?
+  expiredAt             DateTime?
+  closedReason          String?                         @db.VarChar(300)
+  anonymizedAt          DateTime?
+  createdAt             DateTime                        @default(now())
+  updatedAt             DateTime                        @updatedAt
+
+  fair   ArtfestFair                   @relation(fields: [fairId], references: [id], onDelete: Restrict)
+  sale   ArtfestFairSale?              @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  lines  ArtfestFairReservationLine[]
+  events ArtfestFairReservationEvent[]
+
+  @@unique([fairId, number])
+  @@index([fairId, status, createdAt])
+  @@index([phoneHash, createdAt])
+  @@index([status, pickupDeadlineAt])
+}
+
+model ArtfestFairReservationLine {
+  id                String                      @id @default(cuid())
+  reservationId     String
+  kind              ArtfestReservationLineKind  @default(PRODUCT)
+  inventoryItemId   String?
+  packagingId       String?
+  titleSnapshot     String                      @db.VarChar(200)
+  creatorSnapshot   String?                     @db.VarChar(160)
+  imageUrlSnapshot  String?
+  quantity          Int
+  unitListCents     Int
+  lineListCents     Int
+  lineDiscountCents Int                         @default(0)
+  lineTotalCents    Int
+  promoId           String?
+  promoBps          Int?
+  promoFunding      ArtfestCatalogPromoFunding?
+  completedQty      Int                         @default(0)
+  createdAt         DateTime                    @default(now())
+
+  reservation   ArtfestFairReservation       @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  inventoryItem ArtfestFairInventoryItem?    @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+  packaging     ArtfestFairCatalogPackaging? @relation(fields: [packagingId], references: [id], onDelete: SetNull)
+
+  @@unique([reservationId, inventoryItemId])
+  @@index([inventoryItemId])
+  @@index([packagingId])
+}
+
+model ArtfestFairReservationEvent {
+  id            String   @id @default(cuid())
+  reservationId String
+  type          String   @db.VarChar(40)
+  fromStatus    String?  @db.VarChar(30)
+  toStatus      String?  @db.VarChar(30)
+  actorUserId   String?
+  data          Json?
+  createdAt     DateTime @default(now())
+
+  reservation ArtfestFairReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@index([reservationId, createdAt])
+}
+
+/// Categorie individuală a unui magazin (per VendorService), creată de vânzător. Separată de categoriile
+/// generale Artfest (Product.category / ProductAdditionalCategory), de eligibilitatea marketplace și de
+/// ramura comercială: aceeași structură servește magazinul din marketplace, magazinul independent și,
+/// ulterior, Artfest Studio. Două niveluri: categorie (parentId null) și subcategorie.
+model StoreCategory {
+  id          String  @id @default(cuid())
+  serviceId   String
+  parentId    String?
+  name        String
+  slug        String // stabilit la creare; redenumirea nu schimbă adresa ?categorie=
+  description String? // text scurt (max 500), afișat la filtrarea pe categorie
+  imageUrl    String? // imagine reprezentativă, încărcată prin infrastructura R2 a fotografiilor de produs
+  sortOrder   Int     @default(0)
+  isVisible   Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  service  VendorService          @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  parent   StoreCategory?         @relation("StoreCategoryTree", fields: [parentId], references: [id], onDelete: NoAction)
+  children StoreCategory[]        @relation("StoreCategoryTree")
+  products ProductStoreCategory[]
+
+  @@unique([serviceId, slug])
+  @@index([serviceId, parentId, sortOrder])
+}
+
+/// Legătura produs - categorie individuală (același magazin, verificat în aplicație).
+model ProductStoreCategory {
+  productId  String
+  categoryId String
+  createdAt  DateTime @default(now())
+
+  product  Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category StoreCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@index([categoryId])
+}
+
+/// Transferul Stripe către un vânzător, salvat ca intenție ÎNAINTE de apelul Stripe.
+/// INTENT / UNKNOWN blochează rambursarea comenzii (services/orderFinance.js).
+model OrderTransfer {
+  id               String   @id @default(cuid())
+  orderId          String
+  vendorId         String
+  stripeChargeId   String   @db.VarChar(255)
+  stripeTransferId String?  @unique @db.VarChar(255)
+  idempotencyKey   String   @unique @db.VarChar(255)
+  status           String   @default("INTENT") @db.VarChar(20)
+  amountCents      Int
+  currency         String   @db.VarChar(8)
+  error            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  order          Order                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  vendor         Vendor               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  costRecoveries VendorCostRecovery[]
+
+  @@unique([orderId, vendorId, stripeChargeId], map: "OrderTransfer_order_vendor_charge_key")
+}
+
+/// O operațiune de rambursare a plății cu cardul (Admin, client, webhook sau Stripe Dashboard).
+/// În SQL există și indexul unic parțial "OrderRefund_one_active_per_order": cel mult o operațiune activă
+/// (STARTED, RECOVERING, REFUNDING, PENDING, BLOCKED) per comandă. Prisma nu îl poate exprima aici.
+model OrderRefund {
+  id             String    @id @default(cuid())
+  orderId        String
+  stripeChargeId String    @db.VarChar(255)
+  stripeRefundId String?   @unique @db.VarChar(255)
+  idempotencyKey String    @unique @db.VarChar(255)
+  scope          String    @db.VarChar(20)
+  source         String    @db.VarChar(20)
+  status         String    @default("STARTED") @db.VarChar(20)
+  amountCents    Int
+  currency       String    @db.VarChar(8)
+  blockCode      String?   @db.VarChar(64)
+  error          String?
+  actorId        String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  completedAt    DateTime?
+
+  order       Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  reversals   OrderTransferReversal[]
+  costCharges VendorCostCharge[]
+
+  @@index([orderId])
+}
+
+/// Suma recuperată de la un vânzător în cadrul unei rambursări.
+model OrderTransferReversal {
+  id               String   @id @default(cuid())
+  refundId         String
+  stripeTransferId String   @db.VarChar(255)
+  stripeReversalId String?  @unique @db.VarChar(255)
+  idempotencyKey   String   @unique @db.VarChar(255)
+  status           String   @default("INTENT") @db.VarChar(20)
+  amountCents      Int
+  error            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  refund OrderRefund @relation(fields: [refundId], references: [id], onDelete: Restrict)
+
+  @@unique([refundId, stripeTransferId], map: "OrderTransferReversal_refund_transfer_key")
+}
+
+// =====================================================================
+// Costuri nerecuperabile per vânzător (services/vendorCosts.js), ex. taxa Stripe pierdută la o rambursare.
+// Un cost = o înregistrare (idempotencyKey unic); recuperările efective (compensări din transferuri,
+// anulări de compensare) sunt rânduri separate; istoricul fiecărei decizii în VendorCostEvent.
+// recoveredCents e păstrat în aceeași tranzacție cu recuperările și nu poate depăși costul (CHECK în migrație).
+// Responsabilul NEDETERMINAT nu se recuperează niciodată automat; recuperarea efectivă e oprită până la
+// aprobarea regulilor contractuale și fiscale (VENDOR_COST_RECOVERY_ENABLED + regula aprobată în cod).
+// =====================================================================
+enum CostResponsibleParty {
+  VENDOR
+  CUSTOMER
+  ARTFEST
+  PAYMENT_PROVIDER
+  UNDETERMINED
+}
+
+enum VendorCostStatus {
+  RECORDED // înregistrat; responsabil sau regulă nestabilite - nimic de recuperat
+  RECOVERABLE // suportat de vânzător conform regulii aprobate, nerecuperat încă
+  PARTIALLY_RECOVERED
+  RECOVERED
+  ARTFEST_BORNE // suportat de Artfest (eroare Artfest / procesator)
+  WAIVED // Admin a renunțat la recuperare
+  DISPUTED // contestat de vânzător: nu se recuperează până la decizie
+}
+
+model VendorCostCharge {
+  id               String               @id @default(cuid())
+  vendorId         String
+  orderId          String
+  orderRefundId    String?
+  salesChannel     String?              @db.VarChar(20)
+  kind             String               @db.VarChar(40) // STRIPE_FEE_LOST | RETURN_SHIPPING | ...
+  refundScope      String?              @db.VarChar(20) // FULL | PARTIAL
+  reasonCode       String?              @db.VarChar(64)
+  reasonNote       String?              @db.VarChar(1000)
+  responsibleParty CostResponsibleParty @default(UNDETERMINED)
+  costBearer       String?              @db.VarChar(20) // VENDOR | ARTFEST | null = nedecis
+  amountCents      Int // costul REAL nerecuperabil (din alocarea taxei Stripe pe vânzător)
+  recoveredCents   Int                  @default(0)
+  currency         String               @default("RON") @db.VarChar(8)
+  ruleVersion      String?              @db.VarChar(40)
+  status           VendorCostStatus     @default(RECORDED)
+  idempotencyKey   String               @unique @db.VarChar(255)
+  basis            Json? // cum s-a calculat costul (taxa alocată, brut, sumă rambursată)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  vendor      Vendor               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  order       Order                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderRefund OrderRefund?         @relation(fields: [orderRefundId], references: [id], onDelete: Restrict)
+  recoveries  VendorCostRecovery[]
+  events      VendorCostEvent[]
+
+  @@index([vendorId, status])
+  @@index([orderId])
+  @@index([orderRefundId])
+}
+
+model VendorCostRecovery {
+  id              String   @id @default(cuid())
+  chargeId        String
+  orderTransferId String?
+  amountCents     Int // > 0 recuperat (compensat dintr-un transfer); < 0 compensare anulată (transfer reversat)
+  sourceKey       String   @unique @db.VarChar(255) // ex. "transfer:<orderTransferId>:<chargeId>"
+  note            String?  @db.VarChar(500)
+  createdAt       DateTime @default(now())
+
+  charge        VendorCostCharge @relation(fields: [chargeId], references: [id], onDelete: Restrict)
+  orderTransfer OrderTransfer?   @relation(fields: [orderTransferId], references: [id], onDelete: Restrict)
+
+  @@index([chargeId])
+  @@index([orderTransferId])
+}
+
+model VendorCostEvent {
+  id          String   @id @default(cuid())
+  chargeId    String
+  type        String   @db.VarChar(40) // CREATED | RESPONSIBILITY_SET | RECOVERED | RECOVERY_REVERSED | WAIVED | DISPUTED | NOTE
+  actorUserId String?
+  data        Json?
+  createdAt   DateTime @default(now())
+
+  charge VendorCostCharge @relation(fields: [chargeId], references: [id], onDelete: Restrict)
+
+  @@index([chargeId, createdAt])
+}
+
+// =====================================================================
+// Rambursuri încasate prin contul Sameday al Artfest + decontări către furnizori (services/codSettlement.js).
+// Un ramburs = un AWB (CodCollection, unic pe courierAwbId). Devine DISPONIBIL pentru decontare DOAR după ce
+// linia lui apare într-un borderou Sameday importat (CodRemittanceLine) ȘI Artfest a confirmat încasarea în bancă a
+// borderoului (CodRemittance.bankConfirmedAt), cu suma egală cu cea așteptată. Statusul de livrare nu e suficient.
+// Un ramburs intră în cel mult un decont (VendorSettlementItem.codCollectionId unic). Comisionul NU se scade aici:
+// se facturează lunar ca până acum (Model B), doar se afișează. Totul e OPRIT (COD_SETTLEMENT_ENABLED).
+// =====================================================================
+enum CodCollectionStatus {
+  EXPECTED // AWB cu ramburs creat; nimic confirmat
+  CANCELLED // AWB anulat înainte de încasare
+  NOT_COLLECTED // colet refuzat / returnat: fără încasare
+  REPORTED // apare în borderoul Sameday; încasarea Artfest neconfirmată
+  AVAILABLE // borderou + încasare bancară confirmate, sumă egală: poate intra într-un decont
+  MISMATCH // sumă diferită / linie dublă: decizie Admin
+  SETTLED // decontat (decont marcat plătit)
+}
+
+enum CodRemittanceStatus {
+  IMPORTED
+  BANK_CONFIRMED
+  MISMATCH
+}
+
+enum VendorSettlementStatus {
+  DRAFT
+  APPROVED
+  PAID // plata înregistrată manual de Admin (fără transfer bancar automat)
+  CANCELLED
+}
+
+model CodCollection {
+  id              String              @id @default(cuid())
+  vendorId        String
+  orderId         String
+  shipmentId      String
+  courierAwbId    String              @unique
+  awbNumber       String?             @db.VarChar(120)
+  clientReference String              @db.VarChar(160)
+  salesChannel    String?             @db.VarChar(20)
+  currency        String              @default("RON") @db.VarChar(8)
+  status          CodCollectionStatus @default(EXPECTED)
+
+  // valori în bani, fixate la crearea AWB-ului (estimare) - fără valori inventate
+  expectedCents         Int // suma de încasat ramburs (CourierAwb.codAmount)
+  productsCents         Int // valoarea produselor din expediere
+  customerShippingCents Int // transportul achitat de client (Shipment.price)
+  depositPaidCents      Int     @default(0) // avans plătit online (încasat separat, prin Stripe)
+  commissionCents       Int? // comisionul Artfest (ledger / snapshot) - informativ, facturat lunar
+  carrierCostCents      Int? // costul Sameday cunoscut (final > raportat la AWB), informativ
+  carrierCostSource     String? @db.VarChar(32)
+  shippingRetainedCents Int     @default(0) // transport reținut de Artfest (factura Sameday o plătește Artfest)
+  vendorPayableCents    Int     @default(0) // de decontat furnizorului = încasat - transport reținut
+
+  // reconciliere
+  reportedCents    Int? // suma din borderoul Sameday
+  remittanceLineId String?   @unique
+  availableAt      DateTime?
+  ruleVersion      String    @db.VarChar(40)
+  note             String?   @db.VarChar(500)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  vendor         Vendor                @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  courierAwb     CourierAwb            @relation(fields: [courierAwbId], references: [id], onDelete: Restrict)
+  remittanceLine CodRemittanceLine?    @relation(fields: [remittanceLineId], references: [id], onDelete: Restrict)
+  settlementItem VendorSettlementItem?
+
+  @@index([vendorId, status])
+  @@index([orderId])
+  @@index([shipmentId])
+  @@index([awbNumber])
+}
+
+model CodRemittance {
+  id                 String              @id @default(cuid())
+  provider           String              @default("SAMEDAY") @db.VarChar(32)
+  reference          String              @db.VarChar(120) // identificatorul borderoului Sameday
+  transferredAt      DateTime?
+  reportedTotalCents Int
+  lineCount          Int
+  status             CodRemittanceStatus @default(IMPORTED)
+  bankReceivedCents  Int?
+  bankReference      String?             @db.VarChar(120)
+  bankReceivedAt     DateTime?
+  bankConfirmedAt    DateTime?
+  bankConfirmedById  String?
+  importedById       String?
+  source             String              @db.VarChar(40) // MANUAL_JSON | CSV_MAPPED
+  sourceDigest       String              @db.VarChar(64) // amprenta fișierului importat
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  lines CodRemittanceLine[]
+
+  @@unique([provider, reference])
+}
+
+model CodRemittanceLine {
+  id           String   @id @default(cuid())
+  remittanceId String
+  awbNumber    String   @db.VarChar(120)
+  amountCents  Int
+  matchStatus  String   @default("UNMATCHED") @db.VarChar(24) // UNMATCHED | MATCHED | AMOUNT_MISMATCH | DUPLICATE
+  createdAt    DateTime @default(now())
+
+  remittance CodRemittance  @relation(fields: [remittanceId], references: [id], onDelete: Cascade)
+  collection CodCollection?
+
+  @@unique([remittanceId, awbNumber])
+  @@index([awbNumber])
+}
+
+model VendorSettlement {
+  id                    String                 @id @default(cuid())
+  vendorId              String
+  status                VendorSettlementStatus @default(DRAFT)
+  currency              String                 @default("RON") @db.VarChar(8)
+  collectedCents        Int
+  shippingRetainedCents Int
+  payableCents          Int
+  commissionInfoCents   Int                    @default(0) // doar afișat: comisionul se facturează lunar
+  itemCount             Int
+  ruleVersion           String                 @db.VarChar(40)
+  createdById           String?
+  approvedById          String?
+  approvedAt            DateTime?
+  paidById              String?
+  paidAt                DateTime?
+  paidReference         String?                @db.VarChar(120)
+  cancelledAt           DateTime?
+  history               Json? // [{ at, by, action, data }] - istoricul deciziilor
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  vendor Vendor                 @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  items  VendorSettlementItem[]
+
+  @@index([vendorId, status])
+}
+
+model VendorSettlementItem {
+  id                    String   @id @default(cuid())
+  settlementId          String
+  codCollectionId       String   @unique // un ramburs într-un singur decont
+  collectedCents        Int
+  shippingRetainedCents Int
+  payableCents          Int
+  createdAt             DateTime @default(now())
+
+  settlement VendorSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  collection CodCollection    @relation(fields: [codCollectionId], references: [id], onDelete: Restrict)
+
+  @@index([settlementId])
+}
+
+// =====================================================================
+// Programul de facturare al FURNIZORULUI (services/invoicing/). Complet separat de contul SmartBill al Artfest
+// (SMARTBILL_* din mediu, doar pentru serviciile platformei). provider: EXTERNAL | OBLIO | SMARTBILL | FGO |
+// FACTURIS_ONLINE (codurile din services/invoicing/providers.js; doar EXTERNAL și OBLIO funcționează acum).
+// Credențialele: criptate (INTEGRATION_CREDENTIALS_KEY, lib/secretBox.js, AAD legat de furnizor + program),
+// niciodată returnate în API. mode: MANUAL (AUTO neactivat).
+// =====================================================================
+model VendorInvoicingSettings {
+  id                    String    @id @default(cuid())
+  vendorId              String    @unique
+  provider              String    @default("EXTERNAL") @db.VarChar(32)
+  mode                  String    @default("MANUAL") @db.VarChar(16)
+  status                String    @default("NOT_CONNECTED") @db.VarChar(24) // NOT_CONNECTED | CONNECTED | INVALID
+  credentialsCipher     String?   @db.Text
+  credentialsKeyVersion Int?
+  accountLabel          String?   @db.VarChar(160) // ex. emailul contului, afișat mascat
+  companyCif            String?   @db.VarChar(32)
+  companyName           String?   @db.VarChar(200)
+  seriesName            String?   @db.VarChar(32)
+  lastCheckedAt         DateTime?
+  lastError             String?   @db.VarChar(500)
+  connectedAt           DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+}
+
+/// Clientul unui magazin independent (doar Business). Contul aparține UNUI magazin: același email poate avea
+/// conturi distincte în magazine diferite și nu e un cont Artfest Marketplace. Migrația 20261222140000.
+model StorefrontCustomer {
+  id              String    @id @default(cuid())
+  serviceId       String
+  vendorId        String
+  email           String    @db.VarChar(254)
+  emailNormalized String    @db.VarChar(254)
+  passwordHash    String?
+  name            String    @db.VarChar(120)
+  phone           String?   @db.VarChar(40)
+  emailVerifiedAt DateTime?
+  tokenVersion    Int       @default(0)
+  status          String    @default("ACTIVE") @db.VarChar(16)
+  termsAcceptedAt DateTime?
+  lastLoginAt     DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  service   VendorService               @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  tokens    StorefrontCustomerToken[]
+  addresses StorefrontCustomerAddress[]
+
+  @@unique([serviceId, emailNormalized])
+  @@index([vendorId, createdAt])
+  @@index([emailNormalized])
+}
+
+/// Tokenurile unui client de magazin (doar hash SHA-256): VERIFY_EMAIL, RESET_PASSWORD, DOCUMENTS.
+model StorefrontCustomerToken {
+  id         String    @id @default(cuid())
+  customerId String
+  purpose    String    @db.VarChar(24)
+  tokenHash  String    @unique @db.VarChar(64)
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  customer StorefrontCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, purpose])
+}
+
+/// Adresele de livrare salvate ale unui client de magazin.
+model StorefrontCustomerAddress {
+  id         String   @id @default(cuid())
+  customerId String
+  firstName  String   @db.VarChar(80)
+  lastName   String   @db.VarChar(80)
+  phone      String   @db.VarChar(40)
+  county     String   @db.VarChar(120)
+  city       String   @db.VarChar(160)
+  street     String   @db.VarChar(500)
+  postalCode String?  @db.VarChar(16)
+  notes      String?  @db.VarChar(500)
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  customer StorefrontCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
 }

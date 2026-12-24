@@ -218,6 +218,7 @@ const product = (id, vendorId, extra = {}) => ({
     title: `Magazin ${vendorId}`,
     isActive: true,
     status: "ACTIVE",
+    marketplaceStatus: "ELIGIBLE", // valoarea implicită din schemă (magazinele existente)
     type: { code: "products" },
     profile: { displayName: `Magazin ${vendorId}`, slug: vendorId },
   },
@@ -261,7 +262,7 @@ before(async () => {
   reg("../db.js", { namedExports: { prisma: dbProxy } });
   reg("../lib/openai.js", { namedExports: { openai: {} } });
   reg("../services/vendorAttributionStats.js", { namedExports: { getDiscountCodeStats: async () => new Map() } });
-  reg("./vendorOrdersRoutes.js", { namedExports: { computeVendorEarningForShipment: async () => null } });
+  reg("./vendorOrdersRoutes.js", { namedExports: { getFixedEarningForShipment: async () => null } });
   reg("../api/auth.js", {
     namedExports: {
       authRequired: (req, res, next) => {
@@ -530,6 +531,17 @@ test("product-search: DOAR produsele publice ale vendorului (fără B, fără as
   assert.equal(res.body.total, 2);
   assert.ok(res.body.products.every((p) => p.isOwn === true));
   assert.equal(res.body.maxProducts, 300);
+});
+
+test("product-search: separarea marketplace - produsele magazinelor INDEPENDENT_ONLY / PENDING_REVIEW nu apar", async () => {
+  const store = (marketplaceStatus) => ({ ...product("x", "vendor-a").service, marketplaceStatus });
+  tables.product.push(
+    product("a6", "vendor-a", { title: "Cană independentă", service: store("INDEPENDENT_ONLY") }),
+    product("a7", "vendor-a", { title: "Cană în evaluare", service: store("PENDING_REVIEW") })
+  );
+  const res = await call("GET", "/product-search?q=can%C4%83");
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body.products.map((p) => p.id).sort(), ["a1", "a2"]);
 });
 
 test("product-search: paginare (hasMore) și filtre de preț", async () => {

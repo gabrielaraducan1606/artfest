@@ -1,3 +1,4 @@
+import { marketplaceEligibleClause } from "../lib/marketplaceVisibility.js";
 import express from "express";
 import { prisma } from "../db.js";
 import {
@@ -106,6 +107,7 @@ router.get("/google-shopping-feed.xml", async (req, res, next) => {
         service: {
           isActive: true,
           status: "ACTIVE",
+          ...marketplaceEligibleClause(),
           vendor: {
             isActive: true,
           },

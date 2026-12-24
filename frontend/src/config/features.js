@@ -103,6 +103,33 @@ export const COURIER_MANUAL_SHIPPING_MESSAGE = "Momentan poți expedia comanda f
 export const ATTRIBUTION_REQUIRES_CONSENT = false;
 
 /*
+ * OWN_ATTRIBUTION_ENABLED - clientul adus prin linkul propriu al magazinului rămâne al lui
+ * (90 de zile, per magazin), iar codul de reducere / colecția nu mai fac singure comanda proprie.
+ *
+ * Se pornește ODATĂ cu OWN_ATTRIBUTION_ENABLED=true din backend, după actualizarea documentelor
+ * publicate (vendor_terms, cookies) și după migrația 20261207150000. Schimbă și textele despre
+ * comision din panoul vânzătorului.
+ */
+export const OWN_ATTRIBUTION_ENABLED = false;
+
+/*
+ * STORE_BUILDER_ENABLED (VITE_STORE_BUILDER_ENABLED) - configurarea magazinului independent: ruta
+ * /vendor/store-builder, linkul din meniu și cardul din dashboard. Cere în backend
+ * STORE_BUILDER_ENABLED=true și migrația 20261208180000_independent_store.
+ *   - "1" / "true"           pornit;
+ *   - altă valoare           OPRIT explicit (și local);
+ *   - nesetat / gol          oprit în build-ul de producție; pornit DOAR în serverul de dezvoltare Vite
+ *                            (import.meta.env.DEV), pentru testarea locală. Ce poate publica vânzătorul
+ *                            decide tot backendul (services/storeBuilder/publishRight.js).
+ */
+export function resolveStoreBuilderEnabled(env = {}) {
+  const raw = String(env?.VITE_STORE_BUILDER_ENABLED ?? "").trim();
+  if (raw) return isExplicitlyOn(raw);
+  return env?.DEV === true && env?.PROD !== true;
+}
+export const STORE_BUILDER_ENABLED = resolveStoreBuilderEnabled(BUILD_ENV);
+
+/*
  * AI_IMAGE_EDITING_ENABLED - editarea / generarea fotografiilor cu AI
  * (modelul gpt-image-1, oprit de OpenAI pe 2026-10-23). Oprire TEMPORARĂ,
  * fixă în cod, până la decizia de migrare la alt model.
@@ -124,7 +151,29 @@ export const AI_IMAGE_EDITING_ENABLED = false;
 export const AI_IMAGE_EDITING_UNAVAILABLE_MESSAGE = "Funcționalitate temporar indisponibilă";
 
 /*
+ * „Editează cu AI” pe fotografiile produselor (editorul profesional, features/aiImageEditor):
+ * comutator PROPRIU, separat de fluxurile vechi de mai sus (care rămân oprite).
+ * Pornit DOAR în `vite dev` cu VITE_AI_PRODUCT_IMAGE_EDITOR=1 (.env.development.local);
+ * un build de producție îl are mereu oprit. Perechea din backend: AI_PRODUCT_IMAGE_EDITOR_ENABLED.
+ * Disponibil pentru toate abonamentele; costul se plătește în credite AI.
+ */
+const FEATURE_ENV = (typeof import.meta !== "undefined" && import.meta.env) || {};
+export const AI_PRODUCT_IMAGE_EDITOR_ENABLED =
+  FEATURE_ENV.DEV === true && ["1", "true"].includes(String(FEATURE_ENV.VITE_AI_PRODUCT_IMAGE_EDITOR ?? "").trim().toLowerCase());
+
+/*
  * Smart Listing (formularul nou pentru produse noi): accesul NU se
  * controlează aici, ci în features/smartListing/smartListingAccess.js
  * (doar `vite dev` + VITE_SMART_LISTING_ENABLED).
  */
+
+/*
+ * STORE_CUSTOMER_ACCOUNTS_ENABLED (VITE_STOREFRONT_CUSTOMER_ACCOUNTS_ENABLED) - meniul „Clienții mei” și pagina
+ * „Documente magazin” pe domeniul Artfest. Implicit doar în dev; în build-ul de producție doar explicit „1”.
+ * Backendul are comutatorul lui (STOREFRONT_CUSTOMER_ACCOUNTS_ENABLED, oprit implicit pe serverele publicate).
+ */
+export function resolveStoreCustomerAccountsEnabled(env = {}) {
+  if (isExplicitlyOn(env?.VITE_STOREFRONT_CUSTOMER_ACCOUNTS_ENABLED)) return true;
+  return env?.DEV === true && env?.PROD !== true;
+}
+export const STORE_CUSTOMER_ACCOUNTS_ENABLED = resolveStoreCustomerAccountsEnabled(BUILD_ENV);

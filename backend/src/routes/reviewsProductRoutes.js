@@ -1,4 +1,5 @@
 // backend/src/routes/productReviews.routes.js
+import { isProductInMarketplaceStore } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import multer from "multer";
 import crypto from "crypto";
@@ -253,6 +254,10 @@ function serializePublicReview(r, likedIds) {
 // produs și e APPROVED) - paginarea, `items` și `total` rămân neschimbate.
 router.get("/public/product/:id/reviews", optionalAuth, async (req, res) => {
   const { id } = req.params;
+  // produs dintr-un magazin exclusiv independent / în evaluare: inexistent pentru marketplace
+  if (!(await isProductInMarketplaceStore(prisma, id))) {
+    return res.status(404).json({ error: "product_not_found" });
+  }
   const includeId = String(req.query.include || "").trim().slice(0, 64);
   const sort = String(req.query.sort || "relevant");
   const skip = Math.max(parseInt(req.query.skip || "0", 10), 0);
@@ -322,6 +327,9 @@ router.get("/public/product/:id/reviews", optionalAuth, async (req, res) => {
 // GET /api/public/product/:id/reviews/average
 router.get("/public/product/:id/reviews/average", async (req, res) => {
   const { id } = req.params;
+  if (!(await isProductInMarketplaceStore(prisma, id))) {
+    return res.status(404).json({ error: "product_not_found" });
+  }
   const stats = await prisma.productRatingStats.findUnique({
     where: { productId: id },
   });

@@ -1,4 +1,5 @@
 import Modal from "../../../ui/Modal";
+import AiCreditCostNote from "../../../../../../features/aiCredits/AiCreditCostNote.jsx";
 
 export default function AiManualChoiceModal({
   open,
@@ -114,6 +115,8 @@ export default function AiManualChoiceModal({
               : "✨ Completează automat cu AI"}
           </button>
 
+          {/* costul în credite, înaintea pornirii (doar cu portofelul activ) */}
+          {!aiLoading && <AiCreditCostNote feature="product_analyze" />}
           {!hasImages && (
             <p
               style={{

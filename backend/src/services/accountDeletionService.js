@@ -61,6 +61,9 @@ import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 
 import { prisma } from "../db.js";
 import { r2Client } from "./r2Storage.js";
+import { eraseVendorStores, storeBuilderTablesReady } from "./storeBuilder/independentStoreService.js";
+import { stopSubscriptionsOfDeletedVendor } from "./stopVendorSubscriptions.js";
+import { planServiceTablesReady } from "./planServices/common.js";
 
 const { R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL } = process.env;
 
@@ -141,6 +144,10 @@ export async function deleteOrAnonymizeAccount({ userId, reason = "SELF_SERVICE"
   const now = new Date();
   const r2KeysToDelete = [];
 
+  // verificat ÎNAINTE: o tabelă lipsă (migrație neaplicată) ar anula toată tranzacția
+  const hasStoreBuilder = Boolean(user.vendor) && (await storeBuilderTablesReady(prisma));
+  const hasPlanServices = Boolean(user.vendor) && (await planServiceTablesReady(prisma));
+
   await prisma.$transaction(async (tx) => {
     /* =========================================================
        VENDOR - anonimizat, NU șters. Facturile/decontările rămân
@@ -199,6 +206,18 @@ export async function deleteOrAnonymizeAccount({ userId, reason = "SELF_SERVICE"
           where: { serviceId: { in: serviceIds } },
           data: { isHidden: true, isActive: false },
         });
+      }
+
+      // magazinul independent (Store Builder): configurația poate conține date de contact
+      if (hasStoreBuilder) await eraseVendorStores(vendorId, { db: tx });
+
+      // discuțiile telefonice: cele viitoare se anulează, numărul de telefon nu se mai păstrează
+      if (hasPlanServices) {
+        await tx.vendorMeeting.updateMany({
+          where: { vendorId, status: "SCHEDULED" },
+          data: { status: "CANCELLED", cancelledAt: now, cancelledByRole: "SYSTEM", cancelReason: "cont șters" },
+        });
+        await tx.vendorMeeting.updateMany({ where: { vendorId }, data: { phone: "-" } });
       }
 
       await tx.notification.updateMany({
@@ -305,6 +324,8 @@ export async function deleteOrAnonymizeAccount({ userId, reason = "SELF_SERVICE"
     await tx.emailVerificationToken.deleteMany({ where: { userId } });
     await tx.userVendorBlock.deleteMany({ where: { userId } });
     await tx.serviceFollow.deleteMany({ where: { userId } });
+    // ?. = client Prisma generat înainte de migrația 20261207150000
+    await tx.customerVendorAttribution?.deleteMany({ where: { userId } });
 
     /*
      * Notificări PERSONALE (userId) - șterse complet. Distinct de
@@ -399,6 +420,8 @@ export async function deleteOrAnonymizeAccount({ userId, reason = "SELF_SERVICE"
       );
     }
   }
+
+  if (user.vendor) await stopSubscriptionsOfDeletedVendor(user.vendor.id);
 
   return {
     ok: true,

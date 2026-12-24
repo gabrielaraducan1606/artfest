@@ -1,3 +1,4 @@
+import { marketplaceEligibleClause } from "../lib/marketplaceVisibility.js";
 import express from "express";
 import { prisma } from "../db.js";
 import { getCategoryPageSlugs } from "../constants/categorySlugs.js";
@@ -111,6 +112,7 @@ router.get("/sitemap.xml", async (req, res) => {
           is: {
             isActive: true,
             status: "ACTIVE",
+            ...marketplaceEligibleClause(),
             vendor: {
               is: {
                 isActive: true,
@@ -143,6 +145,7 @@ router.get("/sitemap.xml", async (req, res) => {
           is: {
             isActive: true,
             status: "ACTIVE",
+            ...marketplaceEligibleClause(),
             type: {
               is: {
                 code: "products",

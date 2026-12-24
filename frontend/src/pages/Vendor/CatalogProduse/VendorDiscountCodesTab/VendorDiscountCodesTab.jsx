@@ -7,6 +7,9 @@ import {
 import { createPortal } from "react-dom";
 
 import { api } from "../../../../lib/api.js";
+import { OWN_ATTRIBUTION_ENABLED } from "../../../../config/features.js";
+import { ownCodeAdvantage, ownOrdersRate } from "../../Subscription/commissionTexts.js";
+import { useVendorCommissionRates } from "../../Subscription/useSubscriptionBilling.js";
 import {
   getDiscountCodeStatusLabel,
   isDiscountCodeEffectivelyActive,
@@ -14,6 +17,10 @@ import {
 
 import styles from "./VendorDiscountCodesTab.module.css";
 import DiscountProductPicker, { MAX_CODE_PRODUCTS } from "./DiscountProductPicker.jsx";
+
+// comisionul depinde de cine a adus clientul, nu de cod (OWN_ATTRIBUTION_ENABLED)
+const OWN_CODE_COMMISSION_NOTE =
+  "Codul nu schimbă comisionul: comanda e proprie doar dacă ai adus clientul prin linkul tău.";
 
 const SCOPE_ALL_PRODUCTS =
   "ALL_PRODUCTS";
@@ -111,6 +118,7 @@ const EMPTY_FORM = {
 };
 
 export default function VendorDiscountCodesTab() {
+  const commissionRates = useVendorCommissionRates();
   const [
     loading,
     setLoading,
@@ -1570,17 +1578,21 @@ export default function VendorDiscountCodesTab() {
                   {eligibilityOf(form) === "own" ? (
                     <div className={styles.infoBox}>
                       Reducerea se aplică tuturor produselor tale, inclusiv celor publicate de acum înainte, și e
-                      suportată de magazinul tău. Artfest îți reduce comisionul de la 12% la 5% pentru aceste vânzări:
-                      ai un avantaj de 7 puncte procentuale, pe care îl poți transforma în reducere pentru clienți
-                      sau îl poți păstra în marja ta. Peste 7%, diferența e suportată din marja magazinului.
+                      suportată de magazinul tău.{" "}
+                      {OWN_ATTRIBUTION_ENABLED
+                        ? OWN_CODE_COMMISSION_NOTE
+                        : ownCodeAdvantage(commissionRates)}
                     </div>
                   ) : null}
 
                   {eligibilityOf(form) === "selected" ? (
                     <>
                       <div className={styles.infoBox}>
-                        Doar produsele bifate primesc reducerea, suportată de magazinul tău; comisionul Artfest e 5%
-                        pentru aceste vânzări, ca la „Toate produsele din magazinul meu”. Codul nu reduce niciodată
+                        Doar produsele bifate primesc reducerea, suportată de magazinul tău.{" "}
+                        {OWN_ATTRIBUTION_ENABLED
+                          ? OWN_CODE_COMMISSION_NOTE
+                          : `Comisionul Artfest pentru aceste vânzări este ${ownOrdersRate(commissionRates)}, ca la „Toate produsele din magazinul meu”.`}{" "}
+                        Codul nu reduce niciodată
                         produsele altor magazine și nu se aplică cererilor personalizate fără produs.
                       </div>
                       {selectedProductsLoading ? (
@@ -1618,8 +1630,11 @@ export default function VendorDiscountCodesTab() {
                       </label>
                       <div className={styles.infoBox}>
                         <strong>Beneficiu Artfest.</strong> Reducerea se aplică doar produselor din colecția aleasă
-                        și e suportată de magazinul tău. Pentru produsele tale cumpărate din colecție, comisionul
-                        Artfest este 5%. Pentru produsele altor creatori din colecție, vânzătorul rămâne pe comisionul
+                        și e suportată de magazinul tău.{" "}
+                        {OWN_ATTRIBUTION_ENABLED
+                          ? OWN_CODE_COMMISSION_NOTE
+                          : `Pentru produsele tale cumpărate din colecție, comisionul Artfest este ${ownOrdersRate(commissionRates)}.`}{" "}
+                        Pentru produsele altor creatori din colecție, vânzătorul rămâne pe comisionul
                         lui normal, iar tu primești un comision de recomandare separat.
                       </div>
                     </>

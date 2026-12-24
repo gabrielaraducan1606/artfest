@@ -22,6 +22,15 @@
   },
   "headers": [
     {
+      "source": "/vendor/store-builder/:path*",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
       "source": "/cauta",
       "headers": [
         {
@@ -39,6 +48,28 @@
     {
       "source": "/google-shopping-feed.xml",
       "destination": "https://artfest.onrender.com/google-shopping-feed.xml"
+    },
+    {
+      "source": "/cadou",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|linkedinbot|slackbot|discordbot|pinterestbot|skypeuripreview|bytespider).*"
+        }
+      ],
+      "destination": "https://artfest.onrender.com/og/cadou"
+    },
+    {
+      "source": "/cadou/p/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|linkedinbot|slackbot|discordbot|pinterestbot|skypeuripreview|bytespider).*"
+        }
+      ],
+      "destination": "https://artfest.onrender.com/og/cadou/p/:id"
     },
     {
       "source": "/api/:path*",
@@ -181,6 +212,18 @@
       "destination": "/index.html"
     },
     {
+      "source": "/cont/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/documente-magazin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/clienti",
+      "destination": "/index.html"
+    },
+    {
       "source": "/cont/setari",
       "destination": "/index.html"
     },
@@ -313,6 +356,14 @@
       "destination": "/index.html"
     },
     {
+      "source": "/vendor/store-builder",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/store-builder/site/:path*",
+      "destination": "/index.html"
+    },
+    {
       "source": "/vendor/invoices",
       "destination": "/index.html"
     },
@@ -370,6 +421,66 @@
     },
     {
       "source": "/wishlist",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/influencer/creatori",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/influencer/creatori/colaborari",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/influencer/creatori/colaborari/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/influencer/creatori/configurare",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/influencer/creatori/oferte",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/secret-santa",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/influenceri",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/influenceri/:slug",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/influenceri/:slug/colaborare",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/influenceri/colaborari",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/influenceri/colaborari/:id",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/produs-nou",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/vendor/servicii-si-abonamente",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cadou",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cadou/p/:id",
       "destination": "/index.html"
     },
     {

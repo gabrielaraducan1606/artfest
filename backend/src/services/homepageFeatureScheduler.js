@@ -1,5 +1,6 @@
 // backend/src/services/homepageFeatureScheduler.js
 
+import { isMarketplaceEligibleStatus, marketplaceEligibleClause } from "../lib/marketplaceVisibility.js";
 import {
   prisma,
 } from "../db.js";
@@ -171,6 +172,7 @@ export const eligibleProductWhere = {
 
     status:
       "ACTIVE",
+    ...marketplaceEligibleClause(),
 
     vendor: {
       isActive:
@@ -651,6 +653,7 @@ async function findEligibleArtisanServices() {
     where: {
       isActive: true,
       status: "ACTIVE",
+      ...marketplaceEligibleClause(),
       vendor: { isActive: true },
       products: { some: eligibleProductWhere },
     },
@@ -701,7 +704,9 @@ function isServiceLiveForDisplay(service) {
     service &&
       service.isActive === true &&
       service.status === "ACTIVE" &&
-      service.vendor?.isActive === true
+      service.vendor?.isActive === true &&
+      // magazin exclusiv independent / în evaluare: nu se afișează în homepage
+      isMarketplaceEligibleStatus(service)
   );
 }
 

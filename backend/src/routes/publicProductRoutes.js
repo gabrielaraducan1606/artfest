@@ -1,5 +1,6 @@
 // server/routes/publicProductRoutes.js
 import { Router } from "express";
+import { listPublicStoreCategories, publicStoreCategoryProductWhere } from "../services/storeCategories/storeCategoryService.js";
 import { prisma } from "../db.js";
 import {
   CATEGORIES_DETAILED,
@@ -36,6 +37,15 @@ const GPSR_PRODUCT_SELECT = Object.freeze(
   Object.fromEntries(GPSR_PRODUCT_FIELDS.map((field) => [field, true]))
 );
 import { buildCollectionWhereFromRules } from "../services/collectionProducts.js";
+import {
+  isMarketplaceProduct,
+  marketplaceEligibleClause,
+  marketplaceServiceWhere,
+  marketplaceStatusSelect,
+  isMarketplaceEligibleStatus,
+  isMarketplaceService,
+  onMarketplaceVisibilityChange,
+} from "../lib/marketplaceVisibility.js";
 const router = Router();
 
 /*
@@ -66,6 +76,12 @@ const SUGGEST_CACHE_TTL_MS = 60_000;
 
 const PUBLIC_LIST_CACHE = new Map();
 const SUGGEST_CACHE = new Map();
+
+// eligibilitatea unui magazin s-a schimbat (Admin): fără rezultate vechi din cache
+onMarketplaceVisibilityChange(() => {
+  PUBLIC_LIST_CACHE.clear();
+  SUGGEST_CACHE.clear();
+});
 
 function getCache(map, key) {
   const entry = map.get(key);
@@ -146,6 +162,7 @@ function mapPublicBilling(billing) {
 
 function getPromotionRank(planCode) {
   switch (String(planCode || "basic").toLowerCase()) {
+    case "business":
     case "premium":
       return 3;
     case "pro":
@@ -220,6 +237,10 @@ occasionTags: true,
     select: {
       id: true,
       vendorId: true,
+      // eligibilitatea marketplace (isPublicProduct: produsele fixate în colecții)
+      isActive: true,
+      status: true,
+      ...marketplaceStatusSelect(),
       profile: {
         select: {
           displayName: true,
@@ -230,6 +251,7 @@ logoUrl: true,
       vendor: {
   select: {
     id: true,
+isActive: true,
 userId: true,
 displayName: true,
 logoUrl: true,
@@ -677,6 +699,7 @@ discount:
     promotionRank,
 
     isPromoted:
+      sellerPlan === "business" ||
       sellerPlan === "premium" ||
       sellerPlan === "pro",
   };
@@ -777,6 +800,7 @@ router.get("/products", async (req, res, next) => {
           ...(city ? { city: { contains: city, mode: "insensitive" } } : {}),
           isActive: true,
           status: "ACTIVE",
+          ...marketplaceEligibleClause(),
           vendor: { is: { isActive: true } },
         },
       },
@@ -1288,6 +1312,7 @@ router.get("/product-cards", async (req, res, next) => {
           ...(city ? { city: { contains: city, mode: "insensitive" } } : {}),
           isActive: true,
           status: "ACTIVE",
+          ...marketplaceEligibleClause(),
           vendor: { is: { isActive: true } },
         },
       },
@@ -1535,6 +1560,7 @@ res.set("Expires", "0");
         is: {
           isActive: true,
           status: "ACTIVE",
+          ...marketplaceEligibleClause(),
           vendor: { is: { isActive: true } },
           type: { is: { code: "products" } },
         },
@@ -1679,6 +1705,7 @@ res.set("Expires", "0");
           is: {
             isActive: true,
             status: "ACTIVE",
+            ...marketplaceEligibleClause(),
             vendor: { is: { isActive: true } },
             type: { is: { code: "products" } },
           },
@@ -1847,13 +1874,8 @@ res.set("Expires", "0");
 });
 
 function isPublicProduct(p) {
-  return (
-    p?.isActive &&
-    !p?.isHidden &&
-    p?.moderationStatus === "APPROVED" &&
-    p?.service?.profile &&
-    p?.service?.vendor
-  );
+  // produsele fixate manual trec prin aceeași regulă ca restul (magazin activ, eligibil marketplace)
+  return Boolean(isMarketplaceProduct(p, { type: null }) && p?.service?.profile && p?.service?.vendor);
 }
 
 function uniqueById(products = []) {
@@ -1888,6 +1910,7 @@ router.get("/products/feed", async (req, res, next) => {
           is: {
             isActive: true,
             status: "ACTIVE",
+            ...marketplaceEligibleClause(),
             vendor: { is: { isActive: true } },
             type: { is: { code: "products" } },
           },
@@ -2005,6 +2028,8 @@ router.post("/products/:id/favorite", async (req, res, next) => {
         isActive: true,
         isHidden: false,
         moderationStatus: "APPROVED",
+        // favorite noi doar pentru produsele vizibile în marketplace
+        service: { is: marketplaceServiceWhere({ type: null }) },
       },
       select: {
   id: true,
@@ -2129,6 +2154,7 @@ router.get(
               is: {
                 isActive: true,
                 status: "ACTIVE",
+                ...marketplaceEligibleClause(),
 
                 vendor: {
                   is: {
@@ -2586,6 +2612,10 @@ router.get("/store/:slug/initial", async (req, res, next) => {
 
     const svc = profile.service;
     const vendor = svc.vendor;
+    // magazin exclusiv independent / în evaluare: inexistent pentru marketplace
+    if (!isMarketplaceEligibleStatus(svc)) {
+      return res.status(404).json({ error: "store_not_found" });
+    }
     const isActive = svc.status === "ACTIVE" && svc.isActive && vendor.isActive;
 
     const shop = {
@@ -2687,7 +2717,8 @@ router.get("/store/:slug", async (req, res) => {
 
   const svc = profile.service;
   const vendor = svc.vendor;
-  const isActive = svc.status === "ACTIVE" && svc.isActive && vendor.isActive;
+  // regula unică (lib/marketplaceVisibility.js): activ, ACTIVE, furnizor activ, eligibil marketplace
+  const isActive = isMarketplaceService(svc);
 
   /*
    * FIX (audit 2026-09-16, data leak vendor șters) - condiția
@@ -2736,6 +2767,28 @@ router.get("/store/:slug", async (req, res) => {
     updatedAt: profile.updatedAt,
     delivery: Array.isArray(profile.delivery) ? profile.delivery : [],
   });
+});
+
+/* Categoriile individuale vizibile ale magazinului (pagina din marketplace). Basic => [] (aspect standard). */
+router.get("/store/:slug/store-categories", async (req, res) => {
+  try {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    const profile = slug
+      ? await prisma.serviceProfile.findUnique({
+          where: { slug },
+          include: { service: { include: { type: true, vendor: true } } },
+        })
+      : null;
+    if (!profile || profile.service?.type?.code !== "products" || !isMarketplaceService(profile.service, { type: null })) {
+      return res.status(404).json({ error: "store_not_found" });
+    }
+    const items = await listPublicStoreCategories({ serviceId: profile.serviceId, vendorId: profile.service.vendorId });
+    res.set("Cache-Control", "no-store");
+    return res.json({ items });
+  } catch (error) {
+    console.error("GET /api/public/store/:slug/store-categories error:", error?.message || error);
+    return res.status(500).json({ error: "internal_error" });
+  }
 });
 
 router.get(
@@ -2808,15 +2861,23 @@ router.get(
        * restul rutelor publice din acest fișier.
        */
       if (
-        !profile.service.isActive ||
-        profile.service.status !== "ACTIVE" ||
-        !profile.service.vendor?.isActive
+        !isMarketplaceService(profile.service, { type: null })
       ) {
         return res.status(404).json({
           error:
             "store_not_found",
         });
       }
+
+      // filtru pe o categorie individuală a magazinului (?category=<slug>): doar cu abonament plătit;
+      // pe Basic / fără migrație se ignoră (aspectul standard)
+      const storeCategoryWhere = req.query.category
+        ? await publicStoreCategoryProductWhere({
+            serviceId: profile.serviceId,
+            vendorId: profile.service.vendorId,
+            slug: req.query.category,
+          }).catch(() => null)
+        : null;
 
       const items =
         await prisma.product.findMany({
@@ -2829,6 +2890,7 @@ router.get(
 
             moderationStatus:
               "APPROVED",
+            ...(storeCategoryWhere || {}),
           },
 
           orderBy: {
@@ -2905,7 +2967,7 @@ router.get("/store/:slug/reviews", async (req, res, next) => {
       include: { service: { include: { type: true, vendor: true } } },
     });
 
-    if (!profile || profile?.service?.type?.code !== "products") {
+    if (!profile || profile?.service?.type?.code !== "products" || !isMarketplaceEligibleStatus(profile.service)) {
       return res.status(404).json({ error: "store_not_found" });
     }
 
@@ -3009,7 +3071,7 @@ router.get("/store/:slug/reviews/average", async (req, res, next) => {
       include: { service: { include: { type: true, vendor: true } } },
     });
 
-    if (!profile || profile?.service?.type?.code !== "products") {
+    if (!profile || profile?.service?.type?.code !== "products" || !isMarketplaceEligibleStatus(profile.service)) {
       return res.status(404).json({ error: "store_not_found" });
     }
 

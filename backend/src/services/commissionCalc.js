@@ -24,6 +24,12 @@
  *    discountului din propriul comision, până la limita comisionului
  *    standard calculat pe prețul ORIGINAL - niciodată mai mult).
  *
+ *    Regula "full" (comenzile plasate cu snapshot, din 2026-12): Artfest suportă TOATĂ reducerea
+ *    lui, și peste comision. Vendorul primește exact cât ar fi primit fără ea:
+ *    vendorNet = (plătit + reducere Artfest) × (1 - comision). La comision mic sau 0% platformNet
+ *    devine NEGATIV = suma datorată de Artfest vendorului, compensată în factura de comision.
+ *    Regula "capped" (implicită) rămâne pentru comenzile vechi, fără snapshot.
+ *
  * platformNet = commissionAmount - platformSubsidyAmount = cât reține
  * efectiv Artfest (asta trebuie facturat vendorului, nu commissionAmount
  * brut, pentru liniile subvenționate).
@@ -52,6 +58,7 @@ function toNet(grossValue, vatFraction) {
  * @param {number} params.commissionBps - comisionul efectiv (plan sau
  *   override de campanie) în bps, 10000 = 100%.
  * @param {number} [params.vatFraction] - ex: 0.19 pentru vendor plătitor TVA.
+ * @param {"capped"|"full"} [params.platformDiscountRule]
  */
 export function computeCommissionBreakdown({
   itemsOriginalGross = 0,
@@ -59,6 +66,7 @@ export function computeCommissionBreakdown({
   platformDiscountAmount = 0,
   commissionBps = 0,
   vatFraction = 0,
+  platformDiscountRule = "capped",
 }) {
   const itemsAfterDiscount =
     toNet(itemsAfterDiscountGross, vatFraction);
@@ -76,6 +84,27 @@ export function computeCommissionBreakdown({
     round2(
       (commissionBase * commissionBps) / 10000
     );
+
+  if (platformDiscountRule === "full") {
+    const withoutPlatformDiscount = toNet(
+      Number(itemsAfterDiscountGross || 0) + Number(platformDiscountAmount || 0),
+      vatFraction
+    );
+    const vendorNet = round2(
+      withoutPlatformDiscount - round2((withoutPlatformDiscount * commissionBps) / 10000)
+    );
+    const platformNet = round2(itemsAfterDiscount - vendorNet);
+
+    return {
+      itemsAfterDiscount,
+      commissionBase,
+      commissionBps,
+      commissionAmount,
+      platformSubsidyAmount: round2(commissionAmount - platformNet),
+      vendorNet,
+      platformNet,
+    };
+  }
 
   /*
    * Comisionul standard, dacă nu ar exista niciun discount -
@@ -162,6 +191,7 @@ export function computeGroupedCommissionBreakdown(groups = []) {
       platformDiscountAmount: g.platformDiscountAmount,
       commissionBps: g.commissionBps,
       vatFraction: g.vatFraction,
+      platformDiscountRule: g.platformDiscountRule,
     });
 
     return {

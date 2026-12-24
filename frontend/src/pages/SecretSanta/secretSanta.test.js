@@ -89,3 +89,64 @@ test("Admin, invitația prin email: butonul de trimitere e activ doar când se p
   assert.match(inviteSendDisabledReason({ ...ok, unsubscribeAvailable: false }), /dezabonare/);
   assert.match(inviteSendDisabledReason({ ...ok, willSend: 0 }), /Nu există destinatari noi/);
 });
+
+test("Admin, extragerea: butonul nu dispare fără explicație", async () => {
+  const { drawAvailability } = await import("./secretSanta.js");
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  // situația din producție la 5 dec 2026: OPEN, fără dată de închidere, 13 înscrieri
+  const open = drawAvailability({ edition: { status: "OPEN", registrationClosesAt: null }, participantCount: 13, now });
+  assert.equal(open.canDraw, false);
+  assert.equal(open.showButton, true);
+  assert.match(open.reason, /încă deschise/);
+  assert.match(open.reason, /Nu există o dată de închidere/);
+  assert.match(open.reason, /Închide înscrierile/);
+
+  const draft = drawAvailability({ edition: { status: "DRAFT" }, participantCount: 0, now });
+  assert.equal(draft.canDraw, false);
+  assert.match(draft.reason, /ciornă/);
+
+  assert.deepEqual(drawAvailability({ edition: { status: "CLOSED" }, participantCount: 13, now }), { canDraw: true, showButton: true, reason: null });
+  assert.equal(drawAvailability({ edition: { status: "CLOSED" }, participantCount: 2, now }).canDraw, true);
+  assert.match(drawAvailability({ edition: null }).reason, /Se încarcă/);
+});
+
+test("Admin, extragerea: termenul de înscriere în ora României (trecut / viitor)", async () => {
+  const { drawAvailability } = await import("./secretSanta.js");
+  const closesAt = "2026-12-04T22:00:00.000Z"; // 5 decembrie 2026, 00:00 ora României (UTC+2)
+  const before = drawAvailability({ edition: { status: "OPEN", registrationClosesAt: closesAt }, now: Date.parse("2026-12-04T21:59:00Z") });
+  assert.match(before.reason, /Termenul de înscriere este 5 decembrie 2026/);
+  assert.match(before.reason, /00:00/);
+  const after = drawAvailability({ edition: { status: "OPEN", registrationClosesAt: closesAt }, now: Date.parse("2026-12-04T22:00:00Z") });
+  assert.match(after.reason, /a trecut, dar statusul nu se schimbă automat/);
+  assert.match(after.reason, /5 decembrie 2026/);
+  assert.equal(after.canDraw, false);
+});
+
+test("Admin, extragerea: participanți insuficienți și extragere deja efectuată", async () => {
+  const { drawAvailability } = await import("./secretSanta.js");
+  for (const n of [0, 1]) {
+    const r = drawAvailability({ edition: { status: "CLOSED" }, participantCount: n });
+    assert.equal(r.canDraw, false);
+    assert.equal(r.showButton, true);
+    assert.ok(r.reason.includes(`cel puțin 2 participanți (acum: ${n})`), r.reason);
+  }
+  const drawn = drawAvailability({ edition: { status: "DRAWN", drawnAt: "2026-12-05T10:30:00Z" }, participantCount: 13 });
+  assert.equal(drawn.canDraw, false);
+  assert.equal(drawn.showButton, false);
+  assert.match(drawn.reason, /deja realizată pe 5 decembrie 2026/);
+  assert.match(drawn.reason, /12:30/); // 10:30 UTC = 12:30 ora României
+  assert.match(drawn.reason, /nu poate fi repetată/);
+});
+
+test("Admin: ediția selectată implicit e cea oficială, nu cea de test", async () => {
+  const { defaultAdminEditionId } = await import("./secretSanta.js");
+  // ordinea API: createdAt desc; ediția de test (formularul de probă) poate fi mai nouă
+  const list = [
+    { id: "t1", key: "TEST_SECRET_SANTA_FORM" },
+    { id: "o1", key: "SECRET_SANTA_2026" },
+  ];
+  assert.equal(defaultAdminEditionId(list), "o1");
+  assert.equal(defaultAdminEditionId([{ id: "t1", key: "TEST_X" }]), "t1");
+  assert.equal(defaultAdminEditionId([]), "");
+  assert.equal(defaultAdminEditionId(null), "");
+});

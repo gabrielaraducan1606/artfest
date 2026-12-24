@@ -115,20 +115,30 @@ test("regula (unitar): activ / pauză / neactivat / dezactivat / restricționat 
   const ok = { displayName: "M", slug: "m", logoUrl: "l" };
   const e = (vendor, services) => elig.evaluateFairEligibility(vendor, services);
 
-  assert.deepEqual([e(v(), [{ status: "ACTIVE", profile: ok }]).eligible, e(v(), [{ status: "ACTIVE", profile: ok }]).storeState], [true, "active"]);
-  assert.deepEqual([e(v(), [{ status: "INACTIVE", profile: ok }]).eligible, e(v(), [{ status: "INACTIVE", profile: ok }]).storeState], [true, "paused"]);
-  assert.equal(e(v(), [{ status: "INACTIVE", profile: { ...ok, logoUrl: "" } }]).reason, "profile_incomplete");
-  assert.equal(e(v({ isActive: false }), [{ status: "DRAFT", profile: ok }]).reason, "store_not_activated");
+  assert.deepEqual([e(v(), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).eligible, e(v(), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).storeState], [true, "active"]);
+  assert.deepEqual([e(v(), [{ marketplaceStatus: "ELIGIBLE", status: "INACTIVE", profile: ok }]).eligible, e(v(), [{ marketplaceStatus: "ELIGIBLE", status: "INACTIVE", profile: ok }]).storeState], [true, "paused"]);
+  assert.equal(e(v(), [{ marketplaceStatus: "ELIGIBLE", status: "INACTIVE", profile: { ...ok, logoUrl: "" } }]).reason, "profile_incomplete");
+  assert.equal(e(v({ isActive: false }), [{ marketplaceStatus: "ELIGIBLE", status: "DRAFT", profile: ok }]).reason, "store_not_activated");
   assert.equal(e(v({ isActive: false }), []).reason, "store_not_activated");
   assert.equal(e(v(), []).reason, "store_not_activated");
-  assert.equal(e(v({ isActive: false }), [{ status: "ACTIVE", profile: ok }]).reason, "store_deactivated");
-  assert.equal(e(v({ isActive: false }), [{ status: "INACTIVE", profile: ok }]).reason, "store_deactivated");
-  assert.equal(e(v({ user: { status: "SUSPENDED", locked: false } }), [{ status: "ACTIVE", profile: ok }]).reason, "account_restricted");
-  assert.equal(e(v({ user: { status: "DELETED", locked: false } }), [{ status: "ACTIVE", profile: ok }]).reason, "account_restricted");
-  assert.equal(e(v({ user: { status: "ACTIVE", locked: true } }), [{ status: "ACTIVE", profile: ok }]).reason, "account_restricted");
-  assert.equal(e(v({ terminationFinalizedAt: new Date() }), [{ status: "ACTIVE", profile: ok }]).reason, "collaboration_ended");
-  assert.equal(e(v({ anonymizedAt: new Date() }), [{ status: "ACTIVE", profile: ok }]).reason, "collaboration_ended");
+  assert.equal(e(v({ isActive: false }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "store_deactivated");
+  assert.equal(e(v({ isActive: false }), [{ marketplaceStatus: "ELIGIBLE", status: "INACTIVE", profile: ok }]).reason, "store_deactivated");
+  assert.equal(e(v({ user: { status: "SUSPENDED", locked: false } }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "account_restricted");
+  assert.equal(e(v({ user: { status: "DELETED", locked: false } }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "account_restricted");
+  assert.equal(e(v({ user: { status: "ACTIVE", locked: true } }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "account_restricted");
+  assert.equal(e(v({ terminationFinalizedAt: new Date() }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "collaboration_ended");
+  assert.equal(e(v({ anonymizedAt: new Date() }), [{ marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok }]).reason, "collaboration_ended");
   assert.equal(e(null, []).reason, "vendor_missing");
+
+  // separarea marketplace: contează doar magazinele eligibile; furnizorul cu magazine mixte nu e blocat
+  for (const marketplaceStatus of ["INDEPENDENT_ONLY", "PENDING_REVIEW"]) {
+    assert.equal(e(v(), [{ marketplaceStatus, status: "ACTIVE", profile: ok }]).reason, "marketplace_not_eligible", marketplaceStatus);
+  }
+  const mixed = e(v(), [
+    { marketplaceStatus: "INDEPENDENT_ONLY", status: "ACTIVE", profile: ok },
+    { marketplaceStatus: "ELIGIBLE", status: "ACTIVE", profile: ok },
+  ]);
+  assert.deepEqual([mixed.eligible, mixed.storeState], [true, "active"]);
 });
 
 test("înscriere: activ și pauză (profil valid) => acceptată; ceilalți => 409 cu motivul, nimic salvat", async () => {

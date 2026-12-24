@@ -90,6 +90,7 @@ const ANCHOR_BY_CODE = {
   LEAD_TIME_INVALID: "sl-lead",
   NEXT_SHIP_DATE_MISSING: "sl-lead",
   OPTIONS_UNANSWERED: "sl-options",
+  SALE_TYPE_CONFLICT: "sl-options",
   OPTIONS_EMPTY: "sl-options",
   OPTION_CONFIG: "sl-options",
   PRODUCER_MISSING: "sl-safety",

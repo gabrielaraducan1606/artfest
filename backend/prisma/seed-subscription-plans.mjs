@@ -1,468 +1,131 @@
-export async function seedSubscriptionPlans(prisma) {
-  const plans = [
-    {
-      code: "basic",
-      name: "Basic",
-      priceCents: 0,
-      currency: "RON",
-      interval: "month",
+// prisma/seed-subscription-plans.mjs
+//
+// Scrie în SubscriptionPlan definițiile din src/config/subscriptionPlans.js.
+//
+// NU atinge niciodată VendorSubscription (plan, status, expirare) și nici planul
+// istoric „premium”. Identificatorii Stripe nu sunt scriși aici: rândurile
+// existente și-i păstrează, planurile noi pornesc fără ei.
+//
+// Versionare: dacă termenii unui plan plătit diferă de cei din DB, rândul vechi
+// primește codul `<cod>_legacy_<preț>` (același id, deci abonamentele istorice își
+// păstrează termenii și prețurile Stripe) și se creează un rând nou, inactiv.
+//
+// Idempotent: a doua rulare nu scrie nimic.
+// Rulare dedicată: npm run seed:subscription-plans (vezi fișierul .run.mjs).
 
-      // Nelimitat
-      maxProducts: null,
+import { isDeepStrictEqual } from "node:util";
+import { SUBSCRIPTION_PLAN_DEFINITIONS } from "../src/config/subscriptionPlans.js";
 
-      // Comision produse 12%
-      commissionBps: 1200,
+// conținutul sincronizat pe un plan existent cu aceiași termeni
+const SYNCED_FIELDS = ["name", "maxProducts", "features", "entitlements", "meta"];
 
-      features: [
-        "Magazine nelimitate",
-        "Produse nelimitate",
-        "Chat cu clienții nelimitat",
-        "Atașamente nelimitate",
-        "CRM complet (note interne, follow-up, atașamente)",
-        "Recenzii",
-        "Profil public",
-        "Badge verificat",
-        "Prioritate în listări",
-        "Statistici complete",
-        "Lead-uri nelimitate",
-        "Suport prioritar",
-      ],
+/*
+ * Data de intrare în vigoare a politicii de comision (meta.commissionPolicy pe planul Basic) e scrisă
+ * DOAR de scripts/commissionPolicyActivation.mjs, nu vine din configurație: seed-ul o păstrează
+ * neschimbată (nici nu o adaugă, nici nu o șterge).
+ */
+const desiredValue = (field, existing, definition) =>
+  field === "meta" && existing.meta?.commissionPolicy !== undefined
+    ? { ...(definition.meta || {}), commissionPolicy: existing.meta.commissionPolicy }
+    : definition[field];
 
-      entitlements: {
-        chat: true,
-        attachments: true,
-        advancedChat: true,
-      },
+const termsOf = (plan) => ({
+  priceCents: plan.priceCents,
+  currency: plan.currency,
+  interval: plan.interval,
+  commissionBps: plan.commissionBps,
+});
 
-      meta: {
-        limits: {
-          stores: -1,
-          products: -1,
-          leadsPerMonth: -1,
-          chatMessagesPerMonth: -1,
-          attachmentsPerMonth: -1,
-        },
+const paidTermsOf = (plan) => ({
+  ...termsOf(plan),
+  termsVersion: plan.meta?.termsVersion ?? null,
+  yearPriceCents: plan.meta?.pricing?.yearPriceCents ?? null,
+  ownOrdersBps: plan.meta?.commissions?.ownOrdersBps ?? null,
+});
 
-        commissions: {
-          productsBps: 1200,
-          minFeeCentsPerOrder: 0,
-        },
+async function freeLegacyCode(db, plan) {
+  const base = `${plan.code}_legacy_${plan.priceCents}`;
+  for (let i = 1; ; i += 1) {
+    const code = i === 1 ? base : `${base}_${i}`;
+    if (!(await db.subscriptionPlan.findUnique({ where: { code }, select: { id: true } }))) return code;
+  }
+}
 
-        capabilities: {
-          shareLink: true,
-          chat: true,
-          attachments: true,
-          advancedChat: true,
+async function syncPlan(db, definition, dryRun) {
+  const { code } = definition;
+  const existing = await db.subscriptionPlan.findUnique({ where: { code } });
 
-          // Rămâne momentan dezactivată vânzarea de servicii,
-          // deoarece și în planurile actuale era false.
-          serviceSalesEnabled: false,
-        },
-      },
-
-      isActive: true,
-      popular: true,
-      trialDays: null,
-
-      stripeProductId: null,
-      stripePriceMonthId: null,
-      stripePriceYearId: null,
-    },
-
-    {
-      code: "pro",
-      name: "Pro",
-      priceCents: 5900,
-      currency: "RON",
-      interval: "month",
-
-      maxProducts: null,
-
-      commissionBps: 800,
-
-      features: [
-        "2 magazine incluse",
-        "Produse nelimitate",
-        "Chat cu clienții nelimitat",
-        "Atașamente nelimitate",
-        "10 lead-uri / lună",
-        "Suport prioritar",
-      ],
-
-      entitlements: {
-        chat: true,
-        attachments: true,
-        advancedChat: false,
-      },
-
-      meta: {
-        limits: {
-          stores: 2,
-          products: -1,
-          leadsPerMonth: 10,
-          chatMessagesPerMonth: -1,
-          attachmentsPerMonth: -1,
-        },
-
-        commissions: {
-          productsBps: 800,
-          minFeeCentsPerOrder: 0,
-        },
-
-        capabilities: {
-          shareLink: true,
-          chat: true,
-          attachments: true,
-          advancedChat: false,
-          serviceSalesEnabled: false,
-        },
-      },
-
-      // Momentan indisponibil
-      isActive: false,
-
-      popular: false,
-      trialDays: null,
-
-      stripeProductId: process.env.STRIPE_PRODUCT_PRO || null,
-      stripePriceMonthId:
-        process.env.STRIPE_PRICE_PRO_MONTH || null,
-      stripePriceYearId:
-        process.env.STRIPE_PRICE_PRO_YEAR || null,
-    },
-
-    {
-      code: "premium",
-      name: "Premium",
-      priceCents: 14900,
-      currency: "RON",
-      interval: "month",
-
-      maxProducts: null,
-
-      commissionBps: 500,
-
-      features: [
-        "3 magazine incluse",
-        "Produse nelimitate",
-        "Chat nelimitat + CRM complet",
-        "Badge verificat",
-        "Prioritate în listări",
-        "Statistici complete",
-        "Lead-uri nelimitate",
-        "Suport dedicat",
-      ],
-
-      entitlements: {
-        chat: true,
-        attachments: true,
-        advancedChat: true,
-      },
-
-      meta: {
-        limits: {
-          stores: 3,
-          products: -1,
-          leadsPerMonth: -1,
-          chatMessagesPerMonth: -1,
-          attachmentsPerMonth: -1,
-        },
-
-        commissions: {
-          productsBps: 500,
-          minFeeCentsPerOrder: 0,
-        },
-
-        capabilities: {
-          shareLink: true,
-          chat: true,
-          attachments: true,
-          advancedChat: true,
-          serviceSalesEnabled: false,
-        },
-      },
-
-      // Momentan indisponibil
-      isActive: false,
-
-      popular: false,
-      trialDays: null,
-
-      stripeProductId:
-        process.env.STRIPE_PRODUCT_PREMIUM || null,
-
-      stripePriceMonthId:
-        process.env.STRIPE_PRICE_PREMIUM_MONTH || null,
-
-      stripePriceYearId:
-        process.env.STRIPE_PRICE_PREMIUM_YEAR || null,
-    },
-  ];
-
-  /*
-   * =========================================================
-   * 1. Creăm / actualizăm planurile
-   * =========================================================
-   */
-
-  for (const p of plans) {
-    await prisma.subscriptionPlan.upsert({
-      where: {
-        code: p.code,
-      },
-
-      create: {
-        code: p.code,
-        name: p.name,
-        priceCents: p.priceCents,
-        currency: p.currency,
-        interval: p.interval,
-
-        maxProducts: p.maxProducts,
-        commissionBps: p.commissionBps,
-
-        features: p.features,
-
-        entitlements:
-          p.entitlements ?? null,
-
-        meta:
-          p.meta ?? null,
-
-        isActive:
-          p.isActive,
-
-        popular:
-          p.popular ?? false,
-
-        trialDays:
-          p.trialDays ?? null,
-
-        stripeProductId:
-          p.stripeProductId ?? null,
-
-        stripePriceMonthId:
-          p.stripePriceMonthId ?? null,
-
-        stripePriceYearId:
-          p.stripePriceYearId ?? null,
-      },
-
-      update: {
-        name: p.name,
-        priceCents: p.priceCents,
-        currency: p.currency,
-        interval: p.interval,
-
-        maxProducts:
-          p.maxProducts ?? null,
-
-        commissionBps:
-          p.commissionBps ?? 0,
-
-        features:
-          p.features,
-
-        entitlements:
-          p.entitlements ?? null,
-
-        meta:
-          p.meta ?? null,
-
-        isActive:
-          p.isActive,
-
-        popular:
-          p.popular ?? false,
-
-        trialDays:
-          p.trialDays ?? null,
-
-        stripeProductId:
-          p.stripeProductId ?? null,
-
-        stripePriceMonthId:
-          p.stripePriceMonthId ?? null,
-
-        stripePriceYearId:
-          p.stripePriceYearId ?? null,
-      },
-    });
+  if (!existing) {
+    if (!dryRun) await db.subscriptionPlan.create({ data: definition });
+    return [{ code, action: "created" }];
   }
 
-  /*
-   * =========================================================
-   * 2. Luăm planul Basic
-   * =========================================================
-   */
+  const isBasic = code === "basic";
+  const terms = isBasic ? termsOf : paidTermsOf;
 
-  const basicPlan =
-    await prisma.subscriptionPlan.findUnique({
-      where: {
-        code: "basic",
-      },
-
-      select: {
-        id: true,
-      },
-    });
-
-  if (!basicPlan) {
-    throw new Error(
-      "Planul Basic nu a putut fi găsit după seed."
-    );
+  if (!isDeepStrictEqual(terms(existing), terms(definition))) {
+    // toți vânzătorii sunt pe Basic: termenii lui nu se schimbă printr-un seed
+    if (isBasic) {
+      throw new Error("Termenii planului Basic din baza de date diferă de configurație. Nu s-a modificat nimic.");
+    }
+    const legacyCode = await freeLegacyCode(db, existing);
+    if (!dryRun) {
+      await db.subscriptionPlan.update({ where: { id: existing.id }, data: { code: legacyCode, isActive: false } });
+      await db.subscriptionPlan.create({ data: definition });
+    }
+    return [{ code, action: "archived", legacyCode }, { code, action: "created" }];
   }
 
-  /*
-   * =========================================================
-   * 3. Pregătim perioada lungă pentru Basic gratuit
-   * =========================================================
-   *
-   * Este important să nu păstrăm vechiul endAt de la
-   * Pro/Premium/trial.
-   *
-   * Altfel un vendor mutat pe Basic ar putea expira
-   * după câteva zile sau săptămâni.
-   */
+  const data = {};
+  for (const field of SYNCED_FIELDS) {
+    const desired = desiredValue(field, existing, definition);
+    if (!isDeepStrictEqual(existing[field], desired)) data[field] = desired;
+  }
+  if (isBasic && existing.isActive !== true) data.isActive = true;
 
-  const now = new Date();
+  const fields = Object.keys(data);
+  if (!fields.length) return [{ code, action: "unchanged" }];
+  if (!dryRun) await db.subscriptionPlan.update({ where: { id: existing.id }, data });
+  return [{ code, action: "updated", fields }];
+}
 
-  const basicEndAt = new Date(now);
-
-  basicEndAt.setFullYear(
-    basicEndAt.getFullYear() + 10
+export async function seedSubscriptionPlans(prisma, { dryRun = false, log = console.log } = {}) {
+  const actions = await prisma.$transaction(
+    async (tx) => {
+      const result = [];
+      for (const definition of SUBSCRIPTION_PLAN_DEFINITIONS) {
+        result.push(...(await syncPlan(tx, definition, dryRun)));
+      }
+      return result;
+    },
+    { maxWait: 10_000, timeout: 30_000 }
   );
 
-  /*
-   * =========================================================
-   * 4. Mutăm abonamentele existente Pro/Premium -> Basic
-   * =========================================================
-   *
-   * IMPORTANT:
-   *
-   * Nu anulăm abonamentul înainte.
-   *
-   * Modificăm direct planId-ul și păstrăm abonamentul activ,
-   * astfel încât vendorul să nu rămână nici măcar temporar
-   * fără abonament și magazinul să nu fie dezactivat.
-   *
-   * Mutăm inclusiv:
-   * - active
-   * - pending
-   * - past_due
-   * - unpaid
-   * - canceled_at_period_end
-   *
-   * Pentru că Basic este acum gratuit.
-   */
+  for (const { code, action, legacyCode, fields } of actions) {
+    const detail = legacyCode ? ` -> ${legacyCode}` : fields ? ` (${fields.join(", ")})` : "";
+    log(`${dryRun ? "[simulare] " : ""}${code}: ${action}${detail}`);
+  }
+  return actions;
+}
 
-  const migratedSubscriptions =
-    await prisma.vendorSubscription.updateMany({
-      where: {
-        planId: {
-          not: basicPlan.id,
-        },
-
-        status: {
-          in: [
-            "active",
-            "pending",
-            "past_due",
-            "unpaid",
-            "canceled_at_period_end",
-          ],
-        },
-      },
-
-      data: {
-        // Trecem abonamentul direct pe Basic
-        planId:
-          basicPlan.id,
-
-        // Îl menținem activ
-        status:
-          "active",
-
-        // Eliminăm orice trial vechi
-        trialDays:
-          null,
-
-        trialEndsAt:
-          null,
-
-        // Basic gratuit pe termen lung
-        endAt:
-          basicEndAt,
-      },
-    });
-
-  /*
-   * =========================================================
-   * 5. Extindem și abonamentele Basic deja existente
-   * =========================================================
-   *
-   * Este posibil să existe deja vendori pe Basic cu un endAt
-   * mai apropiat.
-   *
-   * Cum Basic este acum gratuit, îi menținem și pe aceștia
-   * activi pe termen lung.
-   */
-
-  const refreshedBasicSubscriptions =
-    await prisma.vendorSubscription.updateMany({
-      where: {
-        planId:
-          basicPlan.id,
-
-        status: {
-          in: [
-            "active",
-            "pending",
-            "past_due",
-            "unpaid",
-            "canceled_at_period_end",
-          ],
-        },
-      },
-
-      data: {
-        status:
-          "active",
-
-        trialDays:
-          null,
-
-        trialEndsAt:
-          null,
-
-        endAt:
-          basicEndAt,
-      },
-    });
-
-  /*
-   * =========================================================
-   * Log
-   * =========================================================
-   */
-
-  console.log(
-    "✅ Seeded subscription plans."
-  );
-
-  console.log(
-    "✅ Basic este planul gratuit activ și include toate funcționalitățile."
-  );
-
-  console.log(
-    "✅ Pro și Premium sunt indisponibile momentan."
-  );
-
-  console.log(
-    `✅ ${migratedSubscriptions.count} abonamente Pro/Premium au fost mutate automat pe Basic.`
-  );
-
-  console.log(
-    `✅ ${refreshedBasicSubscriptions.count} abonamente Basic au fost actualizate ca active pe termen lung.`
-  );
+/*
+ * Înlocuitorul sigur al vechii prelungiri automate. Nu rulează cu seed-ul, doar
+ * explicit (--extend-basic). Prelungește exclusiv endAt la abonamentele Basic
+ * active, fără Stripe, care expiră în mai puțin de un an; statusurile rămân neatinse.
+ */
+export async function extendBasicSubscriptions(prisma, { dryRun = true, now = new Date() } = {}) {
+  const yearsFromNow = (years) => {
+    const date = new Date(now);
+    date.setFullYear(date.getFullYear() + years);
+    return date;
+  };
+  const where = {
+    plan: { code: "basic" },
+    status: "active",
+    stripeSubscriptionId: null,
+    endAt: { lt: yearsFromNow(1) },
+  };
+  if (dryRun) return prisma.vendorSubscription.count({ where });
+  const { count } = await prisma.vendorSubscription.updateMany({ where, data: { endAt: yearsFromNow(10) } });
+  return count;
 }

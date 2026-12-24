@@ -1,3 +1,5 @@
+import { SALES_CHANNELS, orderSalesChannelData } from "../lib/salesChannel.js";
+import { marketplaceCheckoutGuard } from "../services/marketplace/marketplaceCheckoutGuard.js";
 import { Router } from "express";
 import crypto from "crypto";
 import { prisma } from "../db.js";
@@ -48,16 +50,24 @@ import {
 } from "../services/referralAttribution.js";
 import {
   resolveVendorReferralAttributionByVendorId,
-  VENDOR_REFERRAL_OWN_SALE_COMMISSION_BPS,
 } from "../services/vendorAttribution.js";
+import { PLAN_COMMISSIONS } from "../config/subscriptionPlans.js";
+import {
+  applyOwnOrder,
+  loadOwnAttributions,
+  promoterForOwnOrder,
+  withoutOwnVendor,
+} from "../services/ownAttribution.js";
+import {
+  buildCommissionSnapshot,
+  loadCommissionTerms,
+  saveCommissionSnapshots,
+} from "../services/commissionSnapshot.js";
 import { isOwnCollectionMember } from "../services/vendorCollectionRules.js";
 import {
   resolveOwnCollectionAttributions,
   withOwnCollectionPromotions,
 } from "../services/vendorCollectionPricing.js";
-import {
-  CAMPAIGN_COMMISSION_BPS,
-} from "./vendorCampaignRoutes.js";
 import {
   validateDiscountCode,
   buildDiscountCodePromotionsByProductId,
@@ -82,15 +92,15 @@ import { createUserOohLocationService, oohLocationsFromQuote } from "../services
 const router = Router();
 
 /* eroare de validare a livrării -> 400 (sau 409: Sameday indisponibil / preț schimbat) cu mesaj pentru client */
-function deliveryErrorBody(error) {
+export function deliveryErrorBody(error) {
   return { error: error.code, message: error.message, serviceId: error.groupKey || null, ...(error.extra || {}) };
 }
-function deliveryErrorStatus(error) {
+export function deliveryErrorStatus(error) {
   return Number.isInteger(error?.httpStatus) ? error.httpStatus : 400;
 }
 
 /* răspunsul de quote către frontend: fără snapshot-ul intern (ID serviciu etc.) */
-function publicQuote(quote) {
+export function publicQuote(quote) {
   return { ...quote, shipments: (quote.shipments || []).map(({ delivery: _delivery, ...rest }) => rest) };
 }
 
@@ -291,7 +301,8 @@ export function resolveShipmentPromoter({
  * scrie vendorReferralCommissionOverrideBps, citit de
  * computeVendorEarningForShipment (vendorOrdersRoutes.js) cu
  * prioritate față de comisionul planului vendorului, exact ca la
- * campaniile proprii (CAMPAIGN_COMMISSION_BPS).
+ * campaniile proprii. Procentul (ownOrdersBps) e al planului efectiv al
+ * vendorului la plasare: 0 este o valoare validă (Pro / Business).
  *
  * Regula referral extern: vendorul promotor !== vendorul
  * shipment-ului -> se scrie referrerVendorId + snapshot, citit mai
@@ -317,6 +328,7 @@ export function buildShipmentAttributionFields({
   shipmentVendorId,
   discountCodeScope,
   discountCodeCollectionSlug,
+  ownOrdersBps = PLAN_COMMISSIONS.basic.ownOrdersBps,
 }) {
   const fields = {
     influencerId: null,
@@ -365,8 +377,7 @@ export function buildShipmentAttributionFields({
         : null);
 
     if (isOwnSale) {
-      fields.vendorReferralCommissionOverrideBps =
-        VENDOR_REFERRAL_OWN_SALE_COMMISSION_BPS;
+      fields.vendorReferralCommissionOverrideBps = ownOrdersBps;
       fields.vendorReferralOwnSaleAttributedAt = new Date();
 
       if (collectionSlugForMarker) {
@@ -535,12 +546,17 @@ export function planShipmentCollectionRoles({
  * Marcajul "COLLECTION:<slug>" se scrie doar dacă nu există referrer (acolo
  * câmpul e snapshot-ul codului referrer-ului).
  */
-export function applyOwnCollectionAxis(fields, roles, ownCollection) {
+export function applyOwnCollectionAxis(
+  fields,
+  roles,
+  ownCollection,
+  ownOrdersBps = PLAN_COMMISSIONS.basic.ownOrdersBps
+) {
   if (!roles?.applyOwnAxis || !ownCollection) return fields;
 
   return {
     ...fields,
-    vendorReferralCommissionOverrideBps: VENDOR_REFERRAL_OWN_SALE_COMMISSION_BPS,
+    vendorReferralCommissionOverrideBps: ownOrdersBps,
     vendorReferralOwnSaleAttributedAt: new Date(),
     referrerVendorReferralCodeSnapshot: fields.referrerVendorId
       ? fields.referrerVendorReferralCodeSnapshot
@@ -709,7 +725,7 @@ export function planShipmentCollectionRolesForPromoter({
   return { ...roles, ownCollection: own, referralCollection: referral };
 }
 
-function mapCartItemForCheckout(
+export function mapCartItemForCheckout(
   it,
   productPricing = null
 ) {
@@ -969,13 +985,13 @@ function mapPublicBilling(billing) {
   };
 }
 
-function generateOrderNumber() {
+export function generateOrderNumber() {
   const t = Date.now().toString(36).toUpperCase();
   const r = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `AF-${t}-${r}`.slice(0, 32);
 }
 
-function generateGuestAccessToken() {
+export function generateGuestAccessToken() {
   const token = crypto.randomBytes(32).toString("hex");
 
   const tokenHash = crypto
@@ -989,12 +1005,12 @@ function generateGuestAccessToken() {
   };
 }
 
-function buildFullName(obj = {}) {
+export function buildFullName(obj = {}) {
   if (normalizeText(obj.name)) return normalizeText(obj.name);
   return `${normalizeText(obj.lastName)} ${normalizeText(obj.firstName)}`.trim();
 }
 
-function buildNormalizedShippingAddress(address) {
+export function buildNormalizedShippingAddress(address) {
   return {
     ...address,
     firstName: normalizeText(address?.firstName),
@@ -1018,7 +1034,7 @@ function positiveIntOrNull(value) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-function buildNormalizedBillingAddress(billingAddress) {
+export function buildNormalizedBillingAddress(billingAddress) {
   if (!billingAddress) return null;
 
   return {
@@ -1033,7 +1049,7 @@ function buildNormalizedBillingAddress(billingAddress) {
   };
 }
 
-function buildNormalizedContactPerson(contactPerson) {
+export function buildNormalizedContactPerson(contactPerson) {
   if (!contactPerson) return null;
 
   return {
@@ -1046,7 +1062,7 @@ function buildNormalizedContactPerson(contactPerson) {
   };
 }
 
-function validateShippingAddress(address) {
+export function validateShippingAddress(address) {
   if (!address) {
     return {
       error: "address_required",
@@ -1127,7 +1143,7 @@ function validateShippingAddress(address) {
   return null;
 }
 
-function validateBillingCompany(billingAddress) {
+export function validateBillingCompany(billingAddress) {
   if (!billingAddress) {
     return {
       error: "company_required",
@@ -1187,7 +1203,7 @@ function validateBillingCompany(billingAddress) {
   return null;
 }
 
-function validateContactPerson(contactPerson) {
+export function validateContactPerson(contactPerson) {
   if (!contactPerson) {
     return {
       error: "contact_required",
@@ -1494,7 +1510,7 @@ async function getGuestCart(
 /**
  * Construiește grupurile de checkout pe service (magazin)
  */
-function buildCheckoutGroups(
+export function buildCheckoutGroups(
   cart,
   pricingByProductId = new Map()
 ) {
@@ -2976,7 +2992,7 @@ router.post(
  */
 // allowUnpriced = true DOAR la quote (preselectare, magazin indisponibil marcat separat);
 // la plasare: easybox / Sameday Point revalidate punctual, fără preselectare, erori 400 / 409
-async function quoteShipping({ groups, selections, address = null, allowUnpriced = false }) {
+export async function quoteShipping({ groups, selections, address = null, allowUnpriced = false }) {
   const availability = await checkoutSamedayAvailability({ groups });
   // tarifele Artfest (coș fără greutate) + limitele punctelor: doar când Sameday prin Artfest e oferit
   const artfestConfig = availability?.offered ? await loadArtfestSamedayConfig(prisma) : null;
@@ -3000,12 +3016,12 @@ async function quoteShipping({ groups, selections, address = null, allowUnpriced
  * doar pentru produsele cu stoc pe variante - celelalte linii rămân exact
  * ca înainte (fără câmpul nou).
  */
-function variantSnapshotFields(stockReservation, item) {
+export function variantSnapshotFields(stockReservation, item) {
   const variantId = variantIdFor(stockReservation, item.productId, item.selectedOptions);
   return variantId ? { variantIdSnapshot: variantId } : {};
 }
 
-router.post("/checkout/quote", authRequired, async (req, res) => {
+router.post("/checkout/quote", authRequired, marketplaceCheckoutGuard({ source: "user" }), async (req, res) => {
   const address = buildNormalizedShippingAddress(req.body?.address || {});
   const selections = req.body?.selections || {};
 
@@ -3098,7 +3114,7 @@ const groups =
   res.json({ id: quoteId, ...publicQuote(q) });
 });
 
-router.post("/checkout/guest/quote", async (req, res) => {
+router.post("/checkout/guest/quote", marketplaceCheckoutGuard({ source: "guest" }), async (req, res) => {
   try {
     const address =
       buildNormalizedShippingAddress(
@@ -3267,7 +3283,7 @@ export async function resolveDiscountCodeAttributionHintValidation({
 /**
  * PLACE
  */
-router.post("/checkout/place", authRequired, async (req, res) => {
+router.post("/checkout/place", authRequired, marketplaceCheckoutGuard({ source: "user" }), async (req, res) => {
   const soldOutProductIds = [];
 
   try {
@@ -3284,6 +3300,8 @@ router.post("/checkout/place", authRequired, async (req, res) => {
       influencerAttribution,
       influencerReferralCode,
       influencerCollectionReferralCode,
+      influencerCollectionReferralAt,
+      artfestAdAt,
       referralCodes,
       vendorReferralCode,
       vendorReferralAttribution,
@@ -3390,6 +3408,10 @@ const cartVendorIds = [
   ),
 ];
 
+// planul efectiv + TVA ale fiecărui vendor, acum (fixate pe comandă la plasare)
+const commissionTermsFor =
+  await loadCommissionTerms(cartVendorIds);
+
 const campaignAttributionsByVendorId =
   await resolveVendorCampaignAttributions({
     vendorIds: cartVendorIds,
@@ -3489,6 +3511,7 @@ const requestReferrals =
     referralCodes,
     influencerReferralCode,
     influencerCollectionReferralCode,
+    influencerCollectionReferralAt,
     vendorReferralCode,
     influencerToken: influencerAttribution,
     vendorToken: vendorReferralAttribution,
@@ -3505,6 +3528,16 @@ const refAttributionResolved =
 const buyerSelf =
   await resolveBuyerSelfIdentity({
     userId: req.user.sub,
+  });
+
+// clienții proprii, per magazin; null = regulile noi sunt oprite (config/ownAttribution.js)
+const ownAttributionFor =
+  await loadOwnAttributions({
+    req,
+    userId: req.user.sub,
+    vendorIds: cartVendorIds,
+    referralCodes,
+    artfestAdAt,
   });
 
 /*
@@ -3649,6 +3682,11 @@ const discountCodeCollectionAttribution =
     vendorAttribution: discountCodeVendorAttribution,
     validation: discountCodeAttributionValidation,
   });
+
+// own-sale prin cod de reducere (nu prin link), pentru sursa salvată pe comandă
+const isDiscountCodePromoter = (promoter) =>
+  Boolean(promoter?.vendor) &&
+  promoter.vendor === (discountCodeCollectionAttribution || discountCodeVendorAttribution);
 
 /*
  * Rezolvat aici GLOBAL doar ca variabile disponibile pentru decizia
@@ -3869,6 +3907,8 @@ for (const v of vendors) {
       const order = await tx.order.create({
         data: {
           orderNumber: generateOrderNumber(),
+          // checkout-ul marketplace: canalul îl stabilește ruta, nu clientul
+          ...orderSalesChannelData(SALES_CHANNELS.MARKETPLACE),
           userId: req.user.sub,
           status: "PENDING",
           paymentMethod: pm,
@@ -3886,9 +3926,12 @@ for (const v of vendors) {
       });
 
       let discountCodeTotalAmountCents = 0;
+      const commissionSnapshots = [];
 
       for (const s of quote.shipments) {
         if (!s.vendorId) continue;
+
+        const commissionTerms = commissionTermsFor(s.vendorId);
 
         const shipmentAttribution =
           campaignAttributionsByVendorId.get(String(s.vendorId)) || null;
@@ -3959,6 +4002,22 @@ for (const v of vendors) {
         // candidați fără self-referral (prioritățile rămân în resolveShipmentPromoter)
         const selfOpts = { self: buyerSelf, shipmentVendorId: s.vendorId };
 
+        const refInfluencer = withoutSelfReferral(refAttributionResolved, { ...selfOpts, kind: "influencer" });
+
+        // undefined = reguli vechi; null = nu e client propriu al magazinului
+        const ownOrder = ownAttributionFor
+          ? ownAttributionFor({
+              vendorId: s.vendorId,
+              serviceId: s.serviceId,
+              influencerAt: refInfluencer ? requestReferrals.influencerAt : null,
+            })
+          : undefined;
+
+        const vendorCandidate = (attribution) => {
+          const allowed = withoutSelfReferral(attribution, { ...selfOpts, kind: "vendor" });
+          return ownAttributionFor ? withoutOwnVendor(allowed, s.vendorId) : allowed;
+        };
+
         // prima colecție vizitată (cele mai recente întâi) care conține un produs al shipment-ului
         const {
           collection: shipmentReferralCollection,
@@ -3980,10 +4039,10 @@ for (const v of vendors) {
             shipmentEligibleForVendorAttributionByDiscountCode,
             shipmentEligibleForInfluencerByDiscountCode,
             discountCodeInfluencerAttribution: withoutSelfReferral(discountCodeInfluencerAttribution, { ...selfOpts, kind: "influencer" }),
-            discountCodeVendorAttribution: withoutSelfReferral(discountCodeCollectionAttribution || discountCodeVendorAttribution, { ...selfOpts, kind: "vendor" }),
-            refInfluencerAttribution: withoutSelfReferral(refAttributionResolved, { ...selfOpts, kind: "influencer" }),
+            discountCodeVendorAttribution: vendorCandidate(discountCodeCollectionAttribution || discountCodeVendorAttribution),
+            refInfluencerAttribution: refInfluencer,
             refVendorAttribution: resolveEffectiveRefVendorAttribution({
-              refVendorAttribution: withoutSelfReferral(refVendorAttributionResolved, { ...selfOpts, kind: "vendor" }),
+              refVendorAttribution: vendorCandidate(refVendorAttributionResolved),
               refCollectionAttribution: withoutSelfReferral(refCollectionAttribution, { ...selfOpts, kind: "vendor" }),
               shipmentVendorId: s.vendorId,
               shipmentEligibleByCollectionMembership,
@@ -3991,7 +4050,10 @@ for (const v of vendors) {
             }),
           });
 
-        const ownCollection = ownCollectionsByVendorId.get(String(s.vendorId)) || null;
+        // regulile noi: colecția proprie dă reducerea, nu și comisionul
+        const ownCollection = ownAttributionFor
+          ? null
+          : ownCollectionsByVendorId.get(String(s.vendorId)) || null;
 
         const planRoles = (promoter) =>
           planShipmentCollectionRolesForPromoter({
@@ -4004,27 +4066,30 @@ for (const v of vendors) {
             promoter,
           });
 
-        let shipmentPromoter = computeShipmentPromoter(shipmentReferralCollection);
+        let shipmentPromoter = promoterForOwnOrder(computeShipmentPromoter(shipmentReferralCollection), ownOrder);
         let collectionRoles = planRoles(shipmentPromoter);
 
         // colecția cross-vendor a câștigat, dar toți itemii ei au rămas colecției proprii
         // (vizitată mai recent) -> promotorul se recalculează fără ea
         if (collectionRoles.referralLostAllItems) {
-          shipmentPromoter = computeShipmentPromoter(null);
+          shipmentPromoter = promoterForOwnOrder(computeShipmentPromoter(null), ownOrder);
           collectionRoles = planRoles(shipmentPromoter);
         }
 
-        const shipmentAttributionFields = applyOwnCollectionAxis(
+        const promoterFields = applyOwnCollectionAxis(
           buildShipmentAttributionFields({
             promoter: shipmentPromoter,
             shipmentVendorId: s.vendorId,
             discountCodeScope:
               discountCodeValidationForPlace?.discountCode?.scope || null,
             discountCodeCollectionSlug,
+            ownOrdersBps: commissionTerms.ownOrdersBps,
           }),
           collectionRoles,
-          collectionRoles.ownCollection
+          collectionRoles.ownCollection,
+          commissionTerms.ownOrdersBps
         );
+        const shipmentAttributionFields = applyOwnOrder(promoterFields, ownOrder, commissionTerms.ownOrdersBps);
 
         const sh = await tx.shipment.create({
           data: {
@@ -4041,8 +4106,8 @@ for (const v of vendors) {
             ...shipmentFulfillmentData(s),
 
             campaignId: shipmentAttribution?.campaignId || null,
-            campaignCommissionBps: shipmentAttribution
-              ? CAMPAIGN_COMMISSION_BPS
+            campaignCommissionBps: shipmentAttribution && !ownAttributionFor
+              ? commissionTerms.ownOrdersBps
               : null,
             campaignDiscountPercent: shipmentAttribution
               ? shipmentAttribution.discountPercent
@@ -4054,8 +4119,7 @@ for (const v of vendors) {
         });
 
       if (its.length) {
-  await tx.shipmentItem.createMany({
-    data: its.map((item) => {
+  const shipmentItemRows = its.map((item) => {
       const qty = Math.max(
         1,
         Number(item.qty || 1)
@@ -4231,8 +4295,22 @@ configurationKey:
         // varianta de stoc a liniei (doar produsele cu stoc pe variante)
         ...variantSnapshotFields(stockReservation, item),
       };
-    }),
   });
+
+  await tx.shipmentItem.createMany({ data: shipmentItemRows });
+
+  commissionSnapshots.push(
+    buildCommissionSnapshot({
+      salesChannel: SALES_CHANNELS.MARKETPLACE,
+      shipment: sh,
+      items: shipmentItemRows,
+      currency: order.currency || currency,
+      terms: commissionTerms,
+      campaignEligibilityInfo: shipmentAttribution,
+      ownSaleByDiscountCode: isDiscountCodePromoter(shipmentPromoter),
+      ownOrder,
+    })
+  );
 
   // istoricul stocului: ORDER_PLACED pe liniile scăzute din stoc
   if (reservationTouches(stockReservation, its)) {
@@ -4269,6 +4347,8 @@ configurationKey:
   }
 }
       }
+
+      await saveCommissionSnapshots(tx, commissionSnapshots);
 
       /*
        * Un cod VALID care nu a câștigat best promotion pe niciun
@@ -4484,7 +4564,7 @@ if (
   }
 });
 
-router.post("/checkout/guest/place", async (req, res) => {
+router.post("/checkout/guest/place", marketplaceCheckoutGuard({ source: "guest" }), async (req, res) => {
   const soldOutProductIds = [];
 
   try {
@@ -4503,6 +4583,8 @@ router.post("/checkout/guest/place", async (req, res) => {
       influencerAttribution,
       influencerReferralCode,
       influencerCollectionReferralCode,
+      influencerCollectionReferralAt,
+      artfestAdAt,
       referralCodes,
       vendorReferralCode,
       vendorReferralAttribution,
@@ -4589,6 +4671,10 @@ const guestCartVendorIds = [
   ),
 ];
 
+// planul efectiv + TVA ale fiecărui vendor, acum (fixate pe comandă la plasare)
+const commissionTermsFor =
+  await loadCommissionTerms(guestCartVendorIds);
+
 const campaignAttributionsByVendorId =
   await resolveVendorCampaignAttributions({
     vendorIds: guestCartVendorIds,
@@ -4674,6 +4760,7 @@ const requestReferrals =
     referralCodes,
     influencerReferralCode,
     influencerCollectionReferralCode,
+    influencerCollectionReferralAt,
     vendorReferralCode,
     influencerToken: influencerAttribution,
     vendorToken: vendorReferralAttribution,
@@ -4690,6 +4777,15 @@ const refAttributionResolved =
 const buyerSelf =
   await resolveBuyerSelfIdentity({
     email: discountCodeCustomerEmail,
+  });
+
+// clienții proprii, per magazin - identic cu /checkout/place
+const ownAttributionFor =
+  await loadOwnAttributions({
+    req,
+    vendorIds: guestCartVendorIds,
+    referralCodes,
+    artfestAdAt,
   });
 
 const refVendorAttributionResolved =
@@ -4807,6 +4903,11 @@ const discountCodeCollectionAttribution =
     vendorAttribution: discountCodeVendorAttribution,
     validation: discountCodeAttributionValidation,
   });
+
+// own-sale prin cod de reducere (nu prin link), pentru sursa salvată pe comandă
+const isDiscountCodePromoter = (promoter) =>
+  Boolean(promoter?.vendor) &&
+  promoter.vendor === (discountCodeCollectionAttribution || discountCodeVendorAttribution);
 
 /*
  * Rezolvat aici GLOBAL doar ca variabile disponibile pentru decizia
@@ -5045,6 +5146,7 @@ const storeAddresses = {};
         const order = await tx.order.create({
           data: {
             orderNumber: generateOrderNumber(),
+            ...orderSalesChannelData(SALES_CHANNELS.MARKETPLACE),
 
             userId: null,
             isGuestOrder: true,
@@ -5101,11 +5203,14 @@ const storeAddresses = {};
          * păstrând configurațiile.
          */
         let discountCodeTotalAmountCents = 0;
+        const commissionSnapshots = [];
 
         for (const shipmentQuote of quote.shipments) {
           if (!shipmentQuote.vendorId) {
             continue;
           }
+
+          const commissionTerms = commissionTermsFor(shipmentQuote.vendorId);
 
           const guestShipmentAttribution =
             campaignAttributionsByVendorId.get(
@@ -5163,6 +5268,22 @@ const storeAddresses = {};
           // candidați fără self-referral (prioritățile rămân în resolveShipmentPromoter)
           const selfOpts = { self: buyerSelf, shipmentVendorId: shipmentQuote.vendorId };
 
+          const refInfluencer = withoutSelfReferral(refAttributionResolved, { ...selfOpts, kind: "influencer" });
+
+          // undefined = reguli vechi; null = nu e client propriu al magazinului
+          const ownOrder = ownAttributionFor
+            ? ownAttributionFor({
+                vendorId: shipmentQuote.vendorId,
+                serviceId: shipmentQuote.serviceId,
+                influencerAt: refInfluencer ? requestReferrals.influencerAt : null,
+              })
+            : undefined;
+
+          const vendorCandidate = (attribution) => {
+            const allowed = withoutSelfReferral(attribution, { ...selfOpts, kind: "vendor" });
+            return ownAttributionFor ? withoutOwnVendor(allowed, shipmentQuote.vendorId) : allowed;
+          };
+
           // prima colecție vizitată (cele mai recente întâi) care conține un produs al shipment-ului
           const {
             collection: shipmentReferralCollection,
@@ -5184,10 +5305,10 @@ const storeAddresses = {};
               shipmentEligibleForVendorAttributionByDiscountCode,
               shipmentEligibleForInfluencerByDiscountCode,
               discountCodeInfluencerAttribution: withoutSelfReferral(discountCodeInfluencerAttribution, { ...selfOpts, kind: "influencer" }),
-              discountCodeVendorAttribution: withoutSelfReferral(discountCodeCollectionAttribution || discountCodeVendorAttribution, { ...selfOpts, kind: "vendor" }),
-              refInfluencerAttribution: withoutSelfReferral(refAttributionResolved, { ...selfOpts, kind: "influencer" }),
+              discountCodeVendorAttribution: vendorCandidate(discountCodeCollectionAttribution || discountCodeVendorAttribution),
+              refInfluencerAttribution: refInfluencer,
               refVendorAttribution: resolveEffectiveRefVendorAttribution({
-                refVendorAttribution: withoutSelfReferral(refVendorAttributionResolved, { ...selfOpts, kind: "vendor" }),
+                refVendorAttribution: vendorCandidate(refVendorAttributionResolved),
                 refCollectionAttribution: withoutSelfReferral(refCollectionAttribution, { ...selfOpts, kind: "vendor" }),
                 shipmentVendorId: shipmentQuote.vendorId,
                 shipmentEligibleByCollectionMembership,
@@ -5195,7 +5316,10 @@ const storeAddresses = {};
               }),
             });
 
-          const ownCollection = ownCollectionsByVendorId.get(String(shipmentQuote.vendorId)) || null;
+          // regulile noi: colecția proprie dă reducerea, nu și comisionul
+          const ownCollection = ownAttributionFor
+            ? null
+            : ownCollectionsByVendorId.get(String(shipmentQuote.vendorId)) || null;
 
           const planRoles = (promoter) =>
             planShipmentCollectionRolesForPromoter({
@@ -5208,27 +5332,30 @@ const storeAddresses = {};
               promoter,
             });
 
-          let shipmentPromoter = computeShipmentPromoter(shipmentReferralCollection);
+          let shipmentPromoter = promoterForOwnOrder(computeShipmentPromoter(shipmentReferralCollection), ownOrder);
           let collectionRoles = planRoles(shipmentPromoter);
 
           // colecția cross-vendor a câștigat, dar toți itemii ei au rămas colecției proprii
           // (vizitată mai recent) -> promotorul se recalculează fără ea
           if (collectionRoles.referralLostAllItems) {
-            shipmentPromoter = computeShipmentPromoter(null);
+            shipmentPromoter = promoterForOwnOrder(computeShipmentPromoter(null), ownOrder);
             collectionRoles = planRoles(shipmentPromoter);
           }
 
-          const shipmentAttributionFields = applyOwnCollectionAxis(
+          const promoterFields = applyOwnCollectionAxis(
             buildShipmentAttributionFields({
               promoter: shipmentPromoter,
               shipmentVendorId: shipmentQuote.vendorId,
               discountCodeScope:
                 discountCodeValidationForPlace?.discountCode?.scope || null,
               discountCodeCollectionSlug,
+              ownOrdersBps: commissionTerms.ownOrdersBps,
             }),
             collectionRoles,
-            collectionRoles.ownCollection
+            collectionRoles.ownCollection,
+            commissionTerms.ownOrdersBps
           );
+          const shipmentAttributionFields = applyOwnOrder(promoterFields, ownOrder, commissionTerms.ownOrdersBps);
 
           const shipment = await tx.shipment.create({
             data: {
@@ -5261,8 +5388,8 @@ const storeAddresses = {};
 
               campaignId:
                 guestShipmentAttribution?.campaignId || null,
-              campaignCommissionBps: guestShipmentAttribution
-                ? CAMPAIGN_COMMISSION_BPS
+              campaignCommissionBps: guestShipmentAttribution && !ownAttributionFor
+                ? commissionTerms.ownOrdersBps
                 : null,
               campaignDiscountPercent: guestShipmentAttribution
                 ? guestShipmentAttribution.discountPercent
@@ -5276,8 +5403,7 @@ const storeAddresses = {};
           });
 
           if (shipmentItems.length) {
-  await tx.shipmentItem.createMany({
-    data: shipmentItems.map((item) => {
+  const shipmentItemRows = shipmentItems.map((item) => {
       const qty = Math.max(
         1,
         Number(item.qty || 1)
@@ -5454,8 +5580,22 @@ configurationKey:
         // varianta de stoc a liniei (doar produsele cu stoc pe variante)
         ...variantSnapshotFields(stockReservation, item),
       };
-    }),
   });
+
+  await tx.shipmentItem.createMany({ data: shipmentItemRows });
+
+  commissionSnapshots.push(
+    buildCommissionSnapshot({
+      salesChannel: SALES_CHANNELS.MARKETPLACE,
+      shipment,
+      items: shipmentItemRows,
+      currency: order.currency || currency,
+      terms: commissionTerms,
+      campaignEligibilityInfo: guestShipmentAttribution,
+      ownSaleByDiscountCode: isDiscountCodePromoter(shipmentPromoter),
+      ownOrder,
+    })
+  );
 
   // istoricul stocului: ORDER_PLACED pe liniile scăzute din stoc
   if (reservationTouches(stockReservation, shipmentItems)) {
@@ -5492,6 +5632,8 @@ configurationKey:
   }
 }
         }
+
+        await saveCommissionSnapshots(tx, commissionSnapshots);
 
         /*
          * Identic ca la /checkout/place: un cod valid care nu a

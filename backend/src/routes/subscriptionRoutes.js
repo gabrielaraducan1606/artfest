@@ -5,6 +5,24 @@ import { prisma } from "../db.js";
 import { authRequired, enforceTokenVersion } from "../api/auth.js";
 import { z } from "zod";
 import { vendorAccessRequired } from "../middleware/vendorAccessRequired.js";
+import { currentSubscriptionWhere } from "../services/effectivePlan.js";
+import { publicCommissionPolicy, resolveCommissionPolicy } from "../services/commissionPolicy.js";
+import { getBillingDetails } from "../services/subscriptionBillingDetails.js";
+import { getPublicOfferState } from "../services/launchOffer.js";
+import {
+  SubscriptionError,
+  canPurchase,
+  cancelScheduledChange,
+  cancelSubscription,
+  changeSubscription,
+  createPaymentMethodSession,
+  createSubscriptionCheckoutSession,
+  getSubscriptionOverview,
+  listSubscriptionPayments,
+  previewSubscriptionChange,
+  reactivateSubscription,
+  refreshVendorSubscription,
+} from "../payments/stripe.subscriptions.js";
 
 const router = Router();
 
@@ -76,27 +94,8 @@ async function getCurrentVendorSubscription(
   vendorId,
   { includePlan = true } = {}
 ) {
-  const now = new Date();
-
   return prisma.vendorSubscription.findFirst({
-    where: {
-      vendorId,
-
-      OR: [
-        {
-          status: "active",
-          endAt: {
-            gt: now,
-          },
-        },
-
-        {
-          trialEndsAt: {
-            gt: now,
-          },
-        },
-      ],
-    },
+    where: currentSubscriptionWhere(vendorId),
 
     include: includePlan
       ? {
@@ -202,32 +201,9 @@ export async function ensureBasicSubscriptionForVendor(
   );
 
   /*
-   * Închidem eventualele abonamente vechi
-   * care nu mai sunt active.
-   *
-   * Nu afectează magazinele deoarece imediat
-   * după aceea creăm Basic activ.
+   * Abonamentele Stripe NU se închid de aici: ar rămâne încasate în Stripe. Le închide doar
+   * sincronizarea (payments/stripeSubscriptionSync.js).
    */
-  await prisma.vendorSubscription.updateMany({
-    where: {
-      vendorId,
-
-      status: {
-        in: [
-          "pending",
-          "past_due",
-          "unpaid",
-          "canceled_at_period_end",
-        ],
-      },
-    },
-
-    data: {
-      status: "canceled",
-      endAt: now,
-    },
-  });
-
   return prisma.vendorSubscription.create({
     data: {
       vendorId,
@@ -298,22 +274,10 @@ export const requireActiveSubscription =
         );
       }
 
-      const now = new Date();
-
       const sub =
         await prisma.vendorSubscription.findFirst(
           {
-            where: {
-              vendorId:
-                vendor.id,
-
-              status:
-                "active",
-
-              endAt: {
-                gt: now,
-              },
-            },
+            where: currentSubscriptionWhere(vendor.id),
 
             include: {
               plan: {
@@ -381,86 +345,30 @@ export const requireActiveSubscription =
     }
   );
 
-/*
- * =========================================================
- * Checkout
- * =========================================================
- *
- * Momentan acceptăm doar Basic.
- */
+const PURCHASABLE_CODES = ["basic", "pro", "business"];
 
-const CheckoutQuery = z.object({
-  plan: z.literal("basic"),
-
-  period: z
-    .enum(["month", "year"])
-    .default("month"),
-
-  applePay:
-    z.string().optional(),
-
-  googlePay:
-    z.string().optional(),
-});
-
-/*
- * =========================================================
- * Lista planurilor
- * =========================================================
- *
- * Returnăm și Pro/Premium pentru ca frontend-ul
- * să le poată afișa ca "Indisponibil momentan".
- */
-
+// planurile istorice (premium, *_legacy_*) rămân în DB și se văd la vânzătorii care le-au avut
 router.get(
   "/billing/plans",
+  asyncHandler(async (_req, res) => {
+    const plans = await prisma.subscriptionPlan.findMany({
+      where: { code: { in: PURCHASABLE_CODES } },
+      select: PLAN_SELECT,
+    });
+    plans.sort((a, b) => PURCHASABLE_CODES.indexOf(a.code) - PURCHASABLE_CODES.indexOf(b.code));
 
-  asyncHandler(
-    async (_req, res) => {
-      const plans =
-        await prisma.subscriptionPlan.findMany(
-          {
-            where: {
-              code: {
-                in: [
-                  "basic",
-                  "pro",
-                  "premium",
-                ],
-              },
-            },
-
-            select:
-              PLAN_SELECT,
-          }
-        );
-
-      const order = {
-        basic: 1,
-        pro: 2,
-        premium: 3,
-      };
-
-      plans.sort(
-        (a, b) =>
-          (order[a.code] || 999) -
-          (order[b.code] || 999)
-      );
-
-      return res.json({
-        items:
-          plans,
-
-        billing: {
-          locked:
-            isBillingLocked(),
-
-          activationAt:
-            BILLING_ACTIVATION_AT.toISOString(),
-        },
-      });
-    }
-  )
+    return res.json({
+      items: plans.map((plan) => ({ ...plan, purchasable: canPurchase(plan) })),
+      billing: {
+        locked: isBillingLocked(),
+        activationAt: BILLING_ACTIVATION_AT.toISOString(),
+      },
+      // politica de comision în vigoare acum (+ cea programată), pentru planurile tarifare
+      commissionPolicy: publicCommissionPolicy(resolveCommissionPolicy(plans.find((p) => p.code === "basic"))),
+      // oferta de lansare: doar dacă e pornită și mai are locuri (eligibilitatea vânzătorului: /billing/subscription)
+      launchOffer: plans.some((p) => p.code === "pro" && canPurchase(p)) ? await getPublicOfferState() : null,
+    });
+  })
 );
 
 /*
@@ -570,23 +478,10 @@ router.get(
         );
       }
 
-      const now =
-        new Date();
-
       let current =
         await prisma.vendorSubscription.findFirst(
           {
-            where: {
-              vendorId:
-                meVendor.id,
-
-              status:
-                "active",
-
-              endAt: {
-                gt: now,
-              },
-            },
+            where: currentSubscriptionWhere(meVendor.id),
 
             include: {
               plan: {
@@ -703,41 +598,6 @@ router.get(
 
 /*
  * =========================================================
- * Job expirare abonamente
- * =========================================================
- *
- * Basic are endAt la +10 ani, deci în mod normal
- * nu va fi afectat.
- */
-
-export async function expireSubscriptionsJob() {
-  const now =
-    new Date();
-
-  await prisma.vendorSubscription.updateMany({
-    where: {
-      status: {
-        in: [
-          "active",
-          "pending",
-          "canceled_at_period_end",
-        ],
-      },
-
-      endAt: {
-        lte: now,
-      },
-    },
-
-    data: {
-      status:
-        "expired",
-    },
-  });
-}
-
-/*
- * =========================================================
  * Trial
  * =========================================================
  *
@@ -769,334 +629,131 @@ router.post(
 
 /*
  * =========================================================
- * Activare Basic gratuit
- * =========================================================
- */
-
-router.post(
-  "/billing/checkout",
-
-  authRequired,
-  enforceTokenVersion,
-  vendorAccessRequired,
-
-  asyncHandler(
-    async (req, res) => {
-      const q =
-        CheckoutQuery.parse(
-          req.query
-        );
-
-      const vendor =
-        req.meVendor ??
-        (await getVendorByUserSub(
-          req.user.sub
-        ));
-
-      if (!vendor) {
-        return sendError(
-          res,
-          "vendor_profile_missing",
-          404
-        );
-      }
-
-      const plan =
-        await prisma.subscriptionPlan.findUnique(
-          {
-            where: {
-              code:
-                q.plan,
-            },
-          }
-        );
-
-      if (!plan) {
-        return sendError(
-          res,
-          "plan_not_found",
-          404
-        );
-      }
-
-      if (
-        plan.isActive ===
-        false
-      ) {
-        return sendError(
-          res,
-          "plan_inactive",
-          409
-        );
-      }
-
-      /*
-       * În perioada aceasta checkout-ul este permis
-       * doar pentru planul Basic gratuit.
-       */
-      if (
-        plan.code !==
-        "basic"
-      ) {
-        return sendError(
-          res,
-          "plan_inactive",
-          409,
-          {
-            message:
-              "Planul selectat nu este disponibil momentan.",
-          }
-        );
-      }
-
-      /*
-       * Dacă vendorul are deja Basic activ,
-       * nu mai creăm încă un abonament.
-       */
-      const existing =
-        await getCurrentVendorSubscription(
-          vendor.id,
-          {
-            includePlan: true,
-          }
-        );
-
-      if (
-        existing?.plan?.code ===
-          "basic" &&
-        existing?.status ===
-          "active"
-      ) {
-        return res.json({
-          ok:
-            true,
-
-          kind:
-            "free_already_active",
-
-          subscription:
-            existing,
-
-          url:
-            "/setari?tab=subscription&subscription=success",
-        });
-      }
-
-      /*
-       * Activăm automat Basic.
-       */
-      const sub =
-        await ensureBasicSubscriptionForVendor(
-          vendor.id
-        );
-
-      if (!sub) {
-        return sendError(
-          res,
-          "basic_activation_failed",
-          500,
-          {
-            message:
-              "Planul Basic gratuit nu a putut fi activat.",
-          }
-        );
-      }
-
-      return res.json({
-        ok:
-          true,
-
-        kind:
-          "free_activated",
-
-        subscription:
-          sub,
-
-        url:
-          "/setari?tab=subscription&subscription=success",
-      });
-    }
-  )
-);
-
-/*
- * =========================================================
- * Anulare abonament
+ * Abonament și plăți
  * =========================================================
  *
- * Basic nu poate fi anulat deoarece este planul
- * gratuit implicit al platformei.
+ * Vânzătorul vine din sesiune, iar prețul din DB + Stripe: browserul trimite doar codul
+ * planului și perioada. Vezi payments/stripe.subscriptions.js.
  */
 
-router.post(
-  "/vendors/me/subscription/cancel",
+const PlanChoice = z.object({
+  plan: z.enum(["pro", "business"]),
+  period: z.enum(["month", "year"]).default("month"),
+});
 
+// prețul văzut de vânzător: serverul refuză plata dacă prețul real e mai mare
+const CheckoutInput = PlanChoice.extend({
+  expectedPriceCents: z.coerce.number().int().positive().optional(),
+});
+
+const ChangeInput = PlanChoice.extend({
+  prorationDate: z.number().int().positive().optional(),
+});
+
+const vendorAction = (fn) => [
   authRequired,
   enforceTokenVersion,
   vendorAccessRequired,
+  asyncHandler(async (req, res) => {
+    const vendor = req.meVendor ?? (await getVendorByUserSub(req.user.sub));
+    if (!vendor) return sendError(res, "vendor_profile_missing", 404);
 
-  asyncHandler(
-    async (req, res) => {
-      const vendor =
-        req.meVendor ??
-        (await getVendorByUserSub(
-          req.user.sub
-        ));
-
-      if (!vendor) {
-        return sendError(
-          res,
-          "vendor_profile_missing",
-          404
-        );
+    try {
+      return res.json({ ok: true, ...(await fn({ vendorId: vendor.id, userId: req.user.sub, req })) });
+    } catch (error) {
+      if (error instanceof SubscriptionError) {
+        return sendError(res, error.code, error.status, { message: error.message, ...error.extra });
       }
-
-      const sub =
-        await prisma.vendorSubscription.findFirst(
-          {
-            where: {
-              vendorId:
-                vendor.id,
-
-              status: {
-                in: [
-                  "active",
-                  "pending",
-                  "past_due",
-                  "unpaid",
-                ],
-              },
-            },
-
-            include: {
-              plan: {
-                select:
-                  PLAN_SELECT_INTERNAL,
-              },
-            },
-
-            orderBy: [
-              {
-                startAt:
-                  "desc",
-              },
-
-              {
-                createdAt:
-                  "desc",
-              },
-            ],
-          }
-        );
-
-      if (!sub) {
-        /*
-         * Dacă nu există abonament, îl reparăm
-         * automat cu Basic.
-         */
-        const autoSub =
-          await ensureBasicSubscriptionForVendor(
-            vendor.id
-          );
-
-        if (autoSub) {
-          return sendError(
-            res,
-            "free_plan_cannot_be_canceled",
-            409,
-            {
-              message:
-                "Planul Basic este planul gratuit implicit și nu necesită anulare.",
-            }
-          );
-        }
-
-        return sendError(
-          res,
-          "subscription_not_found",
-          404
-        );
+      if (error instanceof z.ZodError) {
+        return sendError(res, "invalid_input", 400, { message: "Planul sau perioada nu sunt valide." });
       }
-
-      /*
-       * Basic gratuit nu poate fi anulat.
-       */
-      if (
-        sub.plan?.code ===
-        "basic"
-      ) {
-        return sendError(
-          res,
-          "free_plan_cannot_be_canceled",
-          409,
-          {
-            message:
-              "Planul Basic este planul gratuit implicit și nu necesită anulare.",
-          }
-        );
-      }
-
-      /*
-       * În mod normal nu ar mai trebui să ajungem aici
-       * deoarece Pro/Premium sunt inactive.
-       *
-       * Păstrăm însă protecția pentru eventuale date
-       * vechi din DB.
-       */
-
-      const now =
-        new Date();
-
-      await prisma.vendorSubscription.update({
-        where: {
-          id:
-            sub.id,
-        },
-
-        data: {
-          status:
-            "canceled",
-
-          endAt:
-            now,
-
-          meta: {
-            ...(sub.meta &&
-            typeof sub.meta ===
-              "object"
-              ? sub.meta
-              : {}),
-
-            canceledBy:
-              "vendor",
-
-            canceledAt:
-              now.toISOString(),
-          },
-        },
-      });
-
-      /*
-       * După anularea unui eventual plan vechi,
-       * îi activăm imediat Basic.
-       */
-      const basicSub =
-        await ensureBasicSubscriptionForVendor(
-          vendor.id
-        );
-
-      return res.json({
-        ok:
-          true,
-
-        kind:
-          "moved_to_basic",
-
-        subscription:
-          basicSub,
+      console.error("[subscriptions]", { path: req.path, type: error?.type, code: error?.code, message: error?.message });
+      return sendError(res, "subscription_action_failed", error?.type?.startsWith?.("Stripe") ? 502 : 500, {
+        message: "Operațiunea nu a putut fi finalizată. Încearcă din nou în câteva minute.",
       });
     }
-  )
+  }),
+];
+
+const withOverview = async (vendorId, extra = {}) => ({
+  ...extra,
+  subscription: await getSubscriptionOverview({ vendorId }),
+});
+
+router.get("/billing/subscription", ...vendorAction(({ vendorId }) => withOverview(vendorId)));
+
+router.get("/billing/subscription/payments", ...vendorAction(({ vendorId }) => listSubscriptionPayments({ vendorId })));
+
+// doar citire: datele se completează exclusiv în Setări -> Date facturare (PUT /api/vendors/me/billing)
+router.get("/billing/subscription/billing-details", ...vendorAction(({ vendorId }) => getBillingDetails({ vendorId })));
+
+// ?plan=basic activează planul gratuit; pro / business întorc adresa de plată Stripe
+router.post(
+  "/billing/checkout",
+  ...vendorAction(async ({ vendorId, userId, req }) => {
+    const input = { ...req.query, ...req.body };
+
+    if (input.plan === "basic") {
+      const sub = await ensureBasicSubscriptionForVendor(vendorId);
+      if (!sub) throw new SubscriptionError("basic_activation_failed", 500);
+      if (sub.plan?.code !== "basic") throw new SubscriptionError("already_subscribed");
+      return { kind: "free_activated", subscription: sub, url: "/setari?tab=subscription&subscription=success" };
+    }
+
+    const { plan, period, expectedPriceCents } = CheckoutInput.parse(input);
+    return createSubscriptionCheckoutSession({ vendorId, userId, planCode: plan, period, expectedPriceCents });
+  })
 );
+
+router.post(
+  "/billing/subscription/refresh",
+  ...vendorAction(async ({ vendorId }) => {
+    await refreshVendorSubscription({ vendorId });
+    return withOverview(vendorId);
+  })
+);
+
+router.post(
+  "/billing/subscription/preview",
+  ...vendorAction(async ({ vendorId, req }) => {
+    const { plan, period } = PlanChoice.parse(req.body);
+    return { preview: await previewSubscriptionChange({ vendorId, planCode: plan, period }) };
+  })
+);
+
+router.post(
+  "/billing/subscription/change",
+  ...vendorAction(async ({ vendorId, req }) => {
+    const { plan, period, prorationDate } = ChangeInput.parse(req.body);
+    return withOverview(vendorId, await changeSubscription({ vendorId, planCode: plan, period, prorationDate }));
+  })
+);
+
+router.post(
+  "/billing/subscription/change/cancel",
+  ...vendorAction(async ({ vendorId }) => {
+    await cancelScheduledChange({ vendorId });
+    return withOverview(vendorId);
+  })
+);
+
+// adresa veche rămâne valabilă și oprește acum reînnoirea în Stripe
+router.post(
+  ["/billing/subscription/cancel", "/vendors/me/subscription/cancel"],
+  ...vendorAction(async ({ vendorId }) => {
+    await cancelSubscription({ vendorId });
+    return withOverview(vendorId);
+  })
+);
+
+router.post(
+  "/billing/subscription/reactivate",
+  ...vendorAction(async ({ vendorId }) => {
+    await reactivateSubscription({ vendorId });
+    return withOverview(vendorId);
+  })
+);
+
+router.post("/billing/subscription/payment-method", ...vendorAction(({ vendorId }) => createPaymentMethodSession({ vendorId })));
 
 export default router;

@@ -14,6 +14,7 @@
 // (fiecare îi trimite următorului) => fiecare dă și primește exact un cadou,
 // nimeni nu se extrage pe sine. Salvare atomică, o singură dată (CLOSED -> DRAWN).
 
+import { isMarketplaceEligibleByAdmin, marketplaceStatusSelect } from "../lib/marketplaceVisibility.js";
 import crypto from "node:crypto";
 import { prisma } from "../db.js";
 import {
@@ -178,19 +179,22 @@ export async function loadEligibleVendor({ db = prisma, userId }) {
       anonymizedAt: true,
       phone: true,
       services: {
-        select: { id: true, title: true, profile: { select: { displayName: true } } },
+        select: { id: true, title: true, ...marketplaceStatusSelect(), profile: { select: { displayName: true } } },
         orderBy: { createdAt: "asc" },
       },
     },
   });
+  // Secret Santa e un program al marketplace-ului: doar magazinele eligibile (magazinele exclusiv
+  // independente nu participă implicit; un furnizor cu magazine mixte participă cu cele eligibile)
+  const marketplaceServices = (vendor?.services || []).filter((service) => isMarketplaceEligibleByAdmin(service));
   const eligible = Boolean(
-    vendor && user.status === "ACTIVE" && vendor.isActive && !vendor.anonymizedAt && vendor.services.length
+    vendor && user.status === "ACTIVE" && vendor.isActive && !vendor.anonymizedAt && marketplaceServices.length
   );
   return {
     user,
     vendor,
     eligible,
-    stores: (vendor?.services || []).map((service) => ({ id: service.id, name: storeLabel(service, vendor) })),
+    stores: marketplaceServices.map((service) => ({ id: service.id, name: storeLabel(service, vendor) })),
   };
 }
 

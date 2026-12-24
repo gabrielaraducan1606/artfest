@@ -111,7 +111,7 @@ export function describeOrderAiError(error) {
  * @param {{ api: Function, message: string, form: Object, history?: Array, images?: string[] }} input
  * @returns {Promise<Object>} propunerea (proposalFromOrderAssistant)
  */
-export async function askOrderAssistant({ api, message, form, history = [], images = [] }) {
+export async function askOrderAssistant({ api, message, form, history = [], images = [], serviceId = null }) {
   const clean = String(message || "").trim().slice(0, ORDER_AI_MAX_MESSAGE);
   if (!clean) throw new Error("Scrie ce variante și personalizări vrei să oferi.");
   const response = await api(ORDER_AI_ENDPOINT, {
@@ -121,6 +121,7 @@ export async function askOrderAssistant({ api, message, form, history = [], imag
       product: context(form),
       history: history.slice(-10),
       images: images.filter((url) => /^https?:\/\//i.test(String(url))).slice(0, ORDER_AI_MAX_IMAGES),
+      ...(serviceId ? { serviceId } : {}),
     },
   });
   return proposalFromOrderAssistant(response);

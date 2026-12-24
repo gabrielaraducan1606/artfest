@@ -22,6 +22,8 @@ import {
   tokenizeSearchText,
 } from "../lib/textRelevance.js";
 import { getPlatformManifests } from "./manifests/index.js";
+import { currentCommissionPolicy, manifestForCommissionPolicy } from "./commissionPolicyKnowledge.js";
+import { aiResponsesCreate } from "../services/ai/aiUsageContext.js";
 
 /*
  * Sub acest scor, un manifest NU e considerat relevant deloc -
@@ -584,7 +586,7 @@ async function disambiguateWithLLM({
   candidates,
 }) {
   try {
-    const response = await openai.responses.create({
+    const response = await aiResponsesCreate(openai, "assistant_knowledge", {
       model: "gpt-4.1-mini",
 
       text: { format: { type: "json_object" } },
@@ -676,7 +678,12 @@ export async function getRelevantPlatformKnowledge({
    * knowledgeAudience, comportamentul e identic cu înainte (fallback
    * pe audience).
    */
-  const manifests = getPlatformManifests().filter((manifest) => {
+  // comisioanele după politica în vigoare (sub politica actuală manifestele rămân neschimbate)
+  const commissionPolicy = await currentCommissionPolicy();
+
+  const manifests = getPlatformManifests()
+    .map((manifest) => manifestForCommissionPolicy(manifest, commissionPolicy))
+    .filter((manifest) => {
     const knowledgeAudience = Array.isArray(
       manifest.knowledgeAudience
     )

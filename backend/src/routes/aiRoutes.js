@@ -1,5 +1,7 @@
 import { Router } from "express";
+import { meterAiRoute } from "../services/ai/aiCreditMetering.js";
 import { toFile } from "openai/uploads";
+import productImageEditRoutes from "./productImageEditRoutes.js";
 
 import {
   authRequired,
@@ -8,6 +10,9 @@ import {
 } from "../api/auth.js";
 
 import { openai } from "../lib/openai.js";
+import { prisma } from "../db.js";
+// textul promptului după tipul magazinului (marketplace handmade / magazin independent din orice domeniu)
+import { adaptAnalyzePrompt, adaptOrderAssistantPrompt, resolveProductAiAudience } from "../ai/productAiAudience.js";
 import { sanitizeOptionPriceDeltas } from "../lib/orderAssistantPriceDeltas.js";
 
 import {
@@ -602,6 +607,8 @@ router.get(
 router.post(
   "/product-analyze",
   aiVendorAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("product_analyze"),
   async (req, res) => {
     try {
       const images =
@@ -658,7 +665,7 @@ router.post(
                 {
                   type: "input_text",
 
-                  text: `
+                  text: adaptAnalyzePrompt(`
 Analizează produsul handmade din imagini pentru un marketplace românesc.
 
 Returnează EXCLUSIV JSON valid, fără markdown.
@@ -797,7 +804,7 @@ Schema exactă a răspunsului:
   "confidence": 0,
   "analysisVersion": "product-vision-v1"
 }
-`,
+`, await resolveProductAiAudience(prisma, { serviceId: req.body?.serviceId, productId: req.body?.productId, user: req.user })),
                 },
 
                 ...images.map(
@@ -1024,6 +1031,8 @@ function normalizeBatchImages(value) {
 router.post(
   "/product-batch-group",
   aiVendorAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("product_batch_group", { input: (req) => ({ imageCount: Array.isArray(req.body?.images) ? req.body.images.length : 1 }) }),
   async (req, res) => {
     try {
       const images = normalizeBatchImages(
@@ -1256,6 +1265,8 @@ Răspunde EXCLUSIV cu JSON valid, fără markdown, în formatul:
 router.post(
   "/product-order-assistant",
   aiVendorAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("product_order_assistant"),
   async (req, res) => {
     try {
       /*
@@ -1339,7 +1350,7 @@ router.post(
                 {
                   type: "input_text",
 
-                  text: `
+                  text: adaptOrderAssistantPrompt(`
 Ești asistentul conversațional ArtFest pentru configurarea comenzilor produselor handmade.
 
 Trebuie să deduci modul probabil de comandă folosind împreună:
@@ -1482,7 +1493,7 @@ Schema exactă:
   "questions": [],
   "analysisVersion": "product-order-vision-v1"
 }
-`,
+`, await resolveProductAiAudience(prisma, { serviceId: req.body?.serviceId, productId: req.body?.productId, user: req.user })),
                 },
 
                 ...images.map(
@@ -1602,7 +1613,14 @@ Schema exactă:
 );
 
 /* ======================================================
-   Îmbunătățire imagine
+   Editorul profesional de imagini („Editează cu AI”) - model configurabil
+   (AI_IMAGE_EDIT_MODEL, implicit gpt-image-2.6-sunburst); vezi productImageEditRoutes.js
+====================================================== */
+
+router.use("/product-image-edit", productImageEditRoutes);
+
+/* ======================================================
+   Îmbunătățire imagine (fluxul vechi, gpt-image-1 retras - rămâne oprit)
 ====================================================== */
 
 router.post(
@@ -1610,6 +1628,8 @@ router.post(
   aiVendorAccess,
   // oprit temporar (gpt-image-1 retras): 503 fără OpenAI - aiImageEditingGate.js
   requireAiImageEditingEnabled,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("product_image_enhance"),
   async (req, res) => {
     try {
       const imageUrl = String(

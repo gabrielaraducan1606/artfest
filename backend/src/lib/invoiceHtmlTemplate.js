@@ -58,6 +58,16 @@ function vatDisplay(vendor) {
   return "-";
 }
 
+/**
+ * Rândul de sub emitent. Facturile de credite AI: Artfest e FURNIZORUL serviciului AI (nu intermediar al unei
+ * vânzări). Celelalte tipuri rămân „Vândut prin …”. Regimul TVA / seria nu sunt atinse aici.
+ */
+export function invoiceRoleLine(invoice, pf = {}) {
+  const name = pf?.name || "platformă marketplace";
+  if (invoice?.type === "AI_CREDITS") return `Furnizorul serviciului: ${pf?.name || "Artfest"} - credite pentru servicii AI`;
+  return `Vândut prin ${name}`;
+}
+
 export function renderInvoiceHtml({ invoice, billingProfile, platform }) {
   const cur = invoice.currency || "RON";
   const issueDate = fmtDateRo(invoice.issueDate);
@@ -257,7 +267,7 @@ export function renderInvoiceHtml({ invoice, billingProfile, platform }) {
         <div>
           <div class="brandTitle">${esc(vendorTitle)}</div>
           <div class="brandSub">${esc(vendorSubtitle || "—")}</div>
-          <div class="powered">Vândut prin ${esc(pf.name || "platformă marketplace")}</div>
+          <div class="powered">${esc(invoiceRoleLine(invoice, pf))}</div>
         </div>
       </div>
     </div>

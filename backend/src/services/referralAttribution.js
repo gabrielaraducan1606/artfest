@@ -69,7 +69,8 @@ export function normalizeReferralCodes(referralCodes) {
     const code = String((typeof item === "string" ? item : item?.code) ?? "").trim();
     if (!code || code.length > 64 || seen.has(code)) continue;
     seen.add(code);
-    out.push({ code, at: typeof item === "object" ? Number(item?.at) || null : null });
+    const firstAt = Number(item?.firstAt) || null;
+    out.push({ code, at: typeof item === "object" ? Number(item?.at) || null : null, ...(firstAt ? { firstAt } : {}) });
     if (out.length >= MAX_REFERRAL_CODES) break;
   }
 
@@ -88,6 +89,7 @@ export async function resolveRequestReferralAttributions({
   referralCodes,
   influencerReferralCode,
   influencerCollectionReferralCode,
+  influencerCollectionReferralAt,
   vendorReferralCode,
   influencerToken,
   vendorToken,
@@ -97,10 +99,15 @@ export async function resolveRequestReferralAttributions({
 } = {}) {
   const explicit = normalizeReferralCodes(referralCodes);
 
+  // momentul clickului, pentru „cine a adus primul clientul” (services/ownAttribution.js)
+  let influencerAt = null;
+
   const influencer =
-    (await firstResolved(explicit, ({ code }) =>
-      resolveInfluencerAttributionByReferralCode({ referralCode: code, db })
-    )) ||
+    (await firstResolved(explicit, async ({ code, at, firstAt }) => {
+      const resolved = await resolveInfluencerAttributionByReferralCode({ referralCode: code, db });
+      if (resolved) influencerAt = firstAt || at;
+      return resolved;
+    })) ||
     (await resolveInfluencerAttributionByReferralCode({
       referralCode: influencerCollectionReferralCode,
       db,
@@ -112,6 +119,8 @@ export async function resolveRequestReferralAttributions({
     })) ||
     // TRANZIȚIE - DE ELIMINAT: token vechi din bundle-uri vechi
     (await resolveInfluencerAttribution({ token: influencerToken, db }));
+
+  if (influencer && !influencerAt) influencerAt = Number(influencerCollectionReferralAt) || null;
 
   const vendor =
     (await firstResolved(explicit, ({ code, at }) =>
@@ -146,7 +155,7 @@ export async function resolveRequestReferralAttributions({
 
   const collection = collections[0] || null;
 
-  return { influencer, vendor, collection, collections };
+  return { influencer, influencerAt, vendor, collection, collections };
 }
 
 /* =========================================================

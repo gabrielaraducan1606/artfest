@@ -17,6 +17,7 @@
 import crypto from "node:crypto";
 
 import { CATEGORY_LABELS, CATEGORY_SET } from "../constants/categories.js";
+import { aiResponsesCreate } from "./ai/aiUsageContext.js";
 
 export const AI_RECOMMENDATION_KINDS = Object.freeze({
   UNCLEAR_DESCRIPTION: "UNCLEAR_DESCRIPTION",
@@ -37,7 +38,8 @@ export const AI_RECOMMENDATION_TARGETS = Object.freeze([
 
 const MAX_RECOMMENDATIONS = 4;
 const MAX_MESSAGE_LENGTH = 240;
-const CACHE_TTL_MS = 30 * 60 * 1000;
+// același conținut = același rezultat; durata se poate mări fără alte schimbări (PUBLISH_AI_CHECK_CACHE_MINUTES)
+const CACHE_TTL_MS = Math.min(24 * 60, Math.max(30, Number.parseInt(process.env.PUBLISH_AI_CHECK_CACHE_MINUTES, 10) || 30)) * 60 * 1000;
 const CACHE_MAX_ENTRIES = 500;
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 
@@ -253,7 +255,7 @@ export async function runPublishAiCheck({ vendorId, draft, client, env = process
   }
 
   try {
-    const response = await client.responses.create(
+    const response = await aiResponsesCreate(client, "product_publish_check",
       {
         model: config.model,
         text: {

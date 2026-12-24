@@ -5,6 +5,13 @@
 // Rulare: node --experimental-test-module-mocks --test src/routes/creators.routes.test.js
 
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5";
+// Izolare de .env-ul local: importul @prisma/client (lib/marketplaceVisibility.js) încarcă .env, dar nu
+// suprascrie o variabilă deja setată. Gate-ul de conformitate rulează PORNIT, ca protecția reală (fără gate
+// cerut => nu blochează); fără chei externe reale (emailul e oricum simulat).
+process.env.INFLUENCER_COMPLIANCE_GATE_ENABLED = "1";
+process.env.OPENAI_API_KEY = "";
+process.env.RESEND_API_KEY = "";
+process.env.STRIPE_SECRET_KEY = "";
 process.env.JWT_SECRET = "test-secret";
 
 import { test, mock, before, after, beforeEach } from "node:test";
@@ -794,4 +801,24 @@ test("limba conținutului: doar Română / Engleză; „Maghiară” salvată an
   assert.deepEqual(profileOf(ctx.oldInf).contentLanguages, ["ro", "hu"]);
   assert.equal((await call("PATCH", `${C}/profile`, { as: ctx.oldInf, body: { contentLanguages: ["ro"] } })).status, 200);
   assert.deepEqual(profileOf(ctx.oldInf).contentLanguages, ["ro"]);
+});
+
+test("gate de conformitate PORNIT: acord cerut și necompletat => 428 la ofertă nouă / trimitere; completat => trece", async () => {
+  const gate = fake.seed("influencerComplianceGate", [
+    { influencerId: ctx.newProfile.id, type: "GUARDIAN_CONSENT", status: "PENDING", createdAt: new Date() },
+  ])[0];
+
+  for (const [method, path, body] of [
+    ["POST", `${C}/offers`, { title: "Ofertă", deliverables: [] }],
+    ["POST", `${C}/profile/submit`, {}],
+  ]) {
+    const res = await call(method, path, { as: ctx.newInf, body });
+    assert.equal(res.status, 428, path);
+    assert.equal(res.body.error, "influencer_compliance_required", path);
+    assert.equal(res.body.compliance.status, "PENDING", path);
+  }
+
+  // acord completat: protecția nu mai blochează (handler-ul își aplică propriile validări)
+  fake.tables.influencerComplianceGate.find((g) => g.id === gate.id).status = "COMPLETED";
+  assert.notEqual((await call("POST", `${C}/offers`, { as: ctx.newInf, body: { title: "Ofertă" } })).status, 428);
 });

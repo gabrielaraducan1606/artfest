@@ -48,6 +48,7 @@ function prod(overrides = {}) {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE", // valoarea implicită din schemă (magazinele existente)
       vendor: { isActive: true },
       type: { code: "products" },
     },
@@ -227,6 +228,7 @@ test("produsele nepublice nu contează: inactiv / ascuns / neaprobat / magazin i
       service: {
         isActive: false,
         status: "ACTIVE",
+        marketplaceStatus: "ELIGIBLE",
         vendor: { isActive: true },
         type: { code: "products" },
       },
@@ -236,10 +238,14 @@ test("produsele nepublice nu contează: inactiv / ascuns / neaprobat / magazin i
       service: {
         isActive: true,
         status: "ACTIVE",
+        marketplaceStatus: "ELIGIBLE",
         vendor: { isActive: false },
         type: { code: "products" },
       },
     }),
+    // separarea marketplace: magazin activ, dar exclusiv independent sau în evaluare
+    prod({ id: "f", service: { ...prod().service, marketplaceStatus: "INDEPENDENT_ONLY" } }),
+    prod({ id: "g", service: { ...prod().service, marketplaceStatus: "PENDING_REVIEW" } }),
   ];
 
   const { body, cleanup } = await fetchList(

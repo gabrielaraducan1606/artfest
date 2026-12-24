@@ -17,6 +17,8 @@ import ActivationInvitePanel from "./AdminFairActivationInvite.jsx";
 import AdminFairPosPanel from "./AdminFairPosPanel.jsx";
 import AdminFairSettlementsPanel from "./AdminFairSettlementsPanel.jsx";
 import AdminFairDeliveryNotesPanel from "./AdminFairDeliveryNotesPanel.jsx";
+import AdminFairCatalogPanel from "./AdminFairCatalogPanel.jsx";
+import AdminFairReservationsPanel from "./AdminFairReservationsPanel.jsx";
 import { CancelParticipationModal, Modal, RegistrationHistory, RegistrationReturns } from "./AdminFairCancellation.jsx";
 import { CAUSE_LABEL } from "./adminFairCancellation.js";
 import { TERMS_NOT_ACCEPTED_TEXT, termsAcceptanceView } from "./adminFairTerms.js";
@@ -891,6 +893,8 @@ const SECTIONS = [
   { id: "labels", label: "Etichete" },
   { id: "pos", label: "POS / Vânzare" },
   { id: "settlements", label: "Deconturi" },
+  { id: "reservations", label: "Rezervări online" },
+  { id: "catalog", label: "Catalog public" },
 ];
 
 export default function AdminArtfestFairTab() {
@@ -930,6 +934,10 @@ export default function AdminArtfestFairTab() {
         <AdminFairPosPanel />
       ) : section === "settlements" ? (
         <AdminFairSettlementsPanel />
+      ) : section === "reservations" ? (
+        <AdminFairReservationsPanel />
+      ) : section === "catalog" ? (
+        <AdminFairCatalogPanel />
       ) : (
         <RegistrationsSection />
       )}

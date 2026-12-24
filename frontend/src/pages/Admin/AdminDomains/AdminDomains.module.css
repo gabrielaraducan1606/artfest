@@ -1,0 +1,33 @@
+/* „Administrare domenii” - completează AdminPlanServices.module.css (aceleași tokenuri). */
+.infra { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1px dashed var(--color-border); border-radius: 10px; font-size: 13px; line-height: 1.5; }
+.infra strong { white-space: nowrap; }
+.statButton { all: unset; cursor: pointer; display: block; border-radius: 12px; height: 100%; box-sizing: border-box; }
+.statButton > div { height: 100%; box-sizing: border-box; align-content: start; }
+.statButton:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.statButton[aria-pressed="true"] > div { border-color: var(--color-primary); box-shadow: inset 0 0 0 1px var(--color-primary); }
+
+.checks { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.checks li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 6px; align-items: start; }
+.checks [data-ok="true"] .mark { color: var(--color-success, #067647); }
+.checks [data-ok="false"] .mark { color: var(--color-danger, #b42318); }
+.mark { font-weight: 800; line-height: 1.4; }
+.hint { display: block; color: var(--color-muted); font-size: 12px; }
+
+.codeRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg, var(--surface)); }
+.code { flex: 1 1 200px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.codeLabel { font-size: 11px; color: var(--color-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
+
+.formGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; }
+.fieldError { color: var(--color-danger, #b42318); font-size: 12px; font-weight: 600; }
+.timeline { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.timeline li { display: grid; gap: 2px; padding: 8px 10px; border-left: 3px solid var(--color-border); }
+.timeline li[data-tone="ok"] { border-left-color: var(--color-success, #067647); }
+.timeline li[data-tone="bad"] { border-left-color: var(--color-danger, #b42318); }
+.dangerCard { border-color: var(--color-danger, #b42318); }
+.sectionTitle { display: flex; align-items: center; gap: 8px; }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.alignTop { align-self: start; align-content: start; }
+.vendorOption { all: unset; box-sizing: border-box; cursor: pointer; display: grid; gap: 4px; width: 100%; padding: 4px 2px; }
+.vendorOption:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; border-radius: 8px; }
+.vendorOption > span:last-child { justify-self: start; }

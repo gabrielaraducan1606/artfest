@@ -1162,6 +1162,7 @@ const liveService = (vendorId) => ({
   vendorId,
   isActive: true,
   status: "ACTIVE",
+  marketplaceStatus: "ELIGIBLE", // valoarea implicită din schemă (magazinele existente)
   profile: { displayName: `Magazin ${vendorId}` },
   vendor: { id: vendorId, isActive: true },
 });
@@ -1194,6 +1195,9 @@ test("R10. isProductFeatureDisplayable: inactiv / ascuns / neaprobat / magazin s
       { service: { ...liveService("A"), isActive: false } },
       { service: { ...liveService("A"), status: "INACTIVE" } },
       { service: { ...liveService("A"), vendor: { isActive: false } } },
+      // separarea marketplace: magazin exclusiv independent sau în evaluare
+      { service: { ...liveService("A"), marketplaceStatus: "INDEPENDENT_ONLY" } },
+      { service: { ...liveService("A"), marketplaceStatus: "PENDING_REVIEW" } },
     ]) {
       assert.equal(mod.isProductFeatureDisplayable({ product: liveProduct("p", "A", extra) }), false, JSON.stringify(extra));
     }
@@ -1205,6 +1209,13 @@ test("R10. isProductFeatureDisplayable: inactiv / ascuns / neaprobat / magazin s
       mod.isArtisanFeatureDisplayable({ service: { ...liveService("A"), isActive: false, products: [{ id: "x" }] } }),
       false
     );
+    for (const marketplaceStatus of ["INDEPENDENT_ONLY", "PENDING_REVIEW"]) {
+      assert.equal(
+        mod.isArtisanFeatureDisplayable({ service: { ...liveService("A"), marketplaceStatus, products: [{ id: "x" }] } }),
+        false,
+        marketplaceStatus
+      );
+    }
   } finally {
     restore();
   }

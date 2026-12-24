@@ -1,3 +1,4 @@
+import { ProductLimitError, assertProductCreationAllowed, productLimitErrorBody } from "../services/productLimits.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
@@ -7,6 +8,7 @@ import {
   productCategoryWhere,
 } from "../constants/categories.js";
 import { COLOR_SET } from "../constants/colors.js";
+import { getActivePlanForVendor } from "../services/effectivePlan.js";
 import { notifyVendorOnProductModeration } from "../services/notifications.js";
 import { sendVendorProductChangesRequestedEmail } from "../lib/mailer.js";
 import {
@@ -42,6 +44,7 @@ import {
   guardedProductUpdate,
   sendFairLockError,
 } from "../services/fairProductLock.js";
+import { simulateProductOrder } from "../services/productOrderSimulation.js";
 const router = Router();
 
 /* ================= Helpers comune ================= */
@@ -449,37 +452,6 @@ function normalizeTags(value) {
 
 /* ================= Subscription / plan helpers ================= */
 
-async function getActivePlanForVendor(vendorId) {
-  const now = new Date();
-
-  const sub = await prisma.vendorSubscription.findFirst({
-    where: {
-      vendorId,
-      OR: [
-        { status: "active", endAt: { gt: now } },
-        { trialEndsAt: { gt: now } },
-      ],
-    },
-    include: { plan: true },
-    orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
-  });
-
-  if (sub?.plan) return sub.plan;
-
-  const basic = await prisma.subscriptionPlan.findUnique({
-    where: { code: "basic" },
-  });
-
-  return (
-    basic ?? {
-      code: "basic",
-      name: "Basic",
-      maxProducts: 15,
-      commissionBps: 1200,
-    }
-  );
-}
-
 async function resolveProductLimitForVendor({ vendorId }) {
   const [plan, vendor] = await Promise.all([
     getActivePlanForVendor(vendorId),
@@ -790,7 +762,7 @@ async function createProduct(req, res) {
     });
 
     if (!limitCheck.ok) {
-      return res.status(402).json(limitCheck);
+      return res.status(402).json({ ...limitCheck, ...productLimitErrorBody(limitCheck) });
     }
 
     const {
@@ -856,7 +828,11 @@ async function createProduct(req, res) {
       return res.status(400).json({ error: availNorm.error });
     }
 
-    const created = await prisma.product.create({
+    let created;
+    try {
+    created = await prisma.$transaction(async (tx) => {
+      await assertProductCreationAllowed(tx, { serviceId: service.id, vendorId: service.vendorId });
+      return tx.product.create({
       data: {
         serviceId: service.id,
         title: title.trim(),
@@ -890,6 +866,11 @@ async function createProduct(req, res) {
         specialNotes: specialNotes ? String(specialNotes) : null,
       },
     });
+    });
+    } catch (limitError) {
+      if (limitError instanceof ProductLimitError) return res.status(402).json(productLimitErrorBody(limitError.info));
+      throw limitError;
+    }
 
     return res.status(201).json(await mapProductWithVendorGpsr(created));
   } catch (e) {
@@ -1658,6 +1639,53 @@ router.patch(
   authRequired,
   adminRequired,
   adminResolveReviewRequest
+);
+
+/*
+ * „Încearcă produsul ca un client” din editorul Admin: configurația din editor (nesalvată) + produsul salvat,
+ * prin regulile reale ale coșului. Doar citire: fără coș, comenzi sau rezervări.
+ */
+async function adminSimulateProductOrder(req, res) {
+  try {
+    const id = String(req.params.id || "").trim();
+    const product = await prisma.product.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        priceCents: true,
+        orderMode: true,
+        availability: true,
+        readyQty: true,
+        leadTimeDays: true,
+        stockScope: true,
+        variantPoolQty: true,
+        optionsSchema: true,
+        customSchema: true,
+        repeatedGroups: true,
+        isActive: true,
+        isHidden: true,
+        moderationStatus: true,
+      },
+    });
+    if (!product) return res.status(404).json({ error: "not_found" });
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const draft = body.draft && typeof body.draft === "object" ? { ...body.draft } : {};
+    // prețul e gestionat de vânzător: simularea Admin folosește prețul salvat
+    delete draft.price;
+    delete draft.priceCents;
+    const result = await simulateProductOrder({ saved: product, draft, choice: body.choice || {}, db: prisma });
+    return res.json(result);
+  } catch (e) {
+    console.error("POST /admin/products/:id/order-simulation error:", e?.message || e);
+    return res.status(500).json({ error: "simulation_failed", message: "Verificarea nu a reușit. Încearcă din nou." });
+  }
+}
+
+router.post(
+  "/products/:id/order-simulation",
+  authRequired,
+  adminRequired,
+  adminSimulateProductOrder
 );
 
 router.patch(

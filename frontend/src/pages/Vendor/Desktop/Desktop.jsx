@@ -4,7 +4,12 @@ import { api } from "../../../lib/api";
 import { useAuth } from "../../../pages/Auth/Context/context.js";
 import styles from "./Desktop.module.css";
 import FairCta from "../Fair/FairCta.jsx";
+import { EXPLORE_PATH } from "../Onboarding/OnBoardingServices/onboardingChoice.js";
 import SecretSantaCta from "../../SecretSanta/SecretSantaCta.jsx";
+import StoreBuilderCard from "../../../features/storeBuilder/StoreBuilderCard.jsx";
+import IndependentStoreDomainCard from "../../../features/planServices/IndependentStoreDomainCard.jsx";
+import { STORE_BUILDER_ENABLED } from "../../../config/features.js";
+import PromoteStoreCard from "../../../features/creators/vendor/PromoteStoreCard.jsx";
 import PolicyGate from "../../Admin/AdminDesktop/PolicyGate/PolicyGate.jsx";
 import usePolicyGateController from "../../Admin/AdminDesktop/PolicyGate/usePolicyGateController.js";
 
@@ -974,9 +979,14 @@ const completeness = dashboardHealth.percent;
 <AmbassadorBanner ambassador={ambassador} />
       <FairCta variant="dashboard" />
       <SecretSantaCta />
+      {STORE_BUILDER_ENABLED ? <StoreBuilderCard /> : null}
+      {/* Pro/Business: domeniu, discuție telefonică, beneficii efectiv disponibile */}
+      <IndependentStoreDomainCard />
+      <PromoteStoreCard />
       <IdentityCard me={me} roleLabel={roleLabel} billing={billing} />
       <DashboardHealthCard health={dashboardHealth} />
       <QuickCard quick={quick} />
+      {/* creditele AI (sold, consum, istoric, cumpărare) sunt centralizate în Asistentul Artfest */}
 
       <TrialBanner sub={sub} />
       <SubscriptionAlert sub={sub} />
@@ -1477,15 +1487,20 @@ function ServicesCard({
           </div>
         </div>
 
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnPrimary}`}
-          onClick={onAddStore}
-          disabled={loading}
-          title="Adaugă magazin nou"
-        >
-          + Adaugă magazin
-        </button>
+        <div className={styles.actionsRow}>
+          <Link className={`${styles.btn} ${styles.btnGhost}`} to={EXPLORE_PATH}>
+            Servicii și abonamente
+          </Link>
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            onClick={onAddStore}
+            disabled={loading}
+            title="Adaugă magazin nou"
+          >
+            + Adaugă magazin
+          </button>
+        </div>
       </div>
 
       {services.length === 0 && loading ? (

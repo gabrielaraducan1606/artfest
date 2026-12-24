@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Loader2, FileText, Send } from "lucide-react";
 import { api } from "../../../../lib/api";
 import styles from "../Orders.module.css";
+import VendorInvoiceActions from "../../../../components/Invoicing/VendorInvoiceActions.jsx";
 
 /* Utils */
 function formatMoney(n) {
@@ -213,7 +214,7 @@ export default function InvoiceModal({ order, onClose, onSaved }) {
     }));
   }
 
-  async function handleSaveAndSend() {
+  async function handleSaveAndSend(action = "issue") {
     if (!invoice) return;
     setSaving(true);
     setErr("");
@@ -222,8 +223,15 @@ export default function InvoiceModal({ order, onClose, onSaved }) {
       const res = await api(`/api/vendor/orders/${order.id}/invoice`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ invoice, sendEmail: true }),
+        body: JSON.stringify({ invoice, sendEmail: action === "issue",
+          action }),
       });
+
+      if (res?.draft) {
+        setInvoice((prev) => ({ ...prev, status: "DRAFT", editable: true, issued: false }));
+        setErr("Ciorna a fost salvată. Factura nu este încă emisă.");
+        return;
+      }
 
       if (res?.pdfUrl) {
         window.open(res.pdfUrl, "_blank");
@@ -556,15 +564,30 @@ export default function InvoiceModal({ order, onClose, onSaved }) {
           {err && <p className={styles.error}>{err}</p>}
         </div>
 
+        {order?.id && (
+          <VendorInvoiceActions orderId={order.id} invoice={invoice} onChanged={() => onSaved?.(order.id)} />
+        )}
+
         <div className={styles.modalActions}>
           <button className={styles.secondaryBtn} onClick={onClose} disabled={saving}>
             Închide
           </button>
 
+          {invoice?.issued ? (
+            <p className={styles.muted} role="status">Factura a fost emisă și nu mai poate fi modificată.</p>
+          ) : (
+          <button
+            className={styles.secondaryBtn}
+            onClick={() => handleSaveAndSend("draft")}
+            disabled={saving || loading || !invoice}
+          >
+            Salvează ciorna
+          </button>
+          )}
           <button
             className={styles.primaryBtn}
-            onClick={handleSaveAndSend}
-            disabled={saving || loading || !invoice}
+            onClick={() => handleSaveAndSend("issue")}
+            disabled={saving || loading || !invoice || invoice?.issued}
             title="Salvează și trimite factura"
           >
             {saving ? (
@@ -573,7 +596,7 @@ export default function InvoiceModal({ order, onClose, onSaved }) {
               </>
             ) : (
               <>
-                <Send size={16} /> Salvează & trimite factura
+                <Send size={16} /> Emite factura
               </>
             )}
           </button>

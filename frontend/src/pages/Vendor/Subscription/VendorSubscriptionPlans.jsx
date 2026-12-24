@@ -1,74 +1,214 @@
 // src/pages/Vendor/Subscription/VendorSubscriptionPlans.jsx
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Check,
   Minus,
   ChevronDown,
-  Clock,
-  Loader2,
   Palette,
   ArrowRight,
   Info,
-  Sparkles,
 } from "lucide-react";
 import { api } from "../../../lib/api";
 import styles from "./VendorSubscriptionPlans.module.css";
-import useVendorSubscriptionStatus from "./useVendorSubscriptionStatus.js";
+import useSubscriptionBilling from "./useSubscriptionBilling.js";
+import { CurrentSubscription, SubscriptionPayments } from "./SubscriptionOverview.jsx";
+import { BenefitStatus } from "./PlanCard.jsx";
+import PlanPicker from "./PlanPicker.jsx";
+import { subscriptionResumeFromSearch } from "../../../features/billing/billingLocality.js";
+import { comparisonGroupsWithLaunchOffer, normalizeLaunchOffer, plansWithLaunchOffer, takeWelcome } from "./subscriptionView.js";
+import SubscriptionWelcomeModal from "./SubscriptionWelcomeModal.jsx";
+import DomainTermsNote from "./DomainTermsNote.jsx";
+import CustomizationServices from "./CustomizationServices.jsx";
 import {
   SUBSCRIPTION_PLANS,
-  PLAN_STATUS,
   PLANS_FOOTNOTE,
   COMPARISON_GROUPS,
-  CUSTOMIZATION_SERVICES,
-  CUSTOMIZATION_AVAILABILITY_NOTE,
-  AI_CREDITS_NOTE,
-  formatBpsPercent,
 } from "./subscriptionPlansContent.js";
 import { VENDOR_STORE_DESIGN_URL } from "../../../config/vendorNavigation.js";
+import usePlanAiCredits from "../../../features/aiCredits/usePlanAiCredits.js";
+import { comparisonGroupsWithAiCredits, plansWithAiCredits } from "../../../features/aiCredits/planAiCredits.js";
+import useCommissionPolicy from "../../../features/commissionPolicy/useCommissionPolicy.js";
+import {
+  comparisonGroupsWithCommissionPolicy,
+  plansHeroSubtitle,
+  plansWithCommissionPolicy,
+} from "../../../features/commissionPolicy/commissionPolicyView.js";
+
+const WAIT_ATTEMPTS = 8;
+const WAIT_MS = 2500;
+
+const RETURN_MESSAGES = {
+  cancelled: "Plata nu a fost finalizată. Abonamentul tău a rămas neschimbat.",
+  card: "Metoda de plată a fost actualizată.",
+};
+
+// planul / perioada preselectate de punctele de acces (subscriptionCheckoutUrl); doar afișare.
+// resume = revenirea din „Date facturare” cu intenția de achiziție (plan, perioadă, oferta văzută);
+// nu pornește nicio plată: furnizorul confirmă printr-un nou clic
+function takePreselection() {
+  const params = new URL(window.location.href).searchParams;
+  const plan = ["pro", "business"].includes(params.get("plan")) ? params.get("plan") : null;
+  const period = params.get("period") === "year" ? "year" : "month";
+  return { plan, period, resume: subscriptionResumeFromSearch(window.location.search) };
+}
+
+// parametrul de întoarcere din Stripe, citit o singură dată; nu activează nimic
+function takeReturnParam() {
+  const url = new URL(window.location.href);
+  const value = url.searchParams.get("subscription");
+  if (value) {
+    url.searchParams.delete("subscription");
+    window.history.replaceState(window.history.state, "", url);
+  }
+  return value;
+}
 
 /*
- * „Abonamentul meu” (Setări > tab subscription) - etapa 1, doar interfață.
+ * „Abonament și plăți” (Setări > tab subscription).
  *
- * - Planul afișat este cel real (GET /api/vendors/me/subscription/status).
- * - PRO / BUSINESS sunt „În pregătire”: fără butoane de activare/plată.
+ * - Planul, starea și acțiunile permise vin de la server (GET /api/billing/subscription).
+ * - Pro / Business se pot cumpăra doar dacă serverul le marchează `purchasable`;
+ *   până la lansare rămân „În pregătire”, fără butoane.
+ * - După Checkout, pagina cere serverului să verifice plata la Stripe și așteaptă confirmarea.
  * - Personalizarea magazinului e un serviciu SEPARAT de abonamente.
- * - Singura acțiune este activarea Basic GRATUIT, păstrată identic din
- *   vechiul PaymentTab, doar pentru cazul în care vendorul nu are niciun
- *   abonament activ (POST /api/billing/checkout?plan=basic - backend-ul
- *   refuză orice alt plan).
  */
 export default function VendorSubscriptionPlans() {
-  const { view, error, reload } = useVendorSubscriptionStatus();
+  const { subscription, error, reload, post } = useSubscriptionBilling({ reconcile: true });
+  const [purchasable, setPurchasable] = useState({});
+  const [launchOffer, setLaunchOffer] = useState(null); // oferta publică: pornită și cu locuri libere
+  const aiCredits = usePlanAiCredits(); // creditele lunare din Admin (implicit 20 / 100 / 300)
+  const commissionPolicy = useCommissionPolicy(); // politica de comision în vigoare (implicit cea actuală)
+  const [preselected] = useState(takePreselection);
+  const [welcome, setWelcome] = useState(null); // planul plătit confirmat după întoarcerea din Stripe
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const [paymentsKey, setPaymentsKey] = useState(0);
   const [compareOpen, setCompareOpen] = useState(false);
+  const returned = useRef(undefined);
+
+  useEffect(() => {
+    api("/api/billing/plans")
+      .then((d) => {
+        setPurchasable(Object.fromEntries((d?.items || []).map((p) => [p.code, p.purchasable === true])));
+        setLaunchOffer(normalizeLaunchOffer(d));
+      })
+      .catch(() => {}); // fără răspuns, planurile rămân doar informative
+  }, []);
+
+  useEffect(() => {
+    if (returned.current === undefined) returned.current = takeReturnParam();
+    const value = returned.current;
+    if (value !== "success") {
+      if (RETURN_MESSAGES[value]) setMessage({ text: RETURN_MESSAGES[value] });
+      return undefined;
+    }
+
+    let alive = true;
+    (async () => {
+      setMessage({ text: "Verificăm plata. Planul se activează după confirmarea ei." });
+      for (let i = 0; alive && i < WAIT_ATTEMPTS; i += 1) {
+        const data = await post("refresh").catch(() => null);
+        if (!alive) return;
+        if (data && data.subscription.state !== "free") {
+          setMessage({ text: `Plata a fost confirmată. Planul ${data.subscription.plan.name} este activ.` });
+          // modalul de bun venit: doar o dată pentru această activare (nu la reîncărcare / autentificare / reînnoire)
+          if (takeWelcome(data.subscription, window.localStorage)) setWelcome(data.subscription.plan.name);
+          setPaymentsKey((k) => k + 1);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, WAIT_MS));
+      }
+      if (alive) setMessage({ text: "Plata nu este încă confirmată. Planul se activează automat imediat ce o primim." });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [post]);
+
+  async function run(fn) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await fn();
+    } catch (e) {
+      setMessage({ text: e?.message || "Operațiunea nu a reușit.", isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const onAction = (action) =>
+    run(async () => {
+      if (action === "basic") {
+        await api("/api/billing/checkout?plan=basic", { method: "POST" });
+        await reload();
+        return;
+      }
+      await post(action);
+      setPaymentsKey((k) => k + 1);
+    });
+
+  const onChangeCard = () =>
+    run(async () => {
+      window.location.assign((await post("payment-method")).url);
+    });
+
+
+  // planul preselectat (din Dashboard, Servicii și abonamente, Magazinul meu, Store Builder) apare în ecran
+  useEffect(() => {
+    if (preselected.plan && subscription) {
+      document.getElementById(`plan-card-${preselected.plan}`)?.scrollIntoView({ block: "center" });
+    }
+  }, [preselected.plan, Boolean(subscription)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className={styles.page}>
-      <CurrentPlanCard view={view} error={error} onActivated={reload} />
+      <CurrentSubscription subscription={subscription} error={error} busy={busy} onReload={reload} onAction={onAction} />
+
+      {message && (
+        <p className={message.isError ? styles.noticeWarning : styles.notice} role={message.isError ? "alert" : "status"}>
+          {message.text}
+        </p>
+      )}
+
+      {welcome && <SubscriptionWelcomeModal planName={welcome} onClose={() => setWelcome(null)} />}
+
+      {subscription?.hasStripeCustomer && (
+        <SubscriptionPayments refreshKey={paymentsKey} busy={busy} onChangeCard={onChangeCard} />
+      )}
 
       <header className={styles.hero}>
         <span className={styles.eyebrow}>Abonamente Artfest</span>
         <h2 className={styles.heroTitle}>Alege cum vrei să crești pe Artfest</h2>
         <p className={styles.heroSubtitle}>
-          Începe gratuit și alege planul potrivit pentru modul în care vinzi:
-          comenzi aduse de Artfest sau clienți proprii.
+          {plansHeroSubtitle(
+            commissionPolicy,
+            "Începe gratuit și alege planul potrivit pentru modul în care vinzi: comenzi aduse de Artfest sau clienți proprii."
+          )}
         </p>
       </header>
 
-      <div className={styles.plansGrid}>
-        {SUBSCRIPTION_PLANS.map((plan) => (
-          <PlanCard
-            key={plan.code}
-            plan={plan}
-            isCurrent={view.state === "active" && view.matchedCard === plan.code}
-          />
-        ))}
-      </div>
+      {/* selectarea întregului card + „Activează abonamentul …” -> Stripe Checkout (același mecanism și în Servicii și abonamente) */}
+      <PlanPicker
+        key={subscription ? "ready" : "loading"}
+        plans={plansWithLaunchOffer(plansWithCommissionPolicy(plansWithAiCredits(SUBSCRIPTION_PLANS, aiCredits), commissionPolicy), launchOffer)}
+        subscription={subscription}
+        post={post}
+        reload={reload}
+        purchasable={purchasable}
+        initialPlan={preselected.plan}
+        initialPeriod={preselected.period}
+        resume={preselected.resume}
+        onChanged={() => setPaymentsKey((k) => k + 1)}
+      />
 
       <p className={styles.footnote}>
         <Info size={14} aria-hidden="true" />
         <span>{PLANS_FOOTNOTE}</span>
       </p>
+
+      <DomainTermsNote />
 
       <section className={styles.compare}>
         <button
@@ -86,49 +226,10 @@ export default function VendorSubscriptionPlans() {
           />
         </button>
 
-        {compareOpen && <ComparisonTable />}
+        {compareOpen && <ComparisonTable aiCredits={aiCredits} commissionPolicy={commissionPolicy} launchOffer={launchOffer} />}
       </section>
 
-      <section className={styles.services} aria-labelledby="custom-services-title">
-        <div className={styles.sectionHead}>
-          <h3 id="custom-services-title" className={styles.sectionTitle}>
-            Vrei un magazin personalizat de echipa Artfest?
-          </h3>
-          <p className={styles.sectionSubtitle}>
-            Serviciu opțional, separat de abonamente: echipa Artfest îți
-            configurează magazinul pe baza identității brandului tău. Disponibil
-            pentru toate planurile, inclusiv BASIC.
-          </p>
-        </div>
-
-        <div className={styles.servicesGrid}>
-          {CUSTOMIZATION_SERVICES.map((s) => (
-            <article key={s.code} className={styles.serviceCard}>
-              <div className={styles.serviceTop}>
-                <h4 className={styles.serviceName}>{s.name}</h4>
-                <span className={styles.badgeSoon}>
-                  <Clock size={12} aria-hidden="true" /> În pregătire
-                </span>
-              </div>
-              <div className={styles.servicePrice}>
-                <strong>{s.priceLabel}</strong>
-                <span>{s.priceNote}</span>
-              </div>
-              <ul className={styles.featureList}>
-                {s.includes.map((f) => (
-                  <li key={f}>
-                    <Check size={16} aria-hidden="true" className={styles.iconYes} />
-                    <span>{f}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className={styles.serviceNote}>{s.note}</p>
-            </article>
-          ))}
-        </div>
-
-        <p className={styles.servicesHint}>{CUSTOMIZATION_AVAILABILITY_NOTE}</p>
-      </section>
+      <CustomizationServices />
 
       <Link to={VENDOR_STORE_DESIGN_URL} className={styles.designLink}>
         <span className={styles.designIcon}>
@@ -144,172 +245,18 @@ export default function VendorSubscriptionPlans() {
   );
 }
 
-function CurrentPlanCard({ view, error, onActivated }) {
-  const [status, setStatus] = useState("idle");
-  const [activateErr, setActivateErr] = useState("");
-
-  async function activateBasic() {
-    setStatus("processing");
-    setActivateErr("");
-    try {
-      await api("/api/billing/checkout?plan=basic&period=month", { method: "POST" });
-      await onActivated?.();
-    } catch (e) {
-      setActivateErr(e?.message || "Planul Basic gratuit nu a putut fi activat.");
-    } finally {
-      setStatus("idle");
-    }
-  }
-
-  if (view.state === "loading") {
-    return (
-      <section className={styles.current} aria-busy="true">
-        <Loader2 size={18} className={styles.spin} aria-hidden="true" />
-        <span className={styles.currentMuted}>Se încarcă abonamentul tău…</span>
-      </section>
-    );
-  }
-
-  if (view.state === "unknown") {
-    return (
-      <section className={styles.current} role="alert">
-        <span className={styles.currentMuted}>
-          {error || "Nu am putut citi abonamentul."}
-        </span>
-        <button type="button" className={styles.btnGhost} onClick={onActivated}>
-          Reîncearcă
-        </button>
-      </section>
-    );
-  }
-
-  if (view.state === "none") {
-    return (
-      <section className={styles.current}>
-        <div className={styles.currentMain}>
-          <span className={styles.currentLabel}>Abonamentul meu</span>
-          <strong className={styles.currentName}>Niciun abonament activ</strong>
-          <span className={styles.currentMuted}>
-            Planul BASIC este gratuit, fără card și fără reînnoire cu plată.
-          </span>
-          {activateErr && (
-            <span className={styles.error} role="alert">
-              {activateErr}
-            </span>
-          )}
-        </div>
-        <button
-          type="button"
-          className={styles.btnPrimary}
-          onClick={activateBasic}
-          disabled={status === "processing"}
-        >
-          {status === "processing" ? "Se activează…" : "Activează planul gratuit"}
-        </button>
-      </section>
-    );
-  }
-
-  const commission = formatBpsPercent(view.commissionBps);
-
-  return (
-    <section className={styles.current}>
-      <div className={styles.currentMain}>
-        <span className={styles.currentLabel}>Abonamentul meu</span>
-        <div className={styles.currentRow}>
-          <strong className={styles.currentName}>{view.planName}</strong>
-          <span className={styles.badgeCurrent}>
-            <Check size={12} aria-hidden="true" /> Activ
-          </span>
-        </div>
-        <span className={styles.currentMuted}>
-          {view.isFree ? "Gratuit" : "Plan plătit"}
-          {commission ? ` · ${commission} comision standard pentru comenzile generate de Artfest` : ""}
-          {view.planCode === "basic"
-            ? " · 5% pentru comenzile proprii eligibile, conform regulilor actuale"
-            : ""}
-        </span>
-      </div>
-    </section>
-  );
-}
-
-function PlanCard({ plan, isCurrent }) {
-  const comingSoon = plan.status === PLAN_STATUS.COMING_SOON;
-
-  return (
-    <article
-      className={[
-        styles.planCard,
-        plan.highlighted ? styles.planHighlighted : "",
-        isCurrent ? styles.planCurrent : "",
-      ].join(" ")}
-      aria-label={`Plan ${plan.name}`}
-    >
-      <div className={styles.planHead}>
-        <h3 className={styles.planName}>{plan.name}</h3>
-        {isCurrent && (
-          <span className={styles.badgeCurrent}>
-            <Check size={12} aria-hidden="true" /> Planul actual
-          </span>
-        )}
-        {comingSoon && (
-          <span className={styles.badgeSoon}>
-            <Clock size={12} aria-hidden="true" /> În pregătire
-          </span>
-        )}
-      </div>
-
-      <p className={styles.planTagline}>{plan.tagline}</p>
-
-      <div className={styles.planPrice}>
-        <strong>{plan.priceLabel}</strong>
-        <span>{plan.priceSuffix}</span>
-      </div>
-
-      <ul className={styles.commissionList} aria-label="Comisioane">
-        {plan.commissions.map((c) => (
-          <li key={c.label}>
-            <span className={styles.commissionValue}>{c.value}</span>
-            <span className={styles.commissionLabel}>{c.label}</span>
-          </li>
-        ))}
-      </ul>
-
-      <ul className={styles.featureList}>
-        {plan.features.map((f) => (
-          <li key={f}>
-            <Check size={16} aria-hidden="true" className={styles.iconYes} />
-            <span>{f}</span>
-          </li>
-        ))}
-      </ul>
-
-      <div className={styles.aiCredits}>
-        <Sparkles size={16} aria-hidden="true" />
-        <span>
-          <strong>{plan.aiCredits} credite AI</strong> pe lună
-          <small>{AI_CREDITS_NOTE}</small>
-        </span>
-      </div>
-
-      {/* Stare, nu acțiune - niciun buton de activare/plată pentru PRO/BUSINESS */}
-      <div className={styles.planFoot}>
-        {isCurrent ? (
-          <span className={styles.stateCurrent}>Folosești acest plan</span>
-        ) : comingSoon ? (
-          <span className={styles.stateSoon}>Disponibil în curând</span>
-        ) : (
-          <span className={styles.stateSoon}>Plan gratuit</span>
-        )}
-      </div>
-    </article>
-  );
-}
-
 const PLAN_HEADERS = SUBSCRIPTION_PLANS.map((p) => p.name);
 
-function ComparisonTable() {
+function ComparisonTable({ aiCredits, commissionPolicy, launchOffer }) {
+  const groups = comparisonGroupsWithLaunchOffer(
+    comparisonGroupsWithCommissionPolicy(
+      comparisonGroupsWithAiCredits(COMPARISON_GROUPS, SUBSCRIPTION_PLANS, aiCredits),
+      SUBSCRIPTION_PLANS,
+      commissionPolicy
+    ),
+    launchOffer,
+    SUBSCRIPTION_PLANS.find((p) => p.code === "pro").prices.month.cents
+  );
   return (
     <div id="plans-compare-table" className={styles.compareBody}>
       <div className={styles.compareHeadRow} aria-hidden="true">
@@ -321,7 +268,7 @@ function ComparisonTable() {
         ))}
       </div>
 
-      {COMPARISON_GROUPS.map((group) => (
+      {groups.map((group) => (
         <div key={group.title} className={styles.compareGroup}>
           <div className={styles.compareGroupTitle}>
             {group.title}
@@ -330,6 +277,7 @@ function ComparisonTable() {
             <div key={row.label} className={styles.compareRow}>
               <span className={styles.compareLabel}>
                 {row.label}
+                <BenefitStatus status={row.status} />
               </span>
               {row.values.map((v, i) => (
                 <span key={PLAN_HEADERS[i]} className={styles.compareCell}>

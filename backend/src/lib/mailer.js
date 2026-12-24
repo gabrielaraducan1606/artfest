@@ -1,4 +1,5 @@
 // backend/src/lib/mailer.js
+import { isDeployedServer, isVerifiedLocalStripeTest } from "../config/localStripeTest.js";
 import nodemailer from "nodemailer";
 import { prisma } from "../db.js";
 import { Resend } from "resend";
@@ -36,7 +37,21 @@ const UNSUBSCRIBE_BASE_URL = (PUBLIC_API_URL || APP_URL || "").replace(/\/+$/, "
  */
 const MAIL_PROVIDER = (process.env.MAIL_PROVIDER || "auto").toLowerCase();
 
+/*
+ * Simulare: emailul NU pleacă nicăieri (nici Resend, nici SMTP); se scrie în EmailLog (status SENT,
+ * provider "simulate") și în consolă. Activă cu MAIL_PROVIDER=simulate (în afara producției) și
+ * IMPLICIT în mediul local DEV verificat (config/localStripeTest.js) cât timp MAIL_PROVIDER nu cere
+ * explicit "smtp" sau "resend". Niciodată pe un server publicat.
+ */
+export function mailSimulationActive(env = process.env) {
+  if (env.NODE_ENV === "production" || isDeployedServer(env)) return false;
+  const provider = String(env.MAIL_PROVIDER || "auto").toLowerCase();
+  if (provider === "simulate") return true;
+  return provider === "auto" && isVerifiedLocalStripeTest(env);
+}
+
 function resolveProvider() {
+  if (mailSimulationActive()) return "simulate";
   if (MAIL_PROVIDER === "smtp" || MAIL_PROVIDER === "resend") return MAIL_PROVIDER;
   return process.env.RESEND_API_KEY ? "resend" : "smtp";
 }
@@ -399,6 +414,8 @@ async function sendMailLogged({
   mailOptions,
   // doar Resend: aceeași cheie la reîncercări -> fără email dublat
   idempotencyKey = null,
+  // rândul EmailLog rezervat deja de claimEmailOnce
+  logId = null,
 }) {
   const provider = resolveProvider();
 
@@ -406,7 +423,7 @@ async function sendMailLogged({
   const fromEmail = sender.user || null; // pentru log
   const replyTo = mailOptions?.replyTo || sender.replyTo || null;
 
-  const log = await createEmailLogQueued({
+  const log = logId ? { id: logId } : await createEmailLogQueued({
     userId,
     toEmail: to,
     toName,
@@ -421,6 +438,13 @@ async function sendMailLogged({
   });
 
   try {
+    if (provider === "simulate") {
+      const messageId = `simulated-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      console.info(`[mailer] EMAIL SIMULAT (netrimis): template=${template || "-"} subiect="${subject}" log=${log?.id || "-"}`);
+      if (log?.id) await markEmailLogSent(log.id, { provider: "simulate", messageId });
+      return { messageId, simulated: true };
+    }
+
     if (provider === "resend") {
       const res = await sendViaResend({
         mailOptions: {
@@ -639,6 +663,36 @@ export async function sendMarketingEmail({ to, subject, html, preheader, userId 
         ...listUnsubHeaders,
       },
     },
+  });
+}
+
+/* ============================================================
+   TÂRG - REZERVARE ONLINE NOUĂ (doar către adresa Admin configurată)
+   Fără datele personale ale clientului: doar numărul, totalul și linkul către Admin.
+============================================================ */
+export async function sendFairReservationAdminEmail({ to, reference, itemCount, totalLabel, pickupLabel, paymentLabel, link, idempotencyKey = null }) {
+  if (!to || !reference || !link) return;
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[m]);
+  const subject = `Rezervare online nouă ${reference} – Târgul Artfest`;
+  const html = `
+<div style="font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:560px;margin:auto;padding:20px;background:#f9fafb;border-radius:12px">
+  <div style="background:#ffffff;border-radius:12px;padding:18px 16px;border:1px solid #e5e7eb;">
+    <h2 style="margin:0 0 12px;font-size:18px;color:#111827">Rezervare online nouă: ${esc(reference)}</h2>
+    <p style="margin:0 0 6px;color:#374151">Produse: <strong>${esc(itemCount)}</strong></p>
+    <p style="margin:0 0 6px;color:#374151">Total estimat: <strong>${esc(totalLabel)}</strong> (${esc(paymentLabel)})</p>
+    <p style="margin:0 0 16px;color:#374151">Data preferată de ridicare: <strong>${esc(pickupLabel)}</strong></p>
+    <a href="${esc(link)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:8px">Deschide rezervarea în Admin</a>
+    <p style="margin:16px 0 0;color:#6b7280;font-size:12px">Solicitarea nu este confirmată automat: verifică disponibilitatea și contactează clientul din Admin.</p>
+  </div>
+</div>`.trim();
+  const text = [`Rezervare online nouă: ${reference}`, `Produse: ${itemCount}`, `Total estimat: ${totalLabel} (${paymentLabel})`, `Ridicare: ${pickupLabel}`, `Admin: ${link}`].join("\n");
+  return sendMailLogged({
+    senderKey: "noreply",
+    to,
+    subject,
+    template: "fair_reservation_admin",
+    idempotencyKey,
+    mailOptions: { ...senderEnvelope("noreply"), to, subject, html, text, headers: { ...AUTO_HEADERS } },
   });
 }
 
@@ -1748,6 +1802,107 @@ export async function sendOrderCancelledEmail({
       subject,
       html,
       text,
+      headers: AUTO_HEADERS,
+    },
+  });
+}
+
+const CANCEL_REASON_TEXT = {
+  client_no_answer: "nu am reușit să te contactăm telefonic pentru confirmarea comenzii.",
+  client_request: "ai solicitat anularea comenzii.",
+  stock_issue: "produsele comandate nu mai sunt disponibile momentan (stoc epuizat).",
+  address_issue: "adresa de livrare este incompletă sau curierul nu poate livra la această adresă.",
+  payment_issue: "au fost probleme la procesarea plății.",
+};
+
+/** Conținutul emailului de anulare pentru o comandă fără cont (pur; datele introduse de oameni sunt escapate). */
+export function guestOrderCancelledContent({ orderNumber, storeName, ownStore = false, partial = false, customerName, cancelReason = null, cancelReasonNote = null, paidOnline = false }) {
+  const store = String(storeName || "").replace(/[\r\n]+/g, " ").trim() || BRAND_NAME;
+  const note = cancelReason === "other" ? String(cancelReasonNote || "").trim() : "";
+  const reason = CANCEL_REASON_TEXT[cancelReason] || note || null;
+  const what = partial
+    ? `Produsele de la ${store} din comanda ta #${orderNumber} au fost anulate. Restul comenzii rămâne neschimbat.`
+    : `Comanda ta #${orderNumber} la ${store} a fost anulată.`;
+  const lines = [
+    what,
+    reason ? `Motiv: ${reason}` : null,
+    // anularea nu confirmă nicio rambursare: aceasta are emailurile ei, trimise după starea confirmată de Stripe
+    paidOnline ? "Acest mesaj confirmă doar anularea, nu și returnarea unei plăți. Orice rambursare îți este comunicată separat, după ce este confirmată." : null,
+  ].filter(Boolean);
+  return {
+    subject: `${partial ? "Produse anulate din comanda" : "Comanda"} #${orderNumber}${partial ? "" : " a fost anulată"} - ${ownStore ? store : BRAND_NAME}`,
+    title: partial ? "O parte din comanda ta a fost anulată" : "Comanda ta a fost anulată",
+    greeting: `Bună, ${String(customerName || "").trim() || "client"},`,
+    lines,
+    store,
+  };
+}
+
+/*
+ * Emailuri pentru comenzile de pe site-ul propriu al unui magazin (white-label): numele magazinului în antet și la
+ * expeditor (aceeași adresă Artfest autorizată), fără logo și fără linkuri spre marketplace, cu mențiunea că
+ * mesajul pleacă prin platforma Artfest (operatorul plății).
+ */
+const ownStoreFooter = (store) => `Email automat trimis pentru magazinul ${store}, prin platforma ${BRAND_NAME}. Te rugăm să nu răspunzi la acest mesaj.`;
+
+function ownStoreEmailHtml({ store, title, bodyHtml }) {
+  return `
+<div style="font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:640px;margin:auto;padding:20px;background:#f9fafb;border-radius:12px">
+  <p style="font-size:20px;font-weight:700;color:#111827;text-align:center;margin:0 0 20px;">${escapeEmailHtml(store)}</p>
+  <div style="background:#ffffff;border-radius:14px;padding:22px;border:1px solid #e5e7eb;">
+    <h2 style="color:#111827;margin:0 0 12px;">${title}</h2>
+    ${bodyHtml}
+  </div>
+  <p style="font-size:12px;color:#9ca3af;text-align:center;margin:20px 0 0;">${escapeEmailHtml(ownStoreFooter(store))}</p>
+</div>`.trim();
+}
+
+/** Expeditorul afișat: numele magazinului, aceeași adresă autorizată. */
+function ownStoreFrom(store) {
+  const fromAddress = SENDERS.noreply.user;
+  return fromAddress ? { from: `"${String(store).replace(/["\\<>]/g, "")}" <${fromAddress}>` } : {};
+}
+
+/** Brandul primit de la buyerBrand(): { ownStore, storeName }; orice altceva = Artfest. */
+const ownStoreOf = (brand) => (brand?.ownStore && String(brand.storeName || "").trim() ? String(brand.storeName).trim() : null);
+
+/**
+ * ✉️ Anularea unei comenzi plasate FĂRĂ CONT, o singură dată per `cancelKey` (id fix în EmailLog). Comanda de pe
+ * site-ul propriu păstrează identitatea magazinului: numele lui, fără logo și fără linkuri spre marketplace.
+ */
+export async function sendGuestOrderCancelledEmail({ to, order, cancelKey, ownStore = false, ...details }) {
+  if (!to || !order || !cancelKey) return null;
+
+  const content = guestOrderCancelledContent({ ...details, ownStore, orderNumber: order.orderNumber || order.id });
+  const bodyHtml = [content.greeting, ...content.lines]
+    .map((line) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;white-space:pre-line;">${escapeEmailHtml(line)}</p>`)
+    .join("\n");
+
+  // marketplace: același link de urmărire fără cont ca în emailul „predat curierului”
+  const orderToken = !ownStore && APP_URL ? createGuestOrderAccessToken({ orderId: order.id, expiresAt: order.guestAccessExpiresAt }) : null;
+  const orderLink = orderToken ? `${APP_URL}/comanda-guest/${encodeURIComponent(order.id)}?orderToken=${encodeURIComponent(orderToken)}` : null;
+  const footer = ownStoreFooter(content.store);
+  const html = ownStore
+    ? ownStoreEmailHtml({ store: content.store, title: content.title, bodyHtml })
+    : paymentEmailShell({ title: content.title, bodyHtml, orderLink, buttonLabel: "Vezi comanda" });
+
+  const logId = `order-cancelled-guest-${cancelKey}`;
+  const log = { userId: null, toEmail: to, toName: details.customerName || null, senderKey: "noreply", template: "order_cancelled_guest", subject: content.subject, orderId: order.id };
+  if (!(await claimEmailOnce({ id: logId, ...log }))) return null;
+
+  return sendMailLogged({
+    ...log,
+    to,
+    logId,
+    idempotencyKey: logId,
+    mailOptions: {
+      ...senderEnvelope("noreply"),
+      // numele magazinului la expeditor, aceeași adresă autorizată
+      ...(ownStore ? ownStoreFrom(content.store) : {}),
+      to,
+      subject: content.subject,
+      html,
+      text: [content.greeting, "", ...content.lines, orderLink ? `Vezi comanda: ${orderLink}` : "", ownStore ? footer : ""].filter((l, i) => l || i === 1).join("\n"),
       headers: AUTO_HEADERS,
     },
   });
@@ -5250,16 +5405,19 @@ function paymentEmailCustomerName(order) {
  * termen (services/cardPaymentExpiry.js). Se trimite doar după ce Stripe a
  * confirmat că nu există nicio plată reușită sau în curs pentru comandă.
  */
-export async function sendCardPaymentExpiredEmail({ to, order, userId = null }) {
+export async function sendCardPaymentExpiredEmail({ to, order, userId = null, brand = null }) {
   if (!to || !order) return;
 
+  const store = ownStoreOf(brand);
   const displayNo = order.orderNumber || order.id;
   const customerName = paymentEmailCustomerName(order);
   const total = formatMoney(order.total || 0, order.currency || "RON");
-  const orderLink = APP_URL ? (order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : APP_URL) : null;
-  const subject = `Comanda #${displayNo} a expirat - ${BRAND_NAME}`;
+  // site propriu: fără linkuri spre marketplace
+  const orderLink = store ? null : APP_URL ? (order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : APP_URL) : null;
+  const subject = `Comanda #${displayNo} a expirat - ${store || BRAND_NAME}`;
 
-  const html = paymentEmailShell({
+  const shell = store ? ({ title, bodyHtml }) => ownStoreEmailHtml({ store, title, bodyHtml }) : paymentEmailShell;
+  const html = shell({
     title: "Comanda ta a expirat",
     bodyHtml: `
     <p style="color:#374151;margin:0 0 12px;line-height:1.6;">Bună, <strong>${customerName}</strong>,</p>
@@ -5281,6 +5439,7 @@ export async function sendCardPaymentExpiredEmail({ to, order, userId = null }) 
     `Comanda #${displayNo} (total ${total}) a fost anulată automat, pentru că plata cu cardul nu a fost finalizată în 2 ore de la plasarea comenzii.`,
     "Nu am înregistrat nicio plată finalizată pentru această comandă, așa că nu ai nimic de achitat.",
     orderLink ? `${orderLink}` : "",
+    store ? ownStoreFooter(store) : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -5293,62 +5452,151 @@ export async function sendCardPaymentExpiredEmail({ to, order, userId = null }) 
     userId,
     orderId: order.id,
     toName: customerName,
-    mailOptions: { ...senderEnvelope("noreply"), to, subject, html, text, headers: AUTO_HEADERS },
+    mailOptions: { ...senderEnvelope("noreply"), ...(store ? ownStoreFrom(store) : {}), to, subject, html, text, headers: AUTO_HEADERS },
   });
 }
 
-/*
- * Plată CARD primită după anularea comenzii și rambursată automat
- * (orderPaymentGuards.refundBlockedOrderPayment). Se trimite doar când
- * rambursarea a fost creată efectiv în Stripe.
+/**
+ * ✉️ Plata cu cardul confirmată de Stripe, DOAR pentru comenzile de pe site-ul propriu al unui magazin (pe
+ * marketplace confirmarea pleacă la plasare). O singură dată per comandă (id fix în EmailLog). Identitatea
+ * magazinului, fără linkuri spre marketplace; Artfest apare doar ca operator al plății.
  */
-export async function sendLatePaymentRefundedEmail({ to, order, amountCents, refundId = null, userId = null }) {
-  if (!to || !order) return;
+export async function sendOwnStorePaymentConfirmedEmail({ to, order, brand }) {
+  const store = ownStoreOf(brand);
+  if (!to || !order || !store) return null;
 
-  const displayNo = order.orderNumber || order.id;
+  const no = order.orderNumber || order.id;
   const customerName = paymentEmailCustomerName(order);
-  const amount = formatMoney(Number(amountCents || 0) / 100, order.currency || "RON");
-  const orderLink = APP_URL && order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : null;
-  const subject = `Rambursare pentru comanda #${displayNo} - ${BRAND_NAME}`;
+  const total = formatMoney(order.total || 0, order.currency || "RON");
+  const subject = `Plata pentru comanda #${no} a fost confirmată - ${store}`;
+  const lines = [
+    `Am primit plata de ${total} pentru comanda #${no}. Mulțumim!`,
+    `${store} pregătește comanda și te anunță când este trimisă.`,
+    `Plata a fost procesată prin platforma ${BRAND_NAME}; pe extrasul de cont poate apărea numele ${BRAND_NAME}.`,
+  ];
 
-  const html = paymentEmailShell({
-    title: "Am inițiat rambursarea plății tale",
-    bodyHtml: `
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">Bună, <strong>${customerName}</strong>,</p>
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">
-      Plata cu cardul pentru comanda <strong>#${displayNo}</strong> a ajuns după ce comanda fusese anulată,
-      așa că nu a fost procesată.
-    </p>
-    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">
-      Am inițiat rambursarea integrală a sumei de <strong>${amount}</strong> pe cardul folosit.
-      Banii ajung în cont în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.
-    </p>`,
-    orderLink,
-    buttonLabel: "Vezi comenzile tale",
-  });
-
-  const text = [
-    `Bună, ${customerName},`,
-    "",
-    `Plata cu cardul pentru comanda #${displayNo} a ajuns după ce comanda fusese anulată, așa că nu a fost procesată.`,
-    `Am inițiat rambursarea integrală a sumei de ${amount} pe cardul folosit. Banii ajung în cont în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.`,
-  ].join("\n");
+  const logId = `order-paid-ownstore-${order.id}`;
+  const log = { userId: null, toEmail: to, toName: customerName, senderKey: "noreply", template: "order_paid_own_store", subject, orderId: order.id };
+  if (!(await claimEmailOnce({ id: logId, ...log }))) return null;
 
   return sendMailLogged({
-    senderKey: "noreply",
+    ...log,
     to,
-    subject,
-    template: "late_payment_refunded",
-    userId,
-    orderId: order.id,
-    toName: customerName,
+    logId,
+    idempotencyKey: logId,
     mailOptions: {
       ...senderEnvelope("noreply"),
+      ...ownStoreFrom(store),
       to,
       subject,
-      html,
-      text,
-      headers: { ...AUTO_HEADERS, "X-Artfest-Refund": String(refundId || "") },
+      html: ownStoreEmailHtml({
+        store,
+        title: "Plata ta a fost confirmată",
+        bodyHtml: [`Bună, ${escapeEmailHtml(customerName)},`, ...lines.map(escapeEmailHtml)]
+          .map((line) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;">${line}</p>`)
+          .join("\n"),
+      }),
+      text: [`Bună, ${customerName},`, "", ...lines, "", ownStoreFooter(store)].join("\n"),
+      headers: AUTO_HEADERS,
+    },
+  });
+}
+
+const EMAIL_CLAIM_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * Rezervă un email care trebuie trimis o singură dată, chiar dacă webhookul și cererea ajung simultan sau
+ * evenimentul se repetă: id-ul din EmailLog e unic. Se reia doar dacă trimiterea a eșuat sau s-a întrerupt.
+ */
+async function claimEmailOnce(data) {
+  try {
+    await prisma.emailLog.create({ data: { ...data, status: "QUEUED" }, select: { id: true } });
+    return true;
+  } catch (error) {
+    if (error?.code !== "P2002") throw error;
+  }
+  const staleBefore = new Date(Date.now() - EMAIL_CLAIM_STALE_MS);
+  const { count } = await prisma.emailLog.updateMany({
+    where: { id: data.id, OR: [{ status: "FAILED" }, { status: "QUEUED", createdAt: { lt: staleBefore } }] },
+    data: { status: "QUEUED", createdAt: new Date() },
+  });
+  return count === 1;
+}
+
+const REFUND_EMAILS = {
+  pending: (amount, no) => ({
+    subject: `Rambursare în curs pentru comanda #${no}`,
+    title: "Rambursarea ta este în curs",
+    lines: [
+      `Am inițiat rambursarea sumei de ${amount} pentru comanda #${no}, pe cardul folosit la plată. Rambursarea nu este încă finalizată.`,
+      "Îți scriem din nou când este confirmată. Nu trebuie să faci nimic.",
+    ],
+  }),
+  succeeded: (amount, no) => ({
+    subject: `Rambursare confirmată pentru comanda #${no}`,
+    title: "Plata ta a fost rambursată",
+    lines: [
+      `Rambursarea sumei de ${amount} pentru comanda #${no} a fost confirmată.`,
+      "Banii ajung pe cardul folosit la plată în funcție de banca emitentă, de obicei în 5–10 zile lucrătoare.",
+    ],
+  }),
+  failed: (amount, no, store = null) => ({
+    subject: `Rambursarea pentru comanda #${no} nu a fost finalizată`,
+    title: "Rambursarea nu a putut fi finalizată",
+    lines: [
+      `Rambursarea sumei de ${amount} pentru comanda #${no} nu a putut fi finalizată, deci banii nu ajung pe card prin această operațiune.`,
+      store
+        ? `Echipa ${BRAND_NAME}, care procesează plățile pentru ${store}, verifică situația și te contactează. Nu trebuie să faci nicio plată.`
+        : "Echipa Artfest verifică situația și te contactează. Nu trebuie să faci nicio plată.",
+    ],
+  }),
+};
+
+/**
+ * Rambursarea integrală a unei comenzi plătite cu cardul, câte un email pentru fiecare stare confirmată de
+ * Stripe: "pending" | "succeeded" | "failed". `refundKey` = id-ul rambursării; `late` = plată ajunsă după
+ * anularea comenzii.
+ */
+export async function sendOrderRefundEmail({ to, order, state, amountCents, refundKey, late = false, userId = null, brand = null }) {
+  if (!to || !order || !REFUND_EMAILS[state]) return null;
+
+  const logIdOf = (name) => `order-refund-${refundKey}-${name}`;
+  const sent = (names) => prisma.emailLog.findFirst({ where: { id: { in: names.map(logIdOf) } }, select: { id: true } });
+  // „în curs” nu pleacă după rezultat; eșecul se anunță doar cui i s-a spus că primește banii
+  if (state === "pending" && (await sent(["succeeded", "failed"]))) return null;
+  if (state === "failed" && !(await sent(["pending", "succeeded"]))) return null;
+
+  const store = ownStoreOf(brand);
+  const customerName = paymentEmailCustomerName(order);
+  const amount = formatMoney(Number(amountCents || 0) / 100, order.currency || "RON");
+  const content = REFUND_EMAILS[state](amount, order.orderNumber || order.id, store);
+  const subject = `${content.subject} - ${store || BRAND_NAME}`;
+  const lines = late ? ["Plata cu cardul a ajuns după ce comanda fusese anulată, așa că nu a fost procesată.", ...content.lines] : content.lines;
+
+  const logId = logIdOf(state);
+  const log = { userId, toEmail: to, toName: customerName, senderKey: "noreply", template: `order_refund_${state}`, subject, orderId: order.id };
+  if (!(await claimEmailOnce({ id: logId, ...log }))) return null;
+
+  return sendMailLogged({
+    ...log,
+    to,
+    logId,
+    idempotencyKey: logId,
+    mailOptions: {
+      ...senderEnvelope("noreply"),
+      ...(store ? ownStoreFrom(store) : {}),
+      to,
+      subject,
+      html: (store ? ({ title, bodyHtml }) => ownStoreEmailHtml({ store, title, bodyHtml }) : paymentEmailShell)({
+        title: content.title,
+        bodyHtml: [`Bună, <strong>${store ? escapeEmailHtml(customerName) : customerName}</strong>,`, ...lines]
+          .map((line) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;">${line}</p>`)
+          .join("\n"),
+        orderLink: !store && APP_URL && order.userId ? `${APP_URL}/comenzile-mele?order=${encodeURIComponent(order.id)}` : null,
+        buttonLabel: "Vezi comenzile tale",
+      }),
+      text: [`Bună, ${customerName},`, "", ...lines, store ? ownStoreFooter(store) : ""].filter((l, i) => l || i === 1).join("\n"),
+      headers: { ...AUTO_HEADERS, "X-Artfest-Refund": String(refundKey) },
     },
   });
 }
@@ -6581,9 +6829,34 @@ const CREATOR_STATUS_EMAIL = {
     next: "Pentru detalii, contactează echipa Artfest din secțiunea de asistență.",
     status: "Suspendat",
   },
+  // moderarea ofertelor (etapa 1c)
+  offer_approved: {
+    subject: "Oferta ta Artfest Creators a fost aprobată",
+    heading: "Oferta ta a fost aprobată",
+    intro: "Echipa Artfest a verificat oferta ta de promovare și a aprobat-o.",
+    next: "Cât timp oferta este activă, vânzătorii o văd în profilul tău Artfest Creators.",
+    status: "Aprobată",
+    button: "Vezi ofertele mele",
+  },
+  offer_changes_requested: {
+    subject: "Oferta ta Artfest Creators are nevoie de câteva modificări",
+    heading: "Mai sunt câteva modificări la ofertă",
+    intro: "Echipa Artfest a verificat oferta ta de promovare și îți cere câteva modificări.",
+    next: "Actualizează oferta; versiunea nouă se trimite automat spre verificare. Dacă oferta avea o versiune aprobată, aceasta rămâne vizibilă până atunci.",
+    status: "Modificări solicitate",
+    button: "Vezi ofertele mele",
+  },
+  offer_rejected: {
+    subject: "Oferta ta Artfest Creators nu a fost aprobată",
+    heading: "Oferta ta nu a fost aprobată",
+    intro: "Echipa Artfest a analizat oferta ta de promovare și nu a putut-o aproba.",
+    next: "Oferta nu apare vânzătorilor. Dacă ai întrebări, ne poți scrie din secțiunea de asistență.",
+    status: "Respinsă",
+    button: "Vezi ofertele mele",
+  },
 };
 
-export function buildCreatorProfileStatusEmail({ kind, displayName = "", message = null, path = "/influencer/creatori" }) {
+export function buildCreatorProfileStatusEmail({ kind, displayName = "", message = null, offerTitle = null, path = "/influencer/creatori" }) {
   const copy = CREATOR_STATUS_EMAIL[kind];
   if (!copy) throw Object.assign(new Error("unknown_creator_email_kind"), { code: "unknown_creator_email_kind" });
   const e = escapeEmailHtml;
@@ -6602,6 +6875,7 @@ export function buildCreatorProfileStatusEmail({ kind, displayName = "", message
     <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(greeting)}</p>
     <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(copy.intro)}</p>
     <table style="width:100%;border-collapse:collapse;margin:0 0 16px;font-size:15px;">
+      ${offerTitle ? `<tr><td style="padding:6px 0;color:#6b7280;width:40%;">Oferta</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(offerTitle)}</td></tr>` : ""}
       <tr><td style="padding:6px 0;color:#6b7280;width:40%;">Status</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(copy.status)}</td></tr>
     </table>
     ${
@@ -6612,7 +6886,7 @@ export function buildCreatorProfileStatusEmail({ kind, displayName = "", message
     <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(copy.next)}</p>
     ${
       link
-        ? `<p style="text-align:center;margin:24px 0 8px;"><a href="${e(link)}" style="display:inline-block;background:#9f1239;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;">Vezi profilul meu</a></p>`
+        ? `<p style="text-align:center;margin:24px 0 8px;"><a href="${e(link)}" style="display:inline-block;background:#9f1239;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;">${e(copy.button || "Vezi profilul meu")}</a></p>`
         : ""
     }
     <p style="color:#6b7280;margin:16px 0 0;font-size:12px;line-height:1.5;">Primești acest email pentru că ai un cont de influencer Artfest. Este un mesaj despre contul tău, nu un mesaj de marketing.</p>
@@ -6625,10 +6899,11 @@ export function buildCreatorProfileStatusEmail({ kind, displayName = "", message
     "",
     greeting,
     copy.intro,
+    ...(offerTitle ? [`Oferta: ${offerTitle}`] : []),
     `Status: ${copy.status}`,
     message ? `\nMesajul echipei Artfest:\n${message}\n` : "",
     copy.next,
-    link ? `Vezi profilul meu: ${link}` : "",
+    link ? `${copy.button || "Vezi profilul meu"}: ${link}` : "",
   ]
     .filter((line, index, all) => line || all[index - 1])
     .join("\n");
@@ -6644,6 +6919,162 @@ export async function sendCreatorProfileStatusEmail({ to, toName = null, userId 
     to,
     subject,
     template: `creator_profile_${content.kind}`,
+    userId,
+    toName,
+    idempotencyKey,
+    mailOptions: {
+      ...senderEnvelope("noreply"),
+      to,
+      subject,
+      html,
+      text,
+      headers: AUTO_HEADERS,
+    },
+  });
+}
+
+/* =========================================================
+   Artfest Creators 2a - colaborări în schimbul produselor
+   (services/creators/creatorCollaborationService.js). Un email per
+   eveniment și destinatar (cheie de idempotență = eveniment + utilizator).
+   Conține doar numele publice (magazin / creator) și mesajul scris în
+   colaborare; fără adrese, telefoane sau emailuri ale celeilalte părți.
+========================================================= */
+
+const COLLAB_EMAIL = {
+  CREATED: {
+    subject: (c) => `Cerere nouă de colaborare de la ${c.storeName}`,
+    heading: "Ai primit o cerere de colaborare",
+    intro: (c) => `${c.storeName} îți propune o colaborare în schimbul produselor, prin Artfest Creators.`,
+    next: "Vezi produsele propuse și răspunde din contul tău: accepți, refuzi sau ceri clarificări înainte să decizi.",
+    button: "Vezi cererea",
+  },
+  ACCEPTED: {
+    subject: (c) => `${c.creatorName} a acceptat colaborarea`,
+    heading: "Colaborarea a fost acceptată",
+    intro: (c) => `${c.creatorName} a acceptat colaborarea propusă de magazinul tău.`,
+    next: "Coordonează trimiterea produselor din pagina colaborării, apoi marchează-le ca trimise. Transportul este suportat de tine; Artfest nu percepe comision.",
+    button: "Vezi colaborarea",
+  },
+  REJECTED: {
+    subject: (c) => `${c.creatorName} a refuzat cererea de colaborare`,
+    heading: "Cererea de colaborare a fost refuzată",
+    intro: (c) => `${c.creatorName} nu poate accepta acum colaborarea propusă.`,
+    messageLabel: "Motivul",
+    next: "Poți căuta alți creatori în catalogul Artfest Creators.",
+    button: "Vezi cererea",
+  },
+  CLARIFICATION: {
+    subject: (c) => `Mesaj nou de la ${c.fromLabel} despre colaborare`,
+    heading: "Ai un mesaj nou într-o colaborare",
+    intro: (c) => `${c.fromLabel} ți-a scris în colaborarea ${c.pairLabel}.`,
+    messageLabel: "Mesajul",
+    next: "Răspunde din pagina colaborării. Nu trimite adrese, telefoane sau alte date personale în mesaje.",
+    button: "Răspunde",
+  },
+  CONTENT_SUBMITTED: {
+    subject: (c) => `${c.creatorName} a trimis dovada promovării`,
+    heading: "Promovarea a fost publicată",
+    intro: (c) => `${c.creatorName} a trimis linkul către promovarea publicată.`,
+    messageLabel: "Nota influencerului",
+    next: "Verifică promovarea și confirmă finalizarea sau cere completări. Linkul nu este verificat automat de Artfest.",
+    button: "Verifică promovarea",
+  },
+  COMPLETED: {
+    subject: (c) => `Colaborarea cu ${c.storeName} a fost finalizată`,
+    heading: "Colaborare finalizată",
+    intro: (c) => `${c.storeName} a confirmat finalizarea colaborării. Mulțumim!`,
+    next: "Istoricul colaborării rămâne disponibil în contul tău.",
+    button: "Vezi colaborarea",
+  },
+  CANCELED: {
+    subject: () => "O colaborare Artfest Creators a fost anulată",
+    heading: "Colaborarea a fost anulată",
+    intro: (c) => `${c.fromLabel} a anulat colaborarea ${c.pairLabel}.`,
+    messageLabel: "Motivul",
+    next: "Colaborarea nu mai are pași de urmat. Dacă ai o problemă, o poți raporta echipei Artfest din pagina colaborării.",
+    button: "Vezi colaborarea",
+  },
+};
+
+export const CREATOR_COLLAB_EMAIL_TYPES = Object.freeze(Object.keys(COLLAB_EMAIL));
+
+export function buildCreatorCollaborationEmail({ type, recipientName = "", storeName = "", creatorName = "", fromLabel = "", statusLabel = "", message = null, path = "/" }) {
+  const copy = COLLAB_EMAIL[type];
+  if (!copy) throw Object.assign(new Error("unknown_creator_collab_email"), { code: "unknown_creator_collab_email" });
+  const e = escapeEmailHtml;
+  const ctx = {
+    storeName: storeName || "Un magazin Artfest",
+    creatorName: creatorName || "Creatorul",
+    fromLabel: fromLabel || "Echipa Artfest",
+    pairLabel: `${storeName || "magazin"} – ${creatorName || "creator"}`,
+  };
+  const link = APP_URL ? `${APP_URL}${path}` : null;
+  const greeting = recipientName ? `Bună, ${recipientName}!` : "Bună!";
+  const subject = copy.subject(ctx);
+  const intro = copy.intro(ctx);
+  // mesajul e deja vizibil destinatarului în aplicație; în email doar un extras
+  const excerpt = message ? String(message).slice(0, 600) + (String(message).length > 600 ? "…" : "") : null;
+
+  const html = `
+<div style="font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:640px;margin:auto;padding:20px;background:#fdf6f0;border-radius:12px;">
+  <div style="text-align:center;margin-bottom:20px;">
+    <img src="${EMAIL_LOGO_URL}" alt="${BRAND_NAME} logo" width="120" style="display:block;margin:0 auto;border:0;max-width:120px;height:auto;">
+  </div>
+  <div style="background:#ffffff;border:1px solid #f1d9c7;border-radius:14px;padding:22px;">
+    <p style="margin:0 0 6px;color:#9f1239;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;">Artfest Creators · Colaborare</p>
+    <h2 style="color:#111827;margin:0 0 12px;font-size:22px;">${e(copy.heading)}</h2>
+    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(greeting)}</p>
+    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(intro)}</p>
+    <table style="width:100%;border-collapse:collapse;margin:0 0 16px;font-size:15px;">
+      <tr><td style="padding:6px 0;color:#6b7280;width:40%;">Magazin</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(ctx.storeName)}</td></tr>
+      <tr><td style="padding:6px 0;color:#6b7280;width:40%;">Creator</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(ctx.creatorName)}</td></tr>
+      ${statusLabel ? `<tr><td style="padding:6px 0;color:#6b7280;width:40%;">Status</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(statusLabel)}</td></tr>` : ""}
+      <tr><td style="padding:6px 0;color:#6b7280;width:40%;">Tip</td><td style="padding:6px 0;color:#111827;">În schimbul produselor, fără plată și fără comision Artfest</td></tr>
+    </table>
+    ${
+      excerpt
+        ? `<div style="background:#fdf2f8;border-radius:12px;padding:14px 16px;margin:0 0 16px;"><p style="margin:0 0 6px;color:#374151;font-weight:600;">${e(copy.messageLabel || "Mesajul")}</p><p style="margin:0;color:#4b5563;line-height:1.6;white-space:pre-wrap;">${e(excerpt)}</p></div>`
+        : ""
+    }
+    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(copy.next)}</p>
+    ${
+      link
+        ? `<p style="text-align:center;margin:24px 0 8px;"><a href="${e(link)}" style="display:inline-block;background:#9f1239;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;">${e(copy.button)}</a></p>`
+        : ""
+    }
+    <p style="color:#6b7280;margin:16px 0 0;font-size:12px;line-height:1.5;">Primești acest email pentru că participi la o colaborare Artfest Creators. Este un mesaj despre contul tău, nu un mesaj de marketing.</p>
+  </div>
+</div>`.trim();
+
+  const text = [
+    "Artfest Creators · Colaborare",
+    copy.heading,
+    "",
+    greeting,
+    intro,
+    `Magazin: ${ctx.storeName}`,
+    `Creator: ${ctx.creatorName}`,
+    statusLabel ? `Status: ${statusLabel}` : "",
+    "Tip: în schimbul produselor, fără plată și fără comision Artfest",
+    excerpt ? `\n${copy.messageLabel || "Mesajul"}:\n${excerpt}\n` : "",
+    copy.next,
+    link ? `${copy.button}: ${link}` : "",
+  ]
+    .filter((line, index, all) => line || all[index - 1])
+    .join("\n");
+
+  return { subject, html, text };
+}
+
+export async function sendCreatorCollaborationEmail({ to, toName = null, userId = null, idempotencyKey = null, ...content }) {
+  if (!to) throw Object.assign(new Error("missing_recipient"), { code: "missing_recipient" });
+  const { subject, html, text } = buildCreatorCollaborationEmail(content);
+  return sendMailLogged({
+    senderKey: "noreply",
+    to,
+    subject,
+    template: `creator_collab_${String(content.type).toLowerCase()}`,
     userId,
     toName,
     idempotencyKey,
@@ -6854,4 +7285,233 @@ export async function sendGuestCustomerRequestOfferEmail({
   ].join("\n");
 
   return sendGuestRequestMail({ to, toName: displayName, subject, template: "guest_customer_request_offer", html, text });
+}
+
+/* =========================================================
+   Abonamente Pro/Business: bun venit, domeniu, discuții telefonice
+   (services/planServices/planServiceNotifications.js). Fără date interne:
+   doar ce vede și furnizorul în dashboard. Trimiterea e deduplicată de apelant
+   (PlanServiceDispatch) + idempotencyKey la Resend.
+========================================================= */
+
+export const PLAN_SERVICE_CONTACT_TEXT =
+  "După activarea abonamentului, echipa Artfest te va contacta pentru alegerea și configurarea domeniului propriu, de luni până vineri, între orele 08:00 și 16:00. Dacă preferi, îți poți programa o discuție la o oră convenabilă pentru tine.";
+
+const PLAN_SERVICE_TZ = "Europe/Bucharest";
+
+export function formatMeetingWhenRo(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  const day = d.toLocaleDateString("ro-RO", { timeZone: PLAN_SERVICE_TZ, weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const time = d.toLocaleTimeString("ro-RO", { timeZone: PLAN_SERVICE_TZ, hour: "2-digit", minute: "2-digit" });
+  return `${day}, ora ${time}`;
+}
+
+const PLAN_SERVICE_COPY = {
+  subscription_welcome: (c) => ({
+    subject: `Bun venit în Artfest ${c.planName}!`,
+    heading: `Abonamentul ${c.planName} este activ`,
+    paragraphs: [
+      `Plata a fost confirmată, iar abonamentul ${c.planName}${c.periodLabel ? ` (${c.periodLabel})` : ""} este activ.`,
+      c.domainNote || PLAN_SERVICE_CONTACT_TEXT,
+      "Din dashboard poți vedea starea configurării domeniului și, dacă dorești, îți poți programa o discuție telefonică.",
+    ],
+    rows: [
+      ["Plan", c.planName],
+      c.priceLabel ? ["Tarif", c.priceLabel] : null,
+      c.paidThrough ? ["Perioadă achitată până la", c.paidThrough] : null,
+    ],
+    button: "Deschide dashboardul",
+  }),
+  meeting_confirmed: (c) => ({
+    subject: "Discuția cu echipa Artfest este programată",
+    heading: "Discuția ta este programată",
+    paragraphs: [
+      `Te sunăm ${c.when}, la numărul ${c.phone}.`,
+      "Discuția este telefonică. Programarea nu reprezintă rezervarea domeniului: disponibilitatea lui se verifică în timpul configurării.",
+      "Dacă nu mai poți, anulează sau reprogramează discuția din dashboard.",
+    ],
+    rows: [
+      ["Data și ora", c.when],
+      ["Durata", `${c.durationMinutes} de minute`],
+      ["Telefon", c.phone],
+      c.preferredDomain ? ["Domeniul preferat", c.preferredDomain] : null,
+    ],
+    button: "Gestionează programarea",
+  }),
+  meeting_rescheduled: (c) => ({
+    subject: "Discuția cu echipa Artfest a fost reprogramată",
+    heading: "Discuția a fost reprogramată",
+    paragraphs: [
+      `Noua programare: ${c.when}. Te sunăm la numărul ${c.phone}.`,
+      c.previousWhen ? `Programarea anterioară (${c.previousWhen}) a fost anulată.` : "",
+      "Programarea nu reprezintă rezervarea domeniului.",
+    ],
+    rows: [
+      ["Data și ora", c.when],
+      ["Durata", `${c.durationMinutes} de minute`],
+      ["Telefon", c.phone],
+    ],
+    button: "Gestionează programarea",
+  }),
+  meeting_cancelled: (c) => ({
+    subject: "Discuția cu echipa Artfest a fost anulată",
+    heading: "Discuția a fost anulată",
+    paragraphs: [
+      `Discuția din ${c.when} a fost anulată.`,
+      c.domainOpen
+        ? "Echipa Artfest te va contacta pentru configurarea domeniului, de luni până vineri, între orele 08:00 și 16:00. Poți programa oricând o nouă discuție din dashboard."
+        : "",
+    ],
+    rows: [["Programarea anulată", c.when]],
+    button: "Deschide dashboardul",
+  }),
+  meeting_reminder: (c) => ({
+    subject: "Reamintire: discuția cu echipa Artfest",
+    heading: "Reamintire: discuția ta cu echipa Artfest",
+    paragraphs: [
+      `Te sunăm ${c.when}, la numărul ${c.phone}.`,
+      "Dacă nu mai poți, anulează sau reprogramează discuția din dashboard.",
+    ],
+    rows: [
+      ["Data și ora", c.when],
+      ["Telefon", c.phone],
+    ],
+    button: "Gestionează programarea",
+  }),
+  admin_domain_request: (c) => ({
+    subject: `Solicitare nouă de domeniu: ${c.vendorName}`,
+    heading: "Solicitare nouă de domeniu",
+    paragraphs: [
+      `${c.vendorName} are abonament ${c.planName} cu plata confirmată. Solicitarea de domeniu a fost creată automat.`,
+      "Detaliile și datele de contact sunt în Admin › Întâlniri și programări.",
+    ],
+    rows: [
+      ["Furnizor", c.vendorName],
+      ["Plan", c.planName],
+      ["Magazin", c.storeName || "neasociat încă"],
+    ],
+    button: "Deschide în Admin",
+  }),
+};
+
+export function buildPlanServiceEmail(kind, context = {}) {
+  const copyOf = PLAN_SERVICE_COPY[kind];
+  if (!copyOf) throw Object.assign(new Error("unknown_plan_service_email"), { code: "unknown_plan_service_email" });
+  const copy = copyOf(context);
+  const e = escapeEmailHtml;
+  const link = APP_URL ? `${APP_URL}${context.path || "/desktop"}` : null;
+  const greeting = context.recipientName ? `Bună, ${context.recipientName}!` : "Bună!";
+  const paragraphs = copy.paragraphs.filter(Boolean);
+  const rows = copy.rows.filter(Boolean);
+
+  const html = `
+<div style="font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;max-width:640px;margin:auto;padding:20px;background:#fdf6f0;border-radius:12px;">
+  <div style="text-align:center;margin-bottom:20px;">
+    <img src="${EMAIL_LOGO_URL}" alt="${BRAND_NAME} logo" width="120" style="display:block;margin:0 auto;border:0;max-width:120px;height:auto;">
+  </div>
+  <div style="background:#ffffff;border:1px solid #f1d9c7;border-radius:14px;padding:22px;">
+    <h2 style="color:#111827;margin:0 0 12px;font-size:22px;">${e(copy.heading)}</h2>
+    <p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(greeting)}</p>
+    ${paragraphs.map((p) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;">${e(p)}</p>`).join("\n    ")}
+    ${
+      rows.length
+        ? `<table style="width:100%;border-collapse:collapse;margin:4px 0 16px;font-size:15px;">${rows
+            .map(([k, v]) => `<tr><td style="padding:6px 0;color:#6b7280;width:42%;">${e(k)}</td><td style="padding:6px 0;color:#111827;font-weight:600;">${e(v)}</td></tr>`)
+            .join("")}</table>`
+        : ""
+    }
+    ${
+      link
+        ? `<p style="text-align:center;margin:24px 0 8px;"><a href="${e(link)}" style="display:inline-block;background:#9f1239;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;">${e(copy.button)}</a></p>`
+        : ""
+    }
+    <p style="color:#6b7280;margin:16px 0 0;font-size:12px;line-height:1.5;">Este un mesaj despre contul tău ${e(BRAND_NAME)}, nu un mesaj de marketing.</p>
+  </div>
+</div>`.trim();
+
+  const text = [
+    copy.heading,
+    "",
+    greeting,
+    ...paragraphs,
+    "",
+    ...rows.map(([k, v]) => `${k}: ${v}`),
+    link ? `\n${copy.button}: ${link}` : "",
+  ].join("\n");
+
+  return { subject: copy.subject, html, text };
+}
+
+export async function sendPlanServiceEmail({ to, toName = null, userId = null, idempotencyKey = null, kind, ...context }) {
+  if (!to) throw Object.assign(new Error("missing_recipient"), { code: "missing_recipient" });
+  const { subject, html, text } = buildPlanServiceEmail(kind, context);
+  return sendMailLogged({
+    senderKey: "noreply",
+    to,
+    subject,
+    template: `plan_service_${kind}`,
+    userId,
+    toName,
+    idempotencyKey,
+    mailOptions: { ...senderEnvelope("noreply"), to, subject, html, text, headers: AUTO_HEADERS },
+  });
+}
+
+/**
+ * ✉️ Emailurile contului unui client de magazin independent (verificare email, resetare parolă, link de acces la
+ * documente): identitatea magazinului (nume în antet și la expeditor, fără logo / linkuri Artfest), aceeași adresă
+ * tehnică autorizată. Linkul e singurul element de acțiune. Fără reîncercări automate pe același token (id fix).
+ */
+export async function sendStoreCustomerAccountEmail({ to, storeName, kind, link, customerName = "", logId }) {
+  const store = String(storeName || "").trim();
+  if (!to || !store || !link || !logId) return null;
+  const COPY = {
+    verify: {
+      subject: `Confirmă adresa de email - ${store}`,
+      title: "Confirmă adresa de email",
+      lines: [`Mulțumim că ți-ai creat un cont la ${store}.`, "Apasă pe butonul de mai jos pentru a confirma adresa de email. Linkul este valabil 24 de ore."],
+      cta: "Confirmă adresa",
+    },
+    reset: {
+      subject: `Resetarea parolei - ${store}`,
+      title: "Resetarea parolei",
+      lines: [`Am primit o cerere de resetare a parolei pentru contul tău de la ${store}.`, "Linkul este valabil 60 de minute. Dacă nu ai cerut tu resetarea, ignoră acest mesaj."],
+      cta: "Alege o parolă nouă",
+    },
+    documents: {
+      subject: `Comenzile și documentele tale - ${store}`,
+      title: "Accesează comenzile și documentele",
+      lines: [`Ai cerut acces la comenzile și facturile tale de la ${store}.`, "Linkul este valabil 60 de minute și poate fi folosit doar de tine. Dacă nu ai cerut accesul, ignoră acest mesaj."],
+      cta: "Vezi comenzile și documentele",
+    },
+  };
+  const copy = COPY[kind];
+  if (!copy) return null;
+  const name = String(customerName || "").trim();
+  const log = { userId: null, toEmail: to, toName: name || null, senderKey: "noreply", template: `store_customer_${kind}`, subject: copy.subject };
+  if (!(await claimEmailOnce({ id: logId, ...log }))) return null;
+  const greeting = name ? `Bună, ${name},` : "Bună,";
+  return sendMailLogged({
+    ...log,
+    to,
+    logId,
+    idempotencyKey: logId,
+    mailOptions: {
+      ...senderEnvelope("noreply"),
+      ...ownStoreFrom(store),
+      to,
+      subject: copy.subject,
+      html: ownStoreEmailHtml({
+        store,
+        title: escapeEmailHtml(copy.title),
+        bodyHtml: [greeting, ...copy.lines]
+          .map((line) => `<p style="color:#374151;margin:0 0 12px;line-height:1.6;">${escapeEmailHtml(line)}</p>`)
+          .concat(`<p style="margin:18px 0;"><a href="${escapeEmailHtml(link)}" style="display:inline-block;background:#111827;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">${escapeEmailHtml(copy.cta)}</a></p>`)
+          .join("\n"),
+      }),
+      text: [greeting, "", ...copy.lines, "", link, "", ownStoreFooter(store)].join("\n"),
+      headers: AUTO_HEADERS,
+    },
+  });
 }

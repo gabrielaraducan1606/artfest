@@ -1,4 +1,5 @@
 // src/api/productComments.routes.js
+import { isProductInMarketplaceStore } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
@@ -111,6 +112,10 @@ router.get("/public/product/:id/comments", async (req, res) => {
       50
     );
     const includeId = String(req.query.include || "").trim().slice(0, 64);
+    // produs dintr-un magazin exclusiv independent / în evaluare: inexistent pentru marketplace
+    if (!(await isProductInMarketplaceStore(prisma, id))) {
+      return res.status(404).json({ error: "product_not_found" });
+    }
 
     const where = { productId: id, parentId: null, status: "ACTIVE" };
 
@@ -211,6 +216,9 @@ router.post("/comments", authRequired, async (req, res) => {
       String(productId)
     );
     if (!prod) return res.status(404).json({ error: "product_not_found" });
+    if (!(await isProductInMarketplaceStore(prisma, prod.id))) {
+      return res.status(404).json({ error: "product_not_found" });
+    }
 
     const isReply = parentId != null && parentId !== "";
 

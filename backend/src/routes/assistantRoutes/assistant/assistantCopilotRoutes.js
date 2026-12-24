@@ -18,6 +18,7 @@ import {
   requireRole,
 } from "../../../api/auth.js";
 import { routeCopilotMessage } from "../../../ai/copilotRouter.js";
+import { guardFreeAssistantRequest } from "../../../services/ai/freeAssistantGuard.js";
 import { getVendorInsights } from "../../../ai/insightsService.js";
 import { resolveVendorByUserId } from "../../../services/costProfitService.js";
 
@@ -288,11 +289,16 @@ function normalizeConversationContext(value) {
   const topicTracking = extractTopicTrackingFields(value);
   const base = resolveConversationContextShape(value);
 
-  if (!base && !topicTracking) return null;
+  // jetonul de confirmare a costului în credite (semnat de server, verificat în copilotRouter)
+  const creditConfirmation =
+    typeof value?.creditConfirmation === "string" ? value.creditConfirmation.slice(0, 600) : null;
+
+  if (!base && !topicTracking && !creditConfirmation) return null;
 
   return {
     ...(base || {}),
     ...(topicTracking || {}),
+    ...(creditConfirmation ? { creditConfirmation } : {}),
   };
 }
 
@@ -650,6 +656,9 @@ router.post(
 
       const history = cleanHistory(req.body?.history);
       const audience = resolveAudience(req);
+
+      // gratuit vs taxabil: doar numărare (acțiunile din cont sunt contorizate separat, în copilotRouter)
+      guardFreeAssistantRequest({ req, message, surface: "copilot", observeOnly: true });
 
       const currentPage = normalizePageContext(
         req.body?.currentPage ?? req.body?.pageContext

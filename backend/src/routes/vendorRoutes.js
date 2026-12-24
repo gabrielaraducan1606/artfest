@@ -1,4 +1,5 @@
 // server/routes/vendors.js
+import { newStoreMarketplaceData, otherDomainServiceTypesBlock } from "../services/marketplace/marketplaceEligibility.js";
 import { Router } from "express";
 import Stripe from "stripe";
 import crypto from "node:crypto";
@@ -32,6 +33,8 @@ import {
   SHIPPING_SETUP_MESSAGES,
   vendorShippingSetup,
 } from "../services/shipping/vendorShippingSetup.js";
+import { storeLimitForPlan } from "../config/subscriptionPlans.js";
+import { currentSubscriptionWhere } from "../services/effectivePlan.js";
 
 const router = Router();
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
@@ -726,16 +729,8 @@ router.get("/me/subscription", authRequired, enforceTokenVersion, vendorAccessRe
       });
     }
 
-    const now = new Date();
-
     const current = await prisma.vendorSubscription.findFirst({
-      where: {
-        vendorId: meVendor.id,
-        OR: [
-          { status: "active", endAt: { gt: now } },
-          { trialEndsAt: { gt: now } },
-        ],
-      },
+      where: currentSubscriptionWhere(meVendor.id),
       orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
       include: { plan: true },
     });
@@ -789,13 +784,7 @@ router.get(
       const now = new Date();
 
       const sub = await prisma.vendorSubscription.findFirst({
-        where: {
-          vendorId: meVendor.id,
-          OR: [
-            { status: "active", endAt: { gt: now } },
-            { trialEndsAt: { gt: now } },
-          ],
-        },
+        where: currentSubscriptionWhere(meVendor.id, now),
         orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
         include: { plan: true },
       });
@@ -1006,7 +995,15 @@ router.post("/me/services", authRequired, async (req, res) => {
       return res.status(404).json({ error: "service_types_not_found" });
     }
 
+    // furnizor „Alt domeniu de activitate”: doar magazin online (verificat pe server)
+    const domainBlock = await otherDomainServiceTypesBlock(prisma, meVendor.id, types);
+    if (domainBlock) {
+      const { status, ...body } = domainBlock;
+      return res.status(status).json(body);
+    }
+
     const items = [];
+    const newStoreData = await newStoreMarketplaceData(prisma, meVendor.id);
 
     for (const t of types) {
       let draft;
@@ -1017,6 +1014,8 @@ router.post("/me/services", authRequired, async (req, res) => {
             vendorId: meVendor.id,
             typeId: t.id,
             status: "DRAFT",
+            // eligibilitate marketplace: implicit ELIGIBLE; furnizor „Alt domeniu” -> exclusiv independent
+            ...newStoreData,
             isActive: false,
             coverageAreas: [],
             mediaUrls: [],
@@ -1042,6 +1041,8 @@ router.post("/me/services", authRequired, async (req, res) => {
               vendorId: meVendor.id,
               typeId: t.id,
               status: "DRAFT",
+              // eligibilitate marketplace: implicit ELIGIBLE; furnizor „Alt domeniu” -> exclusiv independent
+              ...newStoreData,
               isActive: false,
               coverageAreas: [],
               mediaUrls: [],
@@ -1098,13 +1099,7 @@ router.post(
       const now = new Date();
 
       const sub = await prisma.vendorSubscription.findFirst({
-        where: {
-          vendorId: meVendor.id,
-          OR: [
-            { status: "active", endAt: { gt: now } },
-            { trialEndsAt: { gt: now } },
-          ],
-        },
+        where: currentSubscriptionWhere(meVendor.id, now),
         include: { plan: true },
         orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
       });
@@ -1115,7 +1110,8 @@ router.post(
         });
       }
 
-      const maxStores = sub.plan?.meta?.limits?.stores ?? sub.plan?.maxStores ?? 1;
+      // null = nelimitat
+      const maxStores = storeLimitForPlan(sub.plan);
 
       const currentStores = await prisma.vendorService.count({
         where: {
@@ -1124,7 +1120,7 @@ router.post(
         },
       });
 
-      if (currentStores >= maxStores) {
+      if (maxStores !== null && currentStores >= maxStores) {
         return res.status(403).json({
           ok: false,
           error: "store_limit_reached",
@@ -1153,11 +1149,22 @@ router.post(
         });
       }
 
+      // domeniul de activitate AL MAGAZINULUI (opțional; Business: magazine handmade și din alte domenii)
+      const requestedDomain = ["HANDMADE_EVENTS", "OTHER"].includes(req.body?.activityDomain) ? req.body.activityDomain : null;
+      let newStoreData;
+      try {
+        newStoreData = await newStoreMarketplaceData(prisma, meVendor.id, { requestedDomain });
+      } catch (domainError) {
+        if (!domainError?.status) throw domainError;
+        return res.status(domainError.status).json({ error: domainError.code, message: domainError.message });
+      }
       const created = await prisma.vendorService.create({
         data: {
           vendorId: meVendor.id,
           typeId: productType.id,
           status: "DRAFT",
+          // eligibilitate marketplace: implicit ELIGIBLE; furnizor „Alt domeniu” -> exclusiv independent
+          ...newStoreData,
           isActive: false,
           coverageAreas: [],
           mediaUrls: [],
@@ -2428,70 +2435,6 @@ router.get(
     } catch (e) {
       console.error("GET /me/referral/orders error:", e);
       return error(res, "vendor_referral_orders_failed", 500);
-    }
-  }
-);
-
-/* ===================== Subscription cancel /me ===================== */
-
-router.post(
-  "/me/subscription/cancel",
-  authRequired,
-  vendorAccessRequired,
-  async (req, res) => {
-    try {
-      const userId = req.user.sub;
-
-      const meVendor =
-        req.meVendor ??
-        (await prisma.vendor.findUnique({
-          where: { userId },
-        }));
-
-      if (!meVendor) return error(res, "vendor_profile_missing", 404);
-
-      const now = new Date();
-
-      const activeSub = await prisma.vendorSubscription.findFirst({
-        where: {
-          vendorId: meVendor.id,
-          OR: [
-            { status: "active", endAt: { gt: now } },
-            { trialEndsAt: { gt: now } },
-          ],
-        },
-        orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
-        include: { plan: true },
-      });
-
-      if (!activeSub) {
-        return res.status(409).json({
-          error: "no_active_subscription",
-          message: "Nu există un abonament activ de anulat.",
-        });
-      }
-
-     const result = await prisma.vendorSubscription.update({
-  where: { id: activeSub.id },
-  data: {
-    status: "canceled",
-    endAt: now,
-    meta: {
-      ...(activeSub.meta || {}),
-      canceledAt: now.toISOString(),
-      canceledBy: userId,
-    },
-  },
-  include: { plan: true },
-});
-
-      return res.json({ ok: true, subscription: result });
-    } catch (e) {
-      console.error("POST /api/vendors/me/subscription/cancel error:", e);
-      return res.status(500).json({
-        error: "subscription_cancel_failed",
-        message: "Eroare internă la anularea abonamentului.",
-      });
     }
   }
 );

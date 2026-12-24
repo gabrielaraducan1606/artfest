@@ -51,6 +51,8 @@ export const REF_PARAM = "ref";
 export const COLLECTION_REF_PARAM = "cref";
 // ?vcol= - slug-ul unei VendorCollection (repetabil, cel mai recent primul)
 export const VENDOR_COLLECTION_PARAM = "vcol";
+// ?adt= - momentul sosirii din publicitatea Artfest (doar în linkul spre /checkout)
+export const ARTFEST_AD_PARAM = "adt";
 // compatibilitate cu linkurile deja distribuite: ?ref=X&refSource=collection
 export const LEGACY_COLLECTION_REF_SOURCE = "collection";
 
@@ -83,6 +85,7 @@ export function createReferralMemory({
 } = {}) {
   let explicit = []; // [{ code, at }] - cele mai recente întâi
   let collection = null; // { code, at }
+  let artfestAdAt = null; // sosirea din publicitatea Artfest (utils/ownAttribution.js)
   let vendorCollections = []; // [{ slug, at }] - cele mai recente întâi
 
   // cu requiresConsent=false consimțământul nu e consultat deloc
@@ -135,7 +138,11 @@ export function createReferralMemory({
   function captureExplicit(referralCode) {
     const code = normalizeCode(referralCode);
     if (!code || refused()) return false;
-    explicit = [{ code, at: now() }, ...explicit.filter((e) => e.code !== code)].slice(0, MAX_EXPLICIT_REFERRAL_CODES);
+    const previous = explicit.find((e) => e.code === code);
+    // momente strict crescătoare: serverul trebuie să știe cine a fost primul, și la capturi simultane din URL
+    const at = Math.max(now(), ...explicit.map((e) => e.at + 1));
+    const entry = { code, at, ...(previous ? { firstAt: previous.firstAt || previous.at } : {}) };
+    explicit = [entry, ...explicit.filter((e) => e.code !== code)].slice(0, MAX_EXPLICIT_REFERRAL_CODES);
     return true;
   }
 
@@ -145,6 +152,12 @@ export function createReferralMemory({
     if (!code || refused()) return false;
     if (collection) return false;
     collection = { code, at: now() };
+    return true;
+  }
+
+  function captureArtfestAd(at = now()) {
+    if (refused() || !(at > 0)) return false;
+    artfestAdAt = Math.max(artfestAdAt || 0, Math.min(at, now()));
     return true;
   }
 
@@ -178,6 +191,9 @@ export function createReferralMemory({
 
     const cref = params.get(COLLECTION_REF_PARAM);
     if (cref) captureCollection(cref);
+
+    const adAt = Number(params.get(ARTFEST_AD_PARAM));
+    if (adAt) captureArtfestAd(adAt);
   }
 
   function snapshot() {
@@ -201,6 +217,8 @@ export function createReferralMemory({
       vendorReferralCode: latest,
       // VendorCollection request-based: [{ slug, at }], validat per item pe server
       vendorCollectionSlugs: s.vendorCollections,
+      ...(s.collection?.at ? { influencerCollectionReferralAt: s.collection.at } : {}),
+      ...(artfestAdAt && allowed() ? { artfestAdAt } : {}),
     };
   }
 
@@ -211,6 +229,7 @@ export function createReferralMemory({
     s.explicit.forEach((e) => params.append(REF_PARAM, e.code));
     if (s.collection) params.set(COLLECTION_REF_PARAM, s.collection.code);
     s.vendorCollections.forEach((e) => params.append(VENDOR_COLLECTION_PARAM, e.slug));
+    if (artfestAdAt && allowed()) params.set(ARTFEST_AD_PARAM, String(artfestAdAt));
     return params.toString();
   }
 
@@ -224,6 +243,7 @@ export function createReferralMemory({
     if (!attribution) {
       explicit = [];
       collection = null;
+      artfestAdAt = null;
       vendorCollections = [];
       syncStorage(false);
     }
@@ -238,11 +258,13 @@ export function createReferralMemory({
   function clear() {
     explicit = [];
     collection = null;
+    artfestAdAt = null;
     vendorCollections = [];
     syncStorage(false);
   }
 
   return {
+    captureArtfestAd,
     captureExplicit,
     captureCollection,
     captureVendorCollection,
@@ -274,6 +296,10 @@ export function captureReferralsFromSearch(search) {
 
 export function captureReferralCode(referralCode) {
   return appMemory.captureExplicit(referralCode);
+}
+
+export function captureArtfestAd() {
+  return appMemory.captureArtfestAd();
 }
 
 export function captureCollectionReferralCode(referralCode) {

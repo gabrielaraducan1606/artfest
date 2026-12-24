@@ -98,11 +98,11 @@ export const SUBSCRIPTIONS_PLANS_MANIFEST = {
     },
     {
       q: "Cât este comisionul pe Artfest?",
-      a: "Comisionul standard, pe planul gratuit activ momentan, este 12% din valoarea produselor vândute, fără transport (5% pentru o comandă atribuită unei campanii proprii validate). Se calculează la fiecare comandă, dar NU se scade automat din nicio plată (nici card, nici ramburs) - se adună într-un jurnal intern și Artfest emite periodic o factură cu comisionul datorat, la fel pentru toate comenzile, indiferent de metoda de plată; vezi manifestul checkout-payments pentru mecanismul complet.",
+      a: "Comisionul depinde de abonamentul tău și de proveniența comenzii, conform politicii actuale (config/commissionPolicy.js): Basic - 12% pentru comenzile aduse de Artfest și 5% pentru comenzile proprii eligibile; Pro - 5% și 0%; Business - 3% și 0%. Se calculează din valoarea produselor după reducerile suportate de tine, fără transport, și se fixează la plasarea comenzii. Procentul aplicat contului tău apare în Setări → Abonament și plăți. Comisionul NU se scade automat din nicio plată (nici card, nici ramburs) - Artfest emite periodic o factură cu comisionul datorat; vezi manifestul checkout-payments.",
     },
     {
       q: "Ce comision plătesc dacă aduc eu clientul?",
-      a: "5% (față de 12% standard) pentru o comandă a cărei atribuire la campania ta proprie a fost validată - vezi manifestul vendor-campaigns pentru detalii complete. E un mecanism complet funcțional, testat end-to-end: clientul trebuie să fi accesat linkul tău de campanie, iar campania să fie activă și în perioada ei de valabilitate la momentul comenzii; comisionul e decis mereu server-side, nu poate fi falsificat.",
+      a: "Pentru o comandă proprie eligibilă (linkul, codul, colecția sau campania ta proprie, validate pe server) se aplică procentul pentru comenzi proprii al planului tău: 5% pe Basic, 0% pe Pro și Business. Procentul exact apare în Setări → Abonament și plăți.",
     },
     {
       q: "Mai există planuri plătite?",

@@ -20,7 +20,8 @@ import {
   MessageSquare,
 } from "lucide-react";
 import styles from "./Orders.module.css";
-import { orderStatusDisplay } from "../../../lib/cardPaymentExpired.js";
+import { orderStatusDisplay, paymentDeadlineText } from "../../../lib/cardPaymentExpired.js";
+import { cardRefundInfo } from "../../../lib/cardRefundInfo.js";
 
 const ORDER_STATUS_LABEL = {
   PENDING: "În așteptare",
@@ -74,7 +75,7 @@ const SHIPMENT_STATUS_HELP = {
   RETURNED:
     "Pachetul a fost returnat sau livrarea a eșuat.",
   REFUSED:
-    "Comanda a fost anulată/refuzată. Dacă a fost achitată online, plata este rambursată.",
+    "Comanda a fost anulată/refuzată. Dacă a fost achitată online, vezi starea rambursării la plată.",
 };
 
 function money(cents = 0, currency = "RON") {
@@ -976,20 +977,12 @@ export default function MyOrderDetailsPage() {
 
   /*
    * order.paidAt nu este niciodată șters la refund (istoric), deci
-   * isPaid rămâne adevărat și după o rambursare CARD integrală -
-   * derivăm starea de "rambursată" din statusul shipment-urilor
-   * (RETURNED/REFUSED), singurul semnal disponibil fără câmpuri noi.
+   * isPaid rămâne adevărat și după o rambursare CARD integrală. Starea
+   * rambursării vine din backend: o livrare anulată nu înseamnă bani returnați.
    */
-  const isRefunded =
-    isCardPayment &&
-    shipments.length >
-      0 &&
-    shipments.every(
-      (s) =>
-        s?.status ===
-          "RETURNED" ||
-        s?.status ===
-          "REFUSED"
+  const refund =
+    cardRefundInfo(
+      order?.refundStatus
     );
 
   const paymentPending =
@@ -1859,15 +1852,15 @@ export default function MyOrderDetailsPage() {
                 Status
                 plată:{" "}
                 <strong>
-                  {isRefunded
-                    ? "Rambursată"
+                  {refund
+                    ? refund.label
                     : isPaid
                     ? "Plătită"
                     : "Plată în așteptare"}
                 </strong>
               </div>
 
-              {isRefunded && (
+              {refund && (
                 <div
                   className={
                     styles.itemMeta
@@ -1876,13 +1869,12 @@ export default function MyOrderDetailsPage() {
                     marginTop: 4,
                   }}
                 >
-                  Plata a fost rambursată integral. Suma nu mai este
-                  reținută.
+                  {refund.text}
                 </div>
               )}
 
               {isPaid &&
-                !isRefunded &&
+                !refund &&
                 order?.paidAt && (
                   <div
                     className={
@@ -1912,14 +1904,8 @@ export default function MyOrderDetailsPage() {
                       620,
                   }}
                 >
-                  Plata online nu
-                  a fost încă
-                  finalizată.
-                  Comanda este
-                  păstrată și o
-                  poți achita
-                  folosind butonul
-                  de mai jos.
+                  {paymentDeadlineText(order?.paymentDeadline) ||
+                    "Plata online nu a fost încă finalizată. Comanda este păstrată și o poți achita folosind butonul de mai jos."}
                 </p>
               )}
             </div>

@@ -171,3 +171,128 @@ export function creatorOptions() {
     tourVersion: CREATOR_TOUR_VERSION,
   };
 }
+
+/* ---------------- etapa 1b: catalogul pentru vânzători ---------------- */
+
+export const CREATOR_CATALOG_PATHS = Object.freeze({
+  catalog: "/vendor/influenceri",
+  profile: (slug) => `/vendor/influenceri/${encodeURIComponent(slug)}`,
+});
+
+export const CREATOR_CATALOG_LIMITS = Object.freeze({
+  pageSizeDefault: 12,
+  pageSizeMax: 24,
+  queryMax: 80,
+  // câte profiluri vizibile se evaluează pe server la o căutare (programul e doar
+  // prin invitație, deci volumul e mic); peste limită, cele mai recent aprobate
+  scanMax: 2000,
+  budgetMaxLei: 100_000,
+});
+
+export const CREATOR_CATALOG_SORTS = Object.freeze({
+  relevance: "Cele mai potrivite",
+  followers: "Cei mai mulți urmăritori",
+  recent: "Adăugați recent",
+  fee_asc: "Tarif orientativ crescător",
+});
+
+export const CREATOR_COLLAB_TYPES = Object.freeze({
+  products: "Promovare în schimbul produselor",
+  paid: "Promovare plătită",
+});
+
+/*
+ * Adaosul Artfest peste tariful cerut de influencer - DOAR arhitectură în 1b.
+ * Propunere inițială 10% (1000 bps). `applied: false` => nu se adaugă nimic,
+ * nu se afișează un preț final și nu există încasări / contracte / plăți.
+ * Activarea (etapa 2) cere decizie comercială + juridică.
+ */
+export const CREATOR_PLATFORM_MARKUP = Object.freeze({ proposedBps: 1000, applied: false });
+
+/* ---------------- etapa 2a: colaborări în schimbul produselor ---------------- */
+
+// formatele de promovare cerute de vânzător
+export const CREATOR_COLLAB_FORMATS = Object.freeze([
+  { value: "TIKTOK_VIDEO", label: "Videoclip TikTok" },
+  { value: "INSTAGRAM_REEL", label: "Reel Instagram" },
+  { value: "INSTAGRAM_STORY", label: "Story Instagram" },
+  { value: "POST", label: "Postare" },
+  { value: "OTHER", label: "Alt format" },
+]);
+
+// platforma dovezii (linkul publicat)
+export const CREATOR_COLLAB_PROOF_PLATFORMS = Object.freeze([
+  { value: "INSTAGRAM", label: "Instagram" },
+  { value: "TIKTOK", label: "TikTok" },
+  { value: "FACEBOOK", label: "Facebook" },
+  { value: "YOUTUBE", label: "YouTube" },
+  { value: "OTHER", label: "Altă platformă" },
+]);
+
+export const CREATOR_COLLAB_STATUS_LABELS = Object.freeze({
+  PENDING: "Cerere trimisă",
+  ACCEPTED: "Acceptată",
+  REJECTED: "Refuzată",
+  IN_PROGRESS: "În desfășurare",
+  CONTENT_SUBMITTED: "Promovare trimisă",
+  COMPLETED: "Finalizată",
+  CANCELED: "Anulată",
+});
+
+export const CREATOR_COLLAB_LIMITS = Object.freeze({
+  productsMin: 1,
+  productsMax: 10,
+  briefMin: 30,
+  briefMax: 3000,
+  notesMax: 1000,
+  otherFormatMax: 120,
+  messageMax: 1000,
+  reasonMax: 1000,
+  contentNoteMax: 1000,
+  urlMax: 500,
+  publishMinDays: 1,
+  publishMaxDays: 180,
+  // cereri deschise (PENDING) simultan per vânzător - protecție anti-spam
+  openPendingPerVendor: 30,
+  // clarificări per colaborare (anti-abuz)
+  messagesMax: 60,
+  pageSizeDefault: 10,
+  pageSizeMax: 50,
+  productSearchPageSize: 12,
+  // probleme raportate Adminului
+  issueDescriptionMin: 20,
+  issueDescriptionMax: 2000,
+  issueResolutionMax: 2000,
+  issuesPerReporter: 5,
+  // raportarea rămâne posibilă încă 30 de zile după închiderea colaborării
+  issueReportDaysAfterClose: 30,
+  // emailuri pentru clarificări: cel mult unul la 30 de minute către același destinatar
+  // (notificările în aplicație rămân pentru fiecare mesaj)
+  clarificationEmailThrottleMinutes: 30,
+});
+
+// Probleme pe care le poate raporta fiecare parte. Fără penalizări automate: Adminul analizează.
+export const CREATOR_COLLAB_ISSUE_CATEGORIES = Object.freeze([
+  { value: "PRODUCTS_NOT_SENT", label: "Produsele nu au fost trimise", roles: ["INFLUENCER"] },
+  { value: "CONTENT_NOT_PUBLISHED", label: "Promovarea nu a fost publicată", roles: ["VENDOR"] },
+  { value: "CONTENT_NOT_AS_AGREED", label: "Promovarea nu respectă ce s-a convenit", roles: ["VENDOR"] },
+  { value: "NO_RESPONSE", label: "Cealaltă parte nu mai răspunde", roles: ["VENDOR", "INFLUENCER"] },
+  { value: "INAPPROPRIATE_BEHAVIOR", label: "Comportament nepotrivit", roles: ["VENDOR", "INFLUENCER"] },
+  { value: "OTHER", label: "Altă problemă", roles: ["VENDOR", "INFLUENCER"] },
+]);
+
+// Etapa 2a: DOAR colaborări în schimbul produselor - fără comision, plăți, AWB, comenzi.
+export const CREATOR_COLLAB_RULES = Object.freeze({
+  compensation: "PRODUCTS",
+  artfestCommissionBps: 0,
+  shippingPaidBy: "VENDOR",
+  createsOrders: false,
+});
+
+export const CREATOR_COLLAB_PATHS = Object.freeze({
+  vendorList: "/vendor/influenceri/colaborari",
+  vendor: (id) => `/vendor/influenceri/colaborari/${encodeURIComponent(id)}`,
+  influencerList: "/influencer/creatori/colaborari",
+  influencer: (id) => `/influencer/creatori/colaborari/${encodeURIComponent(id)}`,
+  admin: (id) => `/admin/marketing?tab=influencers&sub=collabs&collab=${encodeURIComponent(id)}`,
+});

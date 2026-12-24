@@ -40,7 +40,9 @@ test("conflict pe cheie (două cereri simultane): doar P2002 pe indexul cheii", 
   assert.equal(isCreateRequestConflict({ code: "P2025" }), false);
 });
 
-test("activare explicită (implicit oprit)", () => {
-  assert.equal(isCreateIdempotencyRequested({}), false);
+test("activă implicit, fără variabilă; doar „off” explicit o oprește (urgență)", () => {
+  assert.equal(isCreateIdempotencyRequested({}), true);
+  assert.equal(isCreateIdempotencyRequested({ PRODUCT_CREATE_IDEMPOTENCY: "" }), true);
   assert.equal(isCreateIdempotencyRequested({ PRODUCT_CREATE_IDEMPOTENCY: "on" }), true);
+  for (const off of ["off", "0", "false", "no", " OFF "]) assert.equal(isCreateIdempotencyRequested({ PRODUCT_CREATE_IDEMPOTENCY: off }), false);
 });

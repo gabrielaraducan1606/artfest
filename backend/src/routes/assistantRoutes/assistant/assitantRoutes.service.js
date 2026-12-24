@@ -1,5 +1,6 @@
 // src/routes/assistant/assistantProducts.service.js
 
+import { marketplaceServiceWhere } from "../../../lib/marketplaceVisibility.js";
 import { openai } from "../../../lib/openai.js";
 import { prisma } from "../../../db.js";
 
@@ -354,17 +355,9 @@ function getPublicProductWhere({
         }
       : {}),
 
+    // sursa unică (lib/marketplaceVisibility.js): asistentul cumpărătorilor arată doar marketplace-ul
     service: {
-      is: {
-        isActive: true,
-        status: "ACTIVE",
-
-        vendor: {
-          is: {
-            isActive: true,
-          },
-        },
-      },
+      is: marketplaceServiceWhere({ type: null }),
     },
   };
 }

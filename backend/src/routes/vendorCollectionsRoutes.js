@@ -16,6 +16,8 @@
  * fost cerut aici - scop minim și controlat).
  */
 
+import { meterAiRoute } from "../services/ai/aiCreditMetering.js";
+import { isMarketplaceEligibleStatus, marketplaceProductWhere, marketplaceStatusSelect, marketplaceVendorEligibleClause } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import crypto from "node:crypto";
 import { z } from "zod";
@@ -843,19 +845,9 @@ router.delete("/:id", async (req, res) => {
    devine seller, produsul rămâne al vendorului real.
 ========================================================= */
 
-const PUBLIC_COLLECTION_PRODUCT_WHERE = {
-  isActive: true,
-  isHidden: false,
-  moderationStatus: "APPROVED",
-  service: {
-    is: {
-      type: { is: { code: "products" } },
-      isActive: true,
-      status: "ACTIVE",
-      vendor: { is: { isActive: true } },
-    },
-  },
-};
+// sursa unică (lib/marketplaceVisibility.js): include eligibilitatea magazinului pentru marketplace.
+// La allOwnProducts, un furnizor cu magazine mixte primește DOAR produsele magazinelor eligibile.
+const PUBLIC_COLLECTION_PRODUCT_WHERE = marketplaceProductWhere();
 
 const PRODUCT_SEARCH_MAX_LIMIT = 48;
 
@@ -1450,7 +1442,8 @@ const AI_PRODUCT_SELECT = {
   },
 };
 
-router.post("/:id/ai-suggest", async (req, res) => {
+// credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+router.post("/:id/ai-suggest", meterAiRoute("vendor_collections_ai"), async (req, res) => {
   // setat după rezervare; o eroare neprevăzută înainte de apelul AI restituie cota
   let settleAi = null;
   try {
@@ -2154,7 +2147,8 @@ publicRouter.get("/:slug", async (req, res) => {
       where: {
         slug,
         isActive: true,
-        vendor: { isActive: true },
+        // proprietarul trebuie să aibă cel puțin un magazin vizibil în marketplace
+        vendor: { isActive: true, ...marketplaceVendorEligibleClause() },
       },
 
       include: {
@@ -2336,11 +2330,12 @@ publicRouter.get("/store/:storeSlug", async (req, res) => {
 
     const profile = await prisma.serviceProfile.findUnique({
       where: { slug: storeSlug },
-      select: { service: { select: { vendorId: true, vendor: { select: { isActive: true } } } } },
+      select: { service: { select: { vendorId: true, ...marketplaceStatusSelect(), vendor: { select: { isActive: true } } } } },
     });
 
     const vendorId = profile?.service?.vendorId;
-    if (!vendorId || profile.service.vendor?.isActive === false) {
+    // magazin exclusiv independent / în evaluare: colecțiile nu apar pe pagina lui de marketplace
+    if (!vendorId || profile.service.vendor?.isActive === false || !isMarketplaceEligibleStatus(profile.service)) {
       return res.json({ ok: true, collections: [] });
     }
 

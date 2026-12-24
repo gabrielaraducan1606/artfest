@@ -23,6 +23,10 @@
 //
 //  3. fără own-sale: campanie (eligibili) + plan (restul) - neschimbat.
 //
+// Politica de comision unică (config/commissionPolicy.js, flat = true): un singur grup „plan” cu
+// procentul planului, pentru toți itemii - proveniența (own-sale, colecție, campanie) nu mai contează.
+// Câmpurile de atribuire ale shipment-ului rămân scrise, doar pentru statistici.
+//
 // Referral cross-vendor din colecție: comisionul SELLERULUI rămâne cel de
 // mai sus (plan / campanie per item); remunerația referrer-ului se calculează
 // doar din itemii cu snapshot (collectionReferralItems).
@@ -76,6 +80,7 @@ export function isOwnCollectionItem(item, shipment) {
  * @param {Array} params.items - ShipmentItem-urile shipment-ului
  * @param {number} params.baseCommissionBps - comisionul planului
  * @param {{scope, selectedProductIds}|null} params.campaignEligibilityInfo
+ * @param {boolean} [params.flat] - politica de comision unică: un singur grup „plan”
  * @returns {Array<{label: string, commissionBps: number, items: Array}>}
  *   grupurile (pot fi goale - computeGroupedCommissionBreakdown le ignoră)
  */
@@ -84,8 +89,13 @@ export function classifyShipmentCommissionItems({
   items = [],
   baseCommissionBps,
   campaignEligibilityInfo = null,
+  flat = false,
 }) {
   const list = Array.isArray(items) ? items : [];
+
+  if (flat) {
+    return [{ label: COMMISSION_GROUP_LABELS.PLAN, commissionBps: Number(baseCommissionBps || 0), items: list }];
+  }
 
   const hasOwnSale = isSet(shipment?.vendorReferralCommissionOverrideBps);
   const hasCampaign = isSet(shipment?.campaignCommissionBps);

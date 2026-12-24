@@ -202,7 +202,8 @@ export async function closeOrderPaymentSessions({ order, stripe = defaultStripe 
   if (second.openSessions.length) {
     return { state: "uncertain", reason: "session_still_open", expiredSessionIds };
   }
-  return { state: "closed", expiredSessionIds };
+  // sessionIds: toate sesiunile cunoscute ale comenzii (pentru cheia de idempotență a unei sesiuni noi)
+  return { state: "closed", expiredSessionIds, sessionIds: second.sessions.map((s) => s.id) };
 }
 
 /* ===================== anulări manuale ===================== */
@@ -407,11 +408,11 @@ export async function expireUnpaidCardOrder({
     throw error;
   }
 
-  await notifyCardPaymentExpired({ order, outbound });
+  await notifyCardPaymentExpired({ order, outbound, prisma });
   return { orderId, result: "expired", releasedCodes, expiredSessions: stripeState.expiredSessionIds.length };
 }
 
-async function notifyCardPaymentExpired({ order, outbound }) {
+async function notifyCardPaymentExpired({ order, outbound, prisma }) {
   const displayNo = order.orderNumber || order.id;
   const { sendCardPaymentExpiredEmail, createVendorNotification } = await loadNotifiers();
 
@@ -433,10 +434,13 @@ async function notifyCardPaymentExpired({ order, outbound }) {
   const to = order.user?.email || order.customerEmail || order.shippingAddress?.email || null;
   if (!to) return;
   try {
+    // site propriu: identitatea magazinului; marketplace / comenzi vechi: Artfest, neschimbat
+    const brand = await (await import("./storefront/buyerBrand.js")).buyerBrand(order, { db: prisma });
     await sendCardPaymentExpiredEmail({
       to,
       order,
       userId: order.userId || null,
+      brand,
     });
   } catch (error) {
     console.error("[card expiry] customer email failed:", order.id, error?.message || error);

@@ -1211,6 +1211,13 @@ export default function ProductOrderModeSection({
 
   // greutatea coletului: "required" | "recommended" | "none" (Livrare și colet)
   shippingRequirement = "none",
+
+  // Admin: modifică direct configurația existentă, fără întrebarea „configurezi manual?”
+  skipManualPrompt = false,
+
+  // Smart Listing: prezentare compactă (fără rezumatul lateral și descrieri, moduri pe un rând,
+  // „Livrare și colet” într-o secțiune închisă). Datele și regulile rămân aceleași.
+  compact = false,
 }) {
   const [orderHelpOpen, setOrderHelpOpen] =
   useState(false);
@@ -1228,10 +1235,17 @@ const [
   setManualOptionsPromptOpen,
 ] = useState(false);
 
+// întrebarea „Vrei să configurezi manual?” apare doar la o configurație pornită de la zero:
+// la un produs care are deja variante / personalizare (și în Admin) modificarea e directă
 const [
   manualOptionsConfirmed,
   setManualOptionsConfirmed,
-] = useState(false);
+] = useState(
+  () =>
+    skipManualPrompt ||
+    getSchemaFields(form?.optionsSchema).length > 0 ||
+    getSchemaFields(form?.customSchema).length > 0
+);
 
 const [
   pendingOptionsAction,
@@ -2292,7 +2306,7 @@ return (
     }}
   >
     <h4 className={styles.sectionTitle}>
-      Configurarea comenzilor
+      {compact ? "Vânzare, preț și variante" : "Configurarea comenzilor"}
     </h4>
 
     <button
@@ -2308,29 +2322,29 @@ return (
     </button>
   </div>
 
+  {compact ? null : (
   <p className={styles.sectionDescription}>
     Alege cum poate fi comandat produsul și configurează
     prețul, stocul, variantele și personalizarea.
   </p>
+  )}
 </div>
 
-    <div className={styles.orderLayout}>
+    <div className={`${styles.orderLayout} ${compact ? styles.orderLayoutCompact : ""}`}>
        <section
   aria-label="Configurarea produsului"
   className={styles.orderEditor}
 >
           <div
             id="manual-section-mode"
-            className={
-              styles.orderModeCard
-            }
+            className={`${styles.orderModeCard} ${compact ? styles.orderModeCardCompact : ""}`}
           >
             <strong
               className={
                 styles.orderConfigTitle
               }
             >
-              Cum se comandă produsul?
+              {compact ? "Modalitatea de vânzare" : "Cum se comandă produsul?"}
             </strong>
 <div className={styles.orderModeGrid}>
  
@@ -2357,6 +2371,8 @@ return (
                         mode.value
                       )
                     }
+                    title={compact ? mode.description : undefined}
+                    aria-pressed={compact ? selected : undefined}
                   >
                     <span
                       className={
@@ -2367,6 +2383,7 @@ return (
                       {mode.title}
                     </span>
 
+                    {compact ? null : (
                     <span
                       className={
                         styles.orderModeDescription
@@ -2374,10 +2391,17 @@ return (
                     >
                       {mode.description}
                     </span>
+                    )}
                   </button>
                 );
               }
             )}
+            {/* compact: ce înseamnă alegerea, în cuvinte simple (aceleași moduri, aceleași reguli) */}
+            {compact ? (
+              <div className={styles.tip} data-testid="order-mode-explainer" style={{ gridColumn: "1 / -1" }}>
+                {ORDER_MODES.find((mode) => mode.value === value)?.description}
+              </div>
+            ) : null}
           </div>
 
          <div
@@ -2547,6 +2571,18 @@ return (
             )}
           </div>
 
+          {compact ? (
+            <details className={styles.compactFold} open={shippingRequirement === "required" || undefined}>
+              <summary>Livrare și colet (opțional)</summary>
+              <ProductShippingSection
+                form={form}
+                setForm={setForm}
+                requirement={shippingRequirement}
+                hasOptions={value === "OPTIONS"}
+                isQuoteOnly={value === "QUOTE_ONLY"}
+              />
+            </details>
+          ) : (
           <ProductShippingSection
             form={form}
             setForm={setForm}
@@ -2554,6 +2590,7 @@ return (
             hasOptions={value === "OPTIONS"}
             isQuoteOnly={value === "QUOTE_ONLY"}
           />
+          )}
 
           {value === "OPTIONS" && (
             <div
@@ -3809,6 +3846,7 @@ return (
 )}
         </section>
 
+        {compact ? null : (
         <aside
   aria-label="Rezumat configurație"
   className={`${styles.orderSummary} ${
@@ -3976,6 +4014,7 @@ return (
     )}
   </div>
 </aside>
+        )}
             </div>
     </div>
 

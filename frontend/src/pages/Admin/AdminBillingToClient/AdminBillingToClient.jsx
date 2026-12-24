@@ -14,6 +14,9 @@ import {
 import styles from "./AdminBillingToClient.module.css";
 import VendorCommissionBreakdownModal from "./VendorCommissionBreakdownModal.jsx";
 import VendorPayoutRequestBlock from "./VendorPayoutRequestBlock.jsx";
+import VendorCostsPanel from "../../../components/VendorCosts/VendorCostsPanel.jsx";
+import CommissionReviewPanel from "../../../components/CommissionReview/CommissionReviewPanel.jsx";
+import CodSettlementsPanel from "../../../components/CodSettlements/CodSettlementsPanel.jsx";
 
 function formatMoney(n, currency = "RON") {
   const v = Number(n || 0);
@@ -52,7 +55,7 @@ function getInvoiceNumber(row) {
 }
 
 export default function AdminBillingToClientPage() {
-  const [tab, setTab] = useState("vendorDue"); // vendorDue | invoices | subscriptions
+  const [tab, setTab] = useState("vendorDue"); // vendorDue | invoices | subscriptions | aiCredits
 
   const [q, setQ] = useState("");
   const [from, setFrom] = useState("");
@@ -113,8 +116,11 @@ export default function AdminBillingToClientPage() {
             `direction=PLATFORM_TO_VENDOR&` +
             `type=SUBSCRIPTION&` +
             `provider=STRIPE&${qs}`;
+        } else if (tab === "aiCredits") {
+          // facturile pachetelor de credite AI, separat de abonamente și comisioane
+          url = `/api/admin/invoices?direction=PLATFORM_TO_VENDOR&type=AI_CREDITS&${qs}`;
         } else {
-          url = `/api/admin/invoices?direction=PLATFORM_TO_VENDOR&${qs}`;
+          url = `/api/admin/invoices?direction=PLATFORM_TO_VENDOR&excludeTypes=AI_CREDITS&${qs}`;
         }
 
         const res = await api(url);
@@ -319,7 +325,25 @@ async function openInvoicePdf(invoiceId) {
         >
           Abonamente Stripe
         </button>
+
+        <button
+          type="button"
+          className={`${styles.tab} ${tab === "aiCredits" ? styles.tabActive : ""}`}
+          onClick={() => {
+            setTab("aiCredits");
+            setPage(1);
+          }}
+        >
+          Credite AI
+        </button>
       </div>
+
+      {tab === "aiCredits" && (
+        <p className={styles.muted} style={{ margin: "8px 0", fontSize: 13 }}>
+          Facturile emise pentru pachetele de credite AI (separat de abonamente și comisioane). Achizițiile, cererile de
+          factură în așteptare, erorile și rambursările: <a href="/admin/ai-usage#achizitii-credite">Consum AI → Achiziții de credite</a>.
+        </p>
+      )}
 
       <div className={styles.filters}>
         <div className={styles.inputWrap}>
@@ -550,6 +574,23 @@ async function openInvoicePdf(invoiceId) {
                               Stripe Subscription
                             </div>
                           )}
+
+                          {row.aiCredit && (
+                            <div className={styles.muted} style={{ fontSize: 12, display: "grid", gap: 2 }}>
+                              <span>
+                                {row.aiCredit.kind === "REFUND" ? "Storno" : "Pachet"}: {row.aiCredit.packName || "credite AI"} · {row.aiCredit.credits} credite
+                              </span>
+                              <span>
+                                Achiziție <code className={styles.code}>{row.aiCredit.purchaseId}</code> ({row.aiCredit.purchaseStatus || "—"})
+                              </span>
+                              {row.aiCredit.stripePaymentIntentId && (
+                                <span>
+                                  Stripe <code className={styles.code}>{row.aiCredit.stripePaymentIntentId}</code>
+                                </span>
+                              )}
+                              {row.aiCredit.lastError && <span style={{ color: "#b91c1c" }}>Eroare: {row.aiCredit.lastError}</span>}
+                            </div>
+                          )}
                         </div>
                       </td>
 
@@ -639,6 +680,9 @@ async function openInvoicePdf(invoiceId) {
           onClose={() => setDetailsVendor(null)}
         />
       )}
+      <CommissionReviewPanel />
+      <VendorCostsPanel mode="admin" />
+      <CodSettlementsPanel mode="admin" />
     </main>
   );
 }

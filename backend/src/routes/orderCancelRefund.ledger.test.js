@@ -23,6 +23,7 @@ import { test, mock, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import { installOrderFinanceDb, installStripeLists } from "../testkit/fakeOrderFinance.js";
 
 /* =========================================================
    Fake DB in-memory (doar formele de query folosite)
@@ -149,6 +150,7 @@ function makeFakeDb() {
 
     $transaction: async (cb) => cb(db),
   };
+  installOrderFinanceDb(db);
 
   return db;
 }
@@ -165,7 +167,8 @@ function makeFakeStripe({ chargeAmount, transferAmounts }) {
   const refunds = [];
   const reversals = [];
 
-  return {
+  const stripe = {
+    balance: { retrieve: async () => ({ available: [{ currency: "ron", amount: 1e9 }], pending: [] }) },
     transfers: {
       retrieve: async (id) => ({ ...transfers.get(id) }),
       createReversal: async (id, opts) => {
@@ -184,6 +187,7 @@ function makeFakeStripe({ chargeAmount, transferAmounts }) {
     },
     __calls: { refunds, reversals },
   };
+  return installStripeLists(stripe, { orderId: "o1", charge: () => charge, transfers: () => transfers.values(), refunds: () => refunds });
 }
 
 /* =========================================================

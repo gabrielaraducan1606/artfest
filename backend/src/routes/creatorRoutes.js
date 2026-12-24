@@ -72,6 +72,7 @@ export function sendCreatorError(res, error, scope) {
       ...(error.fields ? { fields: error.fields } : {}),
       ...(error.problems ? { problems: error.problems } : {}),
       ...(error.currentStatus ? { currentStatus: error.currentStatus } : {}),
+      ...(error.collaborationId ? { collaborationId: error.collaborationId } : {}),
     });
   }
   console.error(`[${scope}]`, error?.message || error);

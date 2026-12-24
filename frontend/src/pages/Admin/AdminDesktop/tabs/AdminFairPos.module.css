@@ -1034,3 +1034,48 @@
   min-height: 44px;
   justify-self: start;
 }
+
+/* ---------- rezervat online (catalogul /cadou) ---------- */
+.reservedBox {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--color-warning, #b45309);
+  background: color-mix(in srgb, var(--color-warning, #b45309) 8%, transparent);
+}
+.reservedEntry {
+  display: grid;
+  gap: 6px;
+}
+.reservedHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.reservedHead .linkBtn {
+  margin-left: auto;
+}
+.reservedList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.reservedList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.reservedList li > span {
+  flex: 1 1 220px;
+}
+.checkLine {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+}

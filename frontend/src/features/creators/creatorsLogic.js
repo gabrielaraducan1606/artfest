@@ -294,7 +294,7 @@ export function shouldAutoStartOnboarding(state) {
 export const TOUR_STEPS = Object.freeze([
   { target: "creator-profile", title: "Profilul meu", text: "Aici îți vezi și editezi profilul public. Modificările importante trec printr-o verificare scurtă." },
   { target: "creator-offers", title: "Ofertele mele", text: "Creează pachete de promovare: produse, promovare plătită sau ambele. Le poți edita sau dezactiva oricând." },
-  { target: "creator-collabs", title: "Colaborările mele", text: "Aici vei vedea propunerile de la magazine și colaborările în desfășurare." },
+  { target: "creator-collabs", title: "Cereri de colaborare", text: "Aici vezi propunerile de la magazine: le accepți, le refuzi sau ceri clarificări." },
   { target: "creator-results", title: "Rezultatele mele", text: "Aici vei vedea colaborările finalizate și evaluările primite." },
 ]);
 
@@ -437,4 +437,42 @@ export function categoryPickerView(options = {}, selected = [], query = "") {
     unknown: sel.unknown.map((value) => ({ value, label: labels[value] || value })),
     count: sel.groups.size + sel.singles.size + sel.unknown.length,
   };
+}
+
+/* ---------------- moderarea ofertelor (etapa 1c) ---------------- */
+
+/*
+ * Starea de verificare a unei oferte, pentru influencer și Admin. Vânzătorii văd doar
+ * versiunea aprobată, cât timp oferta e activă și nedezactivată de Artfest.
+ * @returns {{ label: string, tone: "success"|"warning"|"danger"|"muted", detail: string, visibleToVendors: boolean }}
+ */
+export function offerReviewView(offer) {
+  if (!offer) return { label: "", tone: "muted", detail: "", visibleToVendors: false };
+  const hasApproved = Boolean(offer.approvedVersion);
+  const visibleToVendors = Boolean(offer.publicState?.visible);
+  if (offer.disabledByAdmin) {
+    return { label: "Dezactivată de Artfest", tone: "danger", detail: "Oferta nu mai apare vânzătorilor.", visibleToVendors: false };
+  }
+  const liveNote = visibleToVendors ? "Vânzătorii văd în continuare versiunea aprobată anterior." : "";
+  switch (offer.reviewStatus) {
+    case "PENDING":
+      return hasApproved
+        ? { label: "Modificări în verificare", tone: "warning", detail: liveNote || "Versiunea nouă devine vizibilă după aprobare.", visibleToVendors }
+        : { label: "În verificare", tone: "warning", detail: "Oferta apare vânzătorilor după aprobarea echipei Artfest.", visibleToVendors };
+    case "CHANGES_REQUESTED":
+      return {
+        label: "Modificări solicitate",
+        tone: "warning",
+        detail: [hasApproved ? liveNote : "", "Editează oferta; versiunea nouă se trimite automat spre verificare."].filter(Boolean).join(" "),
+        visibleToVendors,
+      };
+    case "REJECTED":
+      return { label: "Respinsă", tone: "danger", detail: "Oferta nu apare vânzătorilor. O poți edita pentru a o retrimite.", visibleToVendors: false };
+    case "APPROVED":
+      return visibleToVendors
+        ? { label: "Aprobată", tone: "success", detail: "Vânzătorii o văd în profilul tău.", visibleToVendors }
+        : { label: "Aprobată", tone: "success", detail: "Oferta e inactivă: reactiveaz-o ca vânzătorii s-o vadă.", visibleToVendors };
+    default:
+      return { label: "În verificare", tone: "warning", detail: "", visibleToVendors };
+  }
 }

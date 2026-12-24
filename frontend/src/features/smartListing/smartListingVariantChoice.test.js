@@ -205,3 +205,15 @@ test("SmartListingPage: fără butonul „Nu are variante”; „Continuă” / 
   const edit = readFileSync(new URL("./SmartListingEditPage.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(edit, /SellStep|wantsOptions/);
 });
+
+test("vânzarea: „Am produsul gata” nu se mai dezactivează; stoc + variante = problemă clară, fără ștergerea datelor", async () => {
+  const fs = await import("node:fs");
+  const page = fs.readFileSync(new URL("./SmartListingPage.jsx", import.meta.url), "utf8");
+  // butonul rămâne activ de la început
+  assert.doesNotMatch(page, /const disabled = hasOptions && choice\.value === SALE_TYPES\.IN_STOCK/);
+  // produs nou: indiciile AI nu mai fac întrebarea obligatorie (implicit simplu)
+  assert.doesNotMatch(page, /variantHints\.length \? null : current/);
+  // incompatibilitatea blochează publicarea și duce la secțiunea variantelor
+  assert.match(page, /code: "SALE_TYPE_CONFLICT"/);
+  assert.equal(anchorForBlocker({ code: "SALE_TYPE_CONFLICT" }), "sl-options");
+});

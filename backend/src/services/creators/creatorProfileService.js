@@ -125,14 +125,22 @@ export function buildPublicSnapshot(profile, socials = [], portfolio = []) {
 const sameSnapshot = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /*
- * Profilul e vizibil public (catalog / pagină - etapa 1b) doar dacă:
- * are o versiune aprobată, nu e suspendat, nu e pus pe pauză și contul de
- * influencer e activ. Expirarea perioadei de AFILIERE nu contează.
+ * Profilul e vizibil vânzătorilor (catalog / pagină) doar dacă: are o versiune
+ * aprobată, nu e suspendat, nu e pus pe pauză, e disponibil pentru colaborări și
+ * contul de influencer e activ. Se afișează EXCLUSIV versiunea aprobată
+ * (approvedSnapshot): cât timp modificările noi sunt în verificare (PENDING) sau
+ * Adminul a cerut modificări (CHANGES_REQUESTED), versiunea aprobată rămâne vizibilă.
+ * Pentru a ascunde un profil publicat, Adminul îl suspendă. DRAFT / REJECTED nu pot
+ * avea o versiune aprobată; verificarea statusului e doar o plasă de siguranță.
+ * Expirarea perioadei de AFILIERE nu contează.
  */
+export const PUBLIC_PROFILE_STATUSES = Object.freeze(["APPROVED", "PENDING", "CHANGES_REQUESTED"]);
+
 export function publicVisibility(profile, influencer) {
-  if (!profile?.approvedSnapshot) return { visible: false, reason: "not_approved" };
+  if (!profile?.approvedSnapshot || !PUBLIC_PROFILE_STATUSES.includes(profile.status)) return { visible: false, reason: "not_approved" };
   if (profile.suspendedAt) return { visible: false, reason: "suspended" };
   if (profile.pausedAt) return { visible: false, reason: "paused" };
+  if (profile.availableForCollabs === false) return { visible: false, reason: "unavailable" };
   if (!influencer || influencer.status !== "ACTIVE" || influencer.anonymizedAt) return { visible: false, reason: "account_inactive" };
   return { visible: true, reason: null };
 }
@@ -459,24 +467,80 @@ export async function markTourSeen({ userId, version, db = prisma, now = new Dat
   return { tour: tourState({ ...profile, tourSeenVersion: Math.max(profile.tourSeenVersion ?? 0, v) }) };
 }
 
-/* ===================== oferte (versiuni imuabile) ===================== */
+/* ===================== oferte (versiuni imuabile + moderare) ===================== */
 
-function serializeOffer(offer, version) {
+/*
+ * Moderarea ofertelor (etapa 1c):
+ *   - fiecare creare / editare reală = versiune nouă, trimisă automat spre verificare
+ *     (reviewStatus = PENDING pentru currentVersion);
+ *   - vânzătorii văd DOAR approvedVersion (ultima versiune aprobată), cât timp oferta e
+ *     activă și nedezactivată de Admin; o versiune nouă în verificare NU o ascunde;
+ *   - Adminul: aprobă / cere modificări / respinge (respingere doar pentru oferte niciodată
+ *     aprobate; pentru una aprobată: cere modificări sau o dezactivează);
+ *   - deciziile Adminului = CreatorProfileEvent (istoric + notificare + email cu retry),
+ *     condiționate pe versiunea văzută de Admin (expectedVersion): o versiune trimisă între
+ *     timp nu poate fi aprobată „pe nevăzute”.
+ * Ofertele existente dinainte de moderare: PENDING, fără versiune aprobată (migrația
+ * 20261205120000) - conținutul și tarifele lor nu se modifică.
+ */
+
+const REVIEW_STATUSES = ["PENDING", "APPROVED", "CHANGES_REQUESTED", "REJECTED"];
+
+function serializeVersion(version) {
+  if (!version) return null;
+  return {
+    version: version.version,
+    title: version.title || "",
+    description: version.description || null,
+    platform: version.platform || null,
+    contentType: version.contentType || null,
+    deliverables: version.deliverables || [],
+    turnaroundDays: version.turnaroundDays ?? null,
+    type: version.type || null,
+    creatorFeeCents: version.creatorFeeCents ?? null,
+    acceptsProduct: Boolean(version.acceptsProduct),
+    conditions: version.conditions || null,
+  };
+}
+
+/** Oferta e afișată vânzătorilor (dacă și profilul e vizibil)? */
+export function offerPublicState(offer) {
+  if (!offer?.approvedVersion) return { visible: false, reason: "not_approved" };
+  if (offer.disabledByAdminAt) return { visible: false, reason: "disabled_by_admin" };
+  if (!offer.isActive) return { visible: false, reason: "inactive" };
+  return { visible: true, reason: null };
+}
+
+export function offerAdminActions(offer) {
+  const pending = offer.reviewStatus === "PENDING" && !offer.disabledByAdminAt;
+  return {
+    canApprove: pending,
+    canRequestChanges: pending,
+    // respingere doar pentru oferte niciodată aprobate
+    canReject: pending && !offer.approvedVersion,
+    canDeactivate: !offer.disabledByAdminAt,
+  };
+}
+
+function serializeOffer(offer, version, approved = null) {
+  const reviewStatus = REVIEW_STATUSES.includes(offer.reviewStatus) ? offer.reviewStatus : "PENDING";
   return {
     id: offer.id,
     isActive: offer.isActive,
     disabledByAdmin: Boolean(offer.disabledByAdminAt),
+    ...serializeVersion(version),
     version: offer.currentVersion,
-    title: version?.title || "",
-    description: version?.description || null,
-    platform: version?.platform || null,
-    contentType: version?.contentType || null,
-    deliverables: version?.deliverables || [],
-    turnaroundDays: version?.turnaroundDays ?? null,
-    type: version?.type || null,
-    creatorFeeCents: version?.creatorFeeCents ?? null,
-    acceptsProduct: Boolean(version?.acceptsProduct),
-    conditions: version?.conditions || null,
+    reviewStatus,
+    reviewMessage: offer.reviewMessage || null,
+    submittedAt: offer.submittedAt || null,
+    reviewedAt: offer.reviewedAt || null,
+    approvedVersion: offer.approvedVersion ?? null,
+    approvedAt: offer.approvedAt || null,
+    // o versiune aprobată e publică, iar o versiune mai nouă așteaptă verificarea
+    hasPendingChanges: Boolean(offer.approvedVersion && offer.approvedVersion !== offer.currentVersion),
+    // ce văd vânzătorii acum (null = nimic)
+    approved: offer.approvedVersion && offer.approvedVersion !== offer.currentVersion ? serializeVersion(approved) : null,
+    publicState: offerPublicState(offer),
     updatedAt: offer.updatedAt || offer.createdAt,
   };
 }
@@ -485,9 +549,8 @@ export async function listOffersFor(db, profileId) {
   const offers = await db.creatorOffer.findMany({ where: { profileId }, orderBy: { createdAt: "asc" } });
   if (!offers.length) return [];
   const versions = await db.creatorOfferVersion.findMany({ where: { offerId: { in: offers.map((o) => o.id) } } });
-  return offers.map((offer) =>
-    serializeOffer(offer, versions.find((v) => v.offerId === offer.id && v.version === offer.currentVersion))
-  );
+  const find = (offerId, n) => (n ? versions.find((v) => v.offerId === offerId && v.version === n) : null);
+  return offers.map((offer) => serializeOffer(offer, find(offer.id, offer.currentVersion), find(offer.id, offer.approvedVersion)));
 }
 
 export async function listOffers({ userId, db = prisma }) {
@@ -501,7 +564,20 @@ function assertOffersAllowed(profile) {
   if (profile.status === "REJECTED") throw new CreatorError(409, "profile_rejected", "Profilul a fost respins.");
 }
 
-export async function createOffer({ userId, body, db = prisma }) {
+// evenimentul de audit „ofertă trimisă spre verificare” (fără email)
+const offerSubmittedEvent = (tx, { profileId, offer, version, title, userId, resubmission }) =>
+  tx.creatorProfileEvent.create({
+    data: {
+      profileId,
+      type: "OFFER_SUBMITTED",
+      actorUserId: userId,
+      actorRole: "INFLUENCER",
+      after: { offerId: offer.id, version, title, resubmission: Boolean(resubmission) },
+      emailStatus: "NONE",
+    },
+  });
+
+export async function createOffer({ userId, body, db = prisma, now = new Date() }) {
   const { influencer } = await loadInfluencerAccount(db, userId);
   const profile = await requireProfile(db, influencer.id);
   assertOffersAllowed(profile);
@@ -510,37 +586,59 @@ export async function createOffer({ userId, body, db = prisma }) {
   const offer = await db.$transaction(async (tx) => {
     const count = await tx.creatorOffer.count({ where: { profileId: profile.id } });
     if (count >= CREATOR_LIMITS.offersMax) throw new CreatorError(409, "offers_full", `Poți avea maximum ${CREATOR_LIMITS.offersMax} oferte.`);
-    const created = await tx.creatorOffer.create({ data: { profileId: profile.id, currentVersion: 1, isActive: true } });
+    const created = await tx.creatorOffer.create({
+      data: { profileId: profile.id, currentVersion: 1, isActive: true, reviewStatus: "PENDING", submittedAt: now, approvedVersion: null },
+    });
     await tx.creatorOfferVersion.create({ data: { offerId: created.id, version: 1, ...content, contentHash, createdByUserId: userId } });
-    return created;
+    const event = await offerSubmittedEvent(tx, { profileId: profile.id, offer: created, version: 1, title: content.title, userId, resubmission: false });
+    return { created, event };
   }, TX);
-  return (await listOffersFor(db, profile.id)).find((o) => o.id === offer.id);
+  await notifyAdminsOfferSubmitted(db, { profile, title: content.title, event: offer.event });
+  return (await listOffersFor(db, profile.id)).find((o) => o.id === offer.created.id);
 }
 
 /*
  * Editare = versiune NOUĂ (cea veche rămâne neschimbată pentru colaborările
- * care o referă). Fără modificări reale => nicio versiune nouă.
+ * care o referă), trimisă automat spre verificare; versiunea aprobată rămâne
+ * publică până la noua decizie. Fără modificări reale => nicio versiune nouă.
+ * Revenirea exact la conținutul aprobat => versiunea e deja aprobată (fără reverificare).
  * expectedVersion protejează de editări simultane.
  */
-export async function updateOffer({ userId, offerId, body, db = prisma }) {
+export async function updateOffer({ userId, offerId, body, db = prisma, now = new Date() }) {
   const { influencer } = await loadInfluencerAccount(db, userId);
   const profile = await requireProfile(db, influencer.id);
   assertOffersAllowed(profile);
   const { contentHash, ...content } = validateOffer(body);
 
-  await db.$transaction(async (tx) => {
+  const submitted = await db.$transaction(async (tx) => {
     const offer = await tx.creatorOffer.findFirst({ where: { id: String(offerId), profileId: profile.id } });
     if (!offer) throw new CreatorError(404, "offer_not_found", "Oferta nu există.");
+    if (offer.disabledByAdminAt) throw new CreatorError(409, "offer_disabled_by_admin", "Oferta a fost dezactivată de echipa Artfest și nu mai poate fi modificată.");
     if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== offer.currentVersion) {
       throw new CreatorError(409, "version_conflict", "Oferta a fost modificată între timp. Reîncarcă pagina.");
     }
     const current = await tx.creatorOfferVersion.findUnique({ where: { offerId_version: { offerId: offer.id, version: offer.currentVersion } } });
-    if (current?.contentHash === contentHash) return;
+    if (current?.contentHash === contentHash) return null;
+
+    const approved = offer.approvedVersion
+      ? await tx.creatorOfferVersion.findUnique({ where: { offerId_version: { offerId: offer.id, version: offer.approvedVersion } } })
+      : null;
+    const backToApproved = Boolean(approved && approved.contentHash === contentHash);
+
     const next = offer.currentVersion + 1;
-    const bumped = await tx.creatorOffer.updateMany({ where: { id: offer.id, currentVersion: offer.currentVersion }, data: { currentVersion: next } });
+    const review = backToApproved
+      ? { reviewStatus: "APPROVED", approvedVersion: next, reviewMessage: null }
+      : { reviewStatus: "PENDING", submittedAt: now, reviewMessage: null };
+    const bumped = await tx.creatorOffer.updateMany({
+      where: { id: offer.id, currentVersion: offer.currentVersion },
+      data: { currentVersion: next, ...review },
+    });
     if (bumped.count !== 1) throw new CreatorError(409, "version_conflict", "Oferta a fost modificată între timp. Reîncarcă pagina.");
     await tx.creatorOfferVersion.create({ data: { offerId: offer.id, version: next, ...content, contentHash, createdByUserId: userId } });
+    if (backToApproved) return null;
+    return offerSubmittedEvent(tx, { profileId: profile.id, offer, version: next, title: content.title, userId, resubmission: Boolean(offer.approvedVersion) });
   }, TX);
+  if (submitted) await notifyAdminsOfferSubmitted(db, { profile, title: content.title, event: submitted });
   return (await listOffersFor(db, profile.id)).find((o) => o.id === String(offerId));
 }
 
@@ -555,6 +653,121 @@ export async function setOfferActive({ userId, offerId, active, db = prisma }) {
   }
   await db.creatorOffer.updateMany({ where: { id: offer.id, profileId: profile.id }, data: { isActive: Boolean(active) } });
   return (await listOffersFor(db, profile.id)).find((o) => o.id === offer.id);
+}
+
+// notificare în aplicație pentru admini (fără email, ca la profil); eșecul nu blochează salvarea ofertei
+async function notifyAdminsOfferSubmitted(db, { profile, title, event }) {
+  try {
+    const { createUserNotification } = await import("../notifications.js");
+    const admins = await db.user.findMany({ where: { role: "ADMIN", status: "ACTIVE" }, select: { id: true }, take: 50 });
+    await Promise.all(
+      admins.map((admin) =>
+        createUserNotification(admin.id, {
+          dedupeKey: `creator_offer_submitted:${event.id}:${admin.id}`,
+          type: "system",
+          title: "Ofertă Artfest Creators de verificat",
+          body: `${profile.displayName || "Un influencer"} a trimis oferta „${String(title || "").slice(0, 120)}” spre verificare.`,
+          link: CREATOR_PATHS.admin(profile.id),
+          meta: { kind: "creator_offer_submitted", profileId: profile.id },
+        }).catch(() => null)
+      )
+    );
+  } catch (error) {
+    console.error("[creators] notificare admin ofertă:", error?.message || error);
+  }
+}
+
+/* ===================== Admin: moderarea ofertelor ===================== */
+
+const OFFER_MODERATION = {
+  approve: { event: "OFFER_APPROVED", allowed: "canApprove" },
+  request_changes: { event: "OFFER_CHANGES_REQUESTED", allowed: "canRequestChanges", reasonRequired: true },
+  reject: { event: "OFFER_REJECTED", allowed: "canReject", reasonRequired: true },
+};
+
+export async function adminModerateOffer({ profileId, offerId, action, adminId, reason = null, expectedVersion, db = prisma, now = new Date() }) {
+  const rule = OFFER_MODERATION[action];
+  if (!rule) throw new CreatorError(400, "invalid_action", "Acțiune invalidă.");
+  const message = validateReason(reason, { required: Boolean(rule.reasonRequired) });
+  const seen = Number.parseInt(String(expectedVersion ?? ""), 10);
+  if (!Number.isInteger(seen) || seen < 1) throw new CreatorError(400, "expected_version_required", "Reîncarcă pagina și verifică din nou oferta.");
+
+  const event = await db.$transaction(async (tx) => {
+    const offer = await tx.creatorOffer.findFirst({ where: { id: String(offerId), profileId: String(profileId) } });
+    if (!offer) throw new CreatorError(404, "offer_not_found", "Oferta nu există.");
+    if (!offerAdminActions(offer)[rule.allowed]) {
+      throw new CreatorError(409, "invalid_transition", "Statusul ofertei nu permite această acțiune.", { currentStatus: offer.reviewStatus });
+    }
+    if (offer.currentVersion !== seen) {
+      throw new CreatorError(409, "version_conflict", "Influencerul a trimis între timp o versiune nouă. Reîncarcă pagina.");
+    }
+    const version = await tx.creatorOfferVersion.findUnique({ where: { offerId_version: { offerId: offer.id, version: offer.currentVersion } } });
+    const review = { reviewedAt: now, reviewedById: adminId };
+    const data =
+      action === "approve"
+        ? { ...review, reviewStatus: "APPROVED", approvedVersion: offer.currentVersion, approvedAt: now, reviewMessage: null }
+        : { ...review, reviewStatus: action === "reject" ? "REJECTED" : "CHANGES_REQUESTED", reviewMessage: message };
+    const updated = await tx.creatorOffer.updateMany({
+      where: { id: offer.id, currentVersion: seen, reviewStatus: "PENDING", disabledByAdminAt: null },
+      data,
+    });
+    if (updated.count !== 1) throw new CreatorError(409, "version_conflict", "Oferta a fost modificată între timp. Reîncarcă pagina.");
+    return tx.creatorProfileEvent.create({
+      data: {
+        profileId: offer.profileId,
+        type: rule.event,
+        actorUserId: adminId,
+        actorRole: "ADMIN",
+        reason: message,
+        before: { offerId: offer.id, reviewStatus: offer.reviewStatus, approvedVersion: offer.approvedVersion ?? null },
+        after: { offerId: offer.id, version: seen, title: version?.title || "", reviewStatus: data.reviewStatus },
+        emailStatus: "PENDING",
+      },
+    });
+  }, TX);
+
+  await deliverProfileEventNotification({ eventId: event.id, db });
+  return adminGetProfile({ id: profileId, db });
+}
+
+/** Coada Adminului: ofertele care așteaptă o decizie (doar cele nedezactivate). */
+export async function adminListOfferQueue({ page = 1, pageSize = 25, db = prisma } = {}) {
+  const where = { reviewStatus: "PENDING", disabledByAdminAt: null };
+  const size = Math.min(Math.max(Number(pageSize) || 25, 1), 100);
+  const current = Math.max(Number(page) || 1, 1);
+  const [rows, total] = await Promise.all([
+    db.creatorOffer.findMany({ where, orderBy: { submittedAt: "asc" }, skip: (current - 1) * size, take: size }),
+    db.creatorOffer.count({ where }),
+  ]);
+  const profiles = rows.length
+    ? await db.creatorProfile.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.profileId))] } }, select: { id: true, displayName: true, slug: true, avatarUrl: true } })
+    : [];
+  const versions = rows.length ? await db.creatorOfferVersion.findMany({ where: { offerId: { in: rows.map((r) => r.id) } } }) : [];
+  return {
+    items: rows.map((o) => {
+      const p = profiles.find((x) => x.id === o.profileId);
+      const v = versions.find((x) => x.offerId === o.id && x.version === o.currentVersion);
+      return {
+        offerId: o.id,
+        profileId: o.profileId,
+        profileName: p?.displayName || "Fără nume",
+        profileSlug: p?.slug || null,
+        avatarUrl: p?.avatarUrl || null,
+        title: v?.title || "",
+        version: o.currentVersion,
+        isUpdate: Boolean(o.approvedVersion),
+        isActive: o.isActive,
+        submittedAt: o.submittedAt || o.updatedAt,
+      };
+    }),
+    total,
+    page: current,
+    pageSize: size,
+  };
+}
+
+export async function adminPendingOffersCount({ db = prisma } = {}) {
+  return db.creatorOffer.count({ where: { reviewStatus: "PENDING", disabledByAdminAt: null } });
 }
 
 /* ===================== Admin: listă + detaliu ===================== */
@@ -614,6 +827,7 @@ export async function adminGetProfile({ id, db = prisma }) {
     db.creatorProfileEvent.findMany({ where: { profileId: profile.id }, orderBy: { createdAt: "asc" } }),
     db.influencerProfile.findUnique({ where: { id: profile.influencerId }, select: { id: true, userId: true, displayName: true, status: true, anonymizedAt: true, createdAt: true } }),
   ]);
+  const fullOffers = await db.creatorOffer.findMany({ where: { profileId: profile.id } });
   const user = influencer?.userId
     ? await db.user.findUnique({ where: { id: influencer.userId }, select: { id: true, email: true, firstName: true, lastName: true } })
     : null;
@@ -635,13 +849,15 @@ export async function adminGetProfile({ id, db = prisma }) {
       name: [user?.firstName, user?.lastName].filter(Boolean).join(" ") || influencer?.displayName || null,
       influencerSince: influencer?.createdAt || null,
     },
-    offers,
+    offers: offers.map((o) => ({ ...o, actions: offerAdminActions(fullOffers.find((f) => f.id === o.id) || {}) })),
     events: events.map((e) => ({
       id: e.id,
       type: e.type,
       actorRole: e.actorRole,
       actorUserId: e.actorUserId,
       reason: e.reason || null,
+      // evenimentele de ofertă: titlul + versiunea (pentru istoricul din Admin)
+      offer: e.after && typeof e.after === "object" && e.after.offerId ? { id: e.after.offerId, version: e.after.version ?? null, title: e.after.title || null } : null,
       emailStatus: e.emailStatus,
       createdAt: e.createdAt,
     })),
@@ -763,7 +979,12 @@ const NOTIFY_KIND = {
   CHANGES_REQUESTED: "changes_requested",
   REJECTED: "rejected",
   SUSPENDED: "suspended",
+  OFFER_APPROVED: "offer_approved",
+  OFFER_CHANGES_REQUESTED: "offer_changes_requested",
+  OFFER_REJECTED: "offer_rejected",
 };
+
+const isOfferKind = (kind) => String(kind).startsWith("offer_");
 
 export const CREATOR_STATUS_COPY = Object.freeze({
   approved: {
@@ -781,6 +1002,18 @@ export const CREATOR_STATUS_COPY = Object.freeze({
   suspended: {
     title: "Profilul tău Artfest Creators a fost suspendat",
     body: "Profilul tău nu mai este vizibil momentan. Pentru detalii, contactează echipa Artfest.",
+  },
+  offer_approved: {
+    title: "Oferta ta Artfest Creators a fost aprobată",
+    body: "Echipa Artfest a aprobat oferta. Vânzătorii o văd acum în profilul tău (dacă oferta e activă).",
+  },
+  offer_changes_requested: {
+    title: "Oferta ta Artfest Creators are nevoie de modificări",
+    body: "Echipa Artfest îți cere câteva modificări la ofertă. Dacă exista o versiune aprobată, ea rămâne vizibilă până la noua aprobare.",
+  },
+  offer_rejected: {
+    title: "Oferta ta Artfest Creators nu a fost aprobată",
+    body: "Echipa Artfest a analizat oferta și nu a putut-o aproba. Oferta nu apare vânzătorilor.",
   },
 });
 
@@ -808,6 +1041,9 @@ export async function deliverProfileEventNotification({ eventId, db = prisma, ma
     : null;
   const copy = CREATOR_STATUS_COPY[kind];
   const key = `creator_profile_event:${event.id}`;
+  const offerInfo = isOfferKind(kind) && event.after && typeof event.after === "object" ? event.after : null;
+  const offerTitle = offerInfo?.title ? `Oferta: „${String(offerInfo.title).slice(0, 120)}”. ` : "";
+  const link = offerInfo ? CREATOR_PATHS.offers : CREATOR_PATHS.home;
 
   if (user?.id) {
     const { createUserNotification } = await import("../notifications.js");
@@ -815,9 +1051,11 @@ export async function deliverProfileEventNotification({ eventId, db = prisma, ma
       dedupeKey: key,
       type: "system",
       title: copy.title,
-      body: event.reason ? `${copy.body} Mesajul echipei: ${event.reason}` : copy.body,
-      link: CREATOR_PATHS.home,
-      meta: { kind: `creator_profile_${kind}`, profileId: event.profileId },
+      body: `${offerTitle}${copy.body}${event.reason ? ` Mesajul echipei: ${event.reason}` : ""}`,
+      link,
+      meta: offerInfo
+        ? { kind: `creator_${kind}`, profileId: event.profileId, offerId: offerInfo.offerId || null }
+        : { kind: `creator_profile_${kind}`, profileId: event.profileId },
     }).catch((error) => console.error("[creators] notificare in-app:", error?.message || error));
   }
 
@@ -836,7 +1074,8 @@ export async function deliverProfileEventNotification({ eventId, db = prisma, ma
       kind,
       displayName: profile?.displayName || user.firstName || "",
       message: event.reason || null,
-      path: CREATOR_PATHS.home,
+      offerTitle: offerInfo?.title || null,
+      path: link,
     });
     await db.creatorProfileEvent.updateMany({ where: { id: event.id }, data: { emailStatus: "SENT", emailSentAt: new Date(), emailError: null } });
     return { status: "SENT" };

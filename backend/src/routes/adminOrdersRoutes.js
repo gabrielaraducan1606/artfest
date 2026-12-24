@@ -24,9 +24,12 @@ import {
 import {
   restoreStockFromItems,
 } from "../services/stockRestore.js";
+import { notifyGuestOrderCancelled } from "../services/orderMessaging.js";
 import {
   refundCardOrderFully,
+  refundCardReturns,
 } from "../services/orderRefundService.js";
+import { loadRefundTotal, PartialRefundError, recordReturnRefunds } from "../services/refundLedger.js";
 import {
   expirePendingDepositsForOrder,
 } from "../services/depositInvalidation.js";
@@ -36,6 +39,8 @@ import {
   releaseOrderDiscountCodes,
 } from "../services/cardPaymentExpiry.js";
 import { findOrderCancelAwbBlock } from "../couriers/awb/activeAwbGuard.js";
+import { LOCK_TX, lockOrder } from "../services/orderFinance.js";
+import { listOrderFinanceIssues, loadOrderFinance } from "../services/orderFinanceView.js";
 import { ensureShipmentSaleLedgers } from "../services/shipmentSaleLedger.js";
 import { SHIPMENT_FINAL_STATUSES } from "../services/shipmentStatusGuard.js";
 import { computeVendorOrderPaymentState } from "../services/vendorOrderPaymentState.js";
@@ -50,10 +55,6 @@ router.use(
 
 const normalizeText = (value = "") =>
   String(value || "").trim();
-
-const isPostgres =
-  (process.env.DATABASE_URL || "").startsWith("postgres://") ||
-  (process.env.DATABASE_URL || "").startsWith("postgresql://");
 
 function round2(value) {
   return Number.parseFloat(Number(value || 0).toFixed(2));
@@ -79,27 +80,7 @@ async function buildShipmentFinancialsForAdmin(shipment) {
     let vendorFinancials;
 
     if (confirmedSale) {
-      let confirmedRefund = null;
-
-      if (isPostgres) {
-        confirmedRefund = await prisma.vendorEarningEntry.findFirst({
-          where: {
-            vendorId: shipment.vendorId,
-            type: "REFUND",
-            meta: { path: ["refShipmentId"], equals: shipment.id },
-          },
-        });
-      } else {
-        const lastRefunds = await prisma.vendorEarningEntry.findMany({
-          where: { vendorId: shipment.vendorId, type: "REFUND" },
-          orderBy: { createdAt: "desc" },
-          take: 50,
-        });
-
-        confirmedRefund =
-          lastRefunds.find((r) => r?.meta?.refShipmentId === shipment.id) ||
-          null;
-      }
+      const confirmedRefund = await loadRefundTotal(prisma.vendorEarningEntry, confirmedSale, shipment.id);
 
       vendorFinancials = {
         itemsNet: round2(
@@ -132,7 +113,8 @@ async function buildShipmentFinancialsForAdmin(shipment) {
         commissionAmount: confirmedSale.meta?.commissionAmount ?? null,
         platformSubsidyAmount:
           confirmedSale.meta?.platformSubsidyAmount ?? null,
-        isReversed: Boolean(confirmedRefund),
+        isReversed: Boolean(confirmedRefund?.isFull),
+        isPartiallyRefunded: Boolean(confirmedRefund) && !confirmedRefund.isFull,
         isSnapshot: true,
         vendorCollectionReferralBase:
           confirmedSale.meta?.vendorCollectionReferralBase ?? null,
@@ -795,6 +777,9 @@ router.post(
 
       await prisma.$transaction(
         async (tx) => {
+          // pe rând cu transferul din webhook și cu rambursarea
+          await lockOrder(tx, order.id);
+
           /*
            * Schimbăm numai shipment-urile
            * care încă sunt PENDING.
@@ -896,7 +881,8 @@ router.post(
               },
             });
           }
-        }
+        },
+        LOCK_TX
       );
 
       /*
@@ -926,8 +912,23 @@ router.post(
        * sesiune necunoscută rămâne acoperită de webhook (rambursare).
        */
 
+      // comandă fără cont: clientul e anunțat prin email (o singură dată; eșecul nu afectează anularea)
+      const customerReason = normalizeText(req.body?.reason);
+      await notifyGuestOrderCancelled({
+        orderId: order.id,
+        cancelReason: customerReason ? "other" : null,
+        cancelReasonNote: customerReason || null,
+      });
+
+      // anularea NU înseamnă rambursare: banii se returnează doar prin butonul de rambursare
+      const refundRequired = Boolean(order.stripeChargeId);
+
       return res.json({
         ok: true,
+        refundRequired,
+        ...(refundRequired
+          ? { message: "Comanda a fost anulată, dar plata cu cardul NU a fost rambursată. Folosește „Rambursează plata”." }
+          : {}),
       });
     } catch (error) {
       console.error(
@@ -1485,6 +1486,31 @@ router.get("/withdrawals", async (req, res) => {
       error: "withdrawals_list_failed",
       message: "Lista de cereri de retragere nu a putut fi încărcată.",
     });
+  }
+});
+
+/* ----------------------------------------------------
+   Situația financiară CARD (doar citire)
+
+   GET /api/admin/orders/finance-issues - plăți neprelucrate complet
+   GET /api/admin/orders/:id/finance    - sumele reale din Stripe
+----------------------------------------------------- */
+router.get("/orders/finance-issues", async (_req, res) => {
+  try {
+    return res.json(await listOrderFinanceIssues({ prisma }));
+  } catch (error) {
+    console.error("ADMIN /orders/finance-issues error", error);
+    return res.status(500).json({ error: "finance_issues_failed", message: "Lista plăților neprelucrate nu a putut fi încărcată." });
+  }
+});
+
+router.get("/orders/:id/finance", async (req, res) => {
+  try {
+    const finance = await loadOrderFinance({ prisma, stripe, orderId: normalizeText(req.params.id) });
+    return finance ? res.json(finance) : res.status(404).json({ error: "not_found", message: "Comanda nu are plată cu cardul." });
+  } catch (error) {
+    console.error("ADMIN /orders/:id/finance error", error);
+    return res.status(500).json({ error: "order_finance_failed", message: "Situația plății nu a putut fi încărcată." });
   }
 });
 
@@ -2392,17 +2418,7 @@ router.post(
     message:
       "Nu am putut recupera suma de la vendor în Stripe. Rambursarea clientului NU a fost efectuată. Verifică soldul contului Stripe Connect al vendorului.",
   });
-} {
-        return res
-          .status(409)
-          .json({
-            error:
-              "stripe_reversal_failed",
-
-            message:
-              "Nu am putut recupera suma de la vendor în Stripe. Rambursarea clientului NU a fost efectuată. Verifică soldul contului Stripe Connect al vendorului.",
-          });
-      }
+}
 
       return res
         .status(500)
@@ -2419,7 +2435,7 @@ router.post(
 );
 
 /* ----------------------------------------------------
-   Retururi INTEGRALE (fără refund parțial)
+   Retururi: integrale și parțiale
 
    Eligibilitatea e recalculată pe server din ReturnRequest + ledger
    (evaluateReturnRefunds) - butoanele din UI sunt doar o oglindă.
@@ -2475,7 +2491,7 @@ router.post(
           reason: evaluation.cardFullRefund.reason,
           message:
             evaluation.cardFullRefund.reason === "return_not_full_order"
-              ? "Returul nu acoperă întreaga comandă (toate coletele, toate produsele, primite de vânzător). Refundul parțial nu este disponibil."
+              ? "Returul nu acoperă întreaga comandă (toate coletele, toate produsele, primite de vânzător). Folosește rambursarea parțială, pe colet."
               : "Comanda nu este eligibilă pentru refund integral din retur.",
         });
       }
@@ -2514,10 +2530,59 @@ router.post(
 );
 
 /*
+   POST /api/admin/orders/:id/return-partial-refund  { shipmentId }
+
+   CARD: rambursează clientului doar produsele returnate și primite din
+   acest colet și corectează comisionul doar pentru ele.
+*/
+router.post("/orders/:id/return-partial-refund", async (req, res) => {
+  const orderId = normalizeText(req.params.id);
+  const shipmentId = normalizeText(req.body?.shipmentId);
+
+  try {
+    const { order, evaluation } = await loadOrderForReturnRefund(orderId);
+    if (!order) {
+      return res.status(404).json({ error: "order_not_found", message: "Comanda nu a fost găsită." });
+    }
+
+    const correction = evaluation.cardPartialRefunds.find((c) => c.shipmentId === shipmentId);
+    if (!correction?.eligible) {
+      return res.status(409).json({
+        error: "partial_refund_not_eligible",
+        reason: correction?.reason || "not_card_return_shipment",
+        message: "Nu există produse returnate, primite de vânzător și nerambursate pentru acest colet.",
+      });
+    }
+
+    const result = await refundCardReturns({
+      order,
+      shipmentId,
+      actor: req.user?.email || req.user?.id || req.user?.sub || "admin",
+      prisma,
+      stripe,
+    });
+    return res.status(result.status).json(result.body);
+  } catch (error) {
+    if (error instanceof PartialRefundError) {
+      return res.status(409).json({ error: error.code, reason: error.code, message: error.message });
+    }
+    console.error("ADMIN /orders/:id/return-partial-refund error", error);
+    if (error?.code === "balance_insufficient") {
+      return res.status(409).json({
+        error: "stripe_reversal_failed",
+        message: "Nu am putut recupera suma de la vânzător în Stripe. Clientul NU a fost rambursat pentru acest retur.",
+      });
+    }
+    return res.status(500).json({ error: "admin_partial_refund_failed", message: "Rambursarea nu a putut fi procesată. Poți încerca din nou: ce s-a făcut deja nu se repetă." });
+  }
+});
+
+/*
    POST /api/admin/orders/:id/return-cod-correction  { shipmentId }
 
-   COD: corecție INTEGRALĂ de comision pe UN colet, DOAR dacă retururile
-   primite acoperă tot coletul. Aceiași pași ca PATCH
+   COD: corecția comisionului pe UN colet - doar pentru produsele returnate
+   sau integrală, dacă retururile primite acoperă tot coletul. Integrală:
+   aceiași pași ca PATCH
    /api/admin/pickups/:id/returned (status RETURNED + REFUND vendor /
    influencer / referral, helper-e existente, idempotente). Fără Stripe:
    banii către client îi rambursează vânzătorul, în afara platformei.
@@ -2554,15 +2619,29 @@ router.post(
           error: "cod_correction_not_eligible",
           reason: correction?.reason || "not_cod_return_shipment",
           message:
-            correction?.reason === "return_not_full_shipment"
-              ? "Returul nu acoperă întreg coletul (toate produsele, primite de vânzător). Corecția parțială nu este disponibilă."
+            correction?.reason === "return_not_received"
+              ? "Produsele returnate nu au fost încă primite de vânzător."
               : correction?.reason === "already_corrected"
               ? "Comisionul acestui colet a fost deja corectat."
-              : "Coletul nu este eligibil pentru corecția integrală de comision.",
+              : "Coletul nu este eligibil pentru corecția de comision.",
         });
       }
 
       const shipment = order.shipments.find((s) => s.id === shipmentId);
+
+      if (correction.isPartial) {
+        const { created } = await prisma.$transaction((tx) => recordReturnRefunds(tx, { shipmentId }));
+
+        return res.json({
+          ok: true,
+          type: "COD_PARTIAL_COMMISSION_CORRECTION",
+          shipmentId,
+          vendor: shipment?.vendor || null,
+          refundEntryIds: created.map((e) => e.id),
+          message:
+            "Comisionul a fost corectat doar pentru produsele returnate. Rambursarea banilor către client rămâne în grija vânzătorului (plată ramburs).",
+        });
+      }
 
       const updated = await prisma.$transaction(async (tx) => {
         const current = await tx.shipment.findUnique({
@@ -2602,6 +2681,13 @@ router.post(
           "Comisionul coletului a fost corectat integral în ledger. Rambursarea banilor către client rămâne în grija vânzătorului (plată ramburs).",
       });
     } catch (error) {
+      if (error instanceof PartialRefundError) {
+        return res.status(409).json({ error: error.code, reason: error.code, message: error.message });
+      }
+      // două cereri simultane: cealaltă a scris deja corecția (id unic per retur)
+      if (error?.code === "P2002") {
+        return res.status(409).json({ error: "already_corrected", reason: "already_corrected", message: "Comisionul a fost deja corectat." });
+      }
       console.error("ADMIN /orders/:id/return-cod-correction error", error);
 
       return res.status(500).json({

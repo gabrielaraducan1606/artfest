@@ -3,7 +3,8 @@
 // Admin → Marketing → Influenceri: o singură secțiune, cu subtaburi (?sub=):
 //   affiliate (implicit) - programul de afiliere existent (AdminInfluencersTab, neschimbat);
 //   creators             - profilurile Artfest Creators: listă, statusuri, moderare
-//                          (AdminCreatorsTab, reutilizat ca atare; oferte moderate din profil).
+//                          (AdminCreatorsTab, reutilizat ca atare; oferte moderate din profil);
+//   collabs              - colaborările Creators (etapa 2a): vizualizare + anulare cu motiv.
 // Contorul „în verificare” = numărul real de profiluri PENDING (GET /api/admin/creators/
 // pending-count), actualizat la evenimentul `artfest:creators-pending` (listă reîncărcată /
 // decizie de moderare).
@@ -17,10 +18,12 @@ import AdminInfluencersTab from "./AdminInfluencersTab.jsx";
 import { CREATORS_PENDING_EVENT, refreshCreatorsPending } from "./creatorsPending.js";
 
 const AdminCreatorsTab = lazy(() => import("./AdminCreatorsTab.jsx"));
+const AdminCreatorCollabsTab = lazy(() => import("./AdminCreatorCollabsTab.jsx"));
 
 const SUBTABS = [
   { id: "affiliate", label: "Program afiliere" },
   { id: "creators", label: "Profiluri Creators" },
+  { id: "collabs", label: "Colaborări Creators" },
 ];
 
 function cx(...xs) {
@@ -77,6 +80,11 @@ export default function AdminInfluencersHub() {
       {sub === "creators" && (
         <Suspense fallback={<p>Se încarcă…</p>}>
           <AdminCreatorsTab />
+        </Suspense>
+      )}
+      {sub === "collabs" && (
+        <Suspense fallback={<p>Se încarcă…</p>}>
+          <AdminCreatorCollabsTab />
         </Suspense>
       )}
     </div>

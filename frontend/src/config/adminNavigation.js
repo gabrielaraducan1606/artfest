@@ -49,6 +49,12 @@ export const ADMIN_NAV_SECTIONS = [
     icon: "Users",
     items: [
       { label: "Abonamente", to: "/admin/vendor-plans", icon: "CreditCard" },
+      // abonații Pro/Business reali (plăți, domenii, discuții) - separat de configurarea planurilor
+      { label: "Abonamente furnizori", to: "/admin/vendor-subscriptions", icon: "Crown" },
+      { label: "Întâlniri și programări", to: "/admin/meetings", icon: "CalendarDays" },
+      { label: "Administrare domenii", to: "/admin/domains", icon: "Store" },
+      // ce magazine apar în marketplace (eligibil / exclusiv independent / în evaluare)
+      { label: "Marketplace și magazine", to: "/admin/marketplace", icon: "Store" },
       { label: "Colete", to: "/admin/pickups", icon: "Package" },
       // starea integrărilor de curierat (Sameday + ulterior alți curieri)
       { label: "Curieri", to: "/admin/couriers", icon: "Truck" },
@@ -74,6 +80,8 @@ export const ADMIN_NAV_SECTIONS = [
     items: [
       { label: "Mentenanță", to: "/admin/maintenance", icon: "Wrench" },
       { label: "Incidente", to: "/admin/incidents", icon: "AlertTriangle" },
+      // costuri AI estimate, protecții, configurarea AI (AdminAiUsagePage)
+      { label: "Consum AI", to: "/admin/ai-usage", icon: "Sparkles" },
     ],
   },
   {

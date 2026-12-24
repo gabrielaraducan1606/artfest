@@ -1,4 +1,5 @@
 // src/routes/shareRoutes.js
+import { isMarketplaceEligibleStatus } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 
@@ -13,7 +14,8 @@ router.get("/:slug", async (req, res) => {
     where: { slug },
     include: { service: { include: { vendor: true, type: true } } },
   });
-  if (!profile || profile?.service?.type?.code !== "products") {
+  // magazin exclusiv independent / în evaluare: fără pagină de distribuire pe artfest.ro
+  if (!profile || profile?.service?.type?.code !== "products" || !isMarketplaceEligibleStatus(profile.service)) {
     return res.status(404).send("Not found");
   }
   const shopName = profile.displayName || profile.service?.vendor?.displayName || "Magazin";

@@ -598,7 +598,7 @@ export async function inventorySummaryByRegistration(db, registrationIds) {
     by: ["registrationId", "status"],
     where: { registrationId: { in: registrationIds }, status: { not: "CANCELLED" } },
     _count: { _all: true },
-    _sum: { declaredQty: true },
+    _sum: { declaredQty: true, receivedQty: true },
   });
   for (const g of groups) {
     const s = map.get(g.registrationId) || { ...EMPTY_INVENTORY_SUMMARY };
@@ -614,7 +614,8 @@ export async function inventorySummaryByRegistration(db, registrationIds) {
     if (ACTIVE_INVENTORY.includes(g.status)) s.activeLines += lines;
     if (g.status === "RECEIVED") {
       s.receivedLines += lines;
-      s.receivedQty += qty;
+      // bucățile primite efectiv (după recepția parțială / corecții), nu cele declarate
+      s.receivedQty += g._sum?.receivedQty ?? 0;
     }
     map.set(g.registrationId, s);
   }

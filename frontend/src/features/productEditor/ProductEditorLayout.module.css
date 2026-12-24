@@ -1,0 +1,423 @@
+/* Editorul de produs comun (furnizor + Admin): două coloane pe ecran lat, una pe telefon.
+   Doar token-urile globale (styles/variables.css): light / dark vin automat. */
+
+.shell {
+  container-type: inline-size;
+  width: 100%;
+}
+
+.layout {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+}
+
+.main,
+.aside {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* 65% / 35%: doar când e loc pentru ambele coloane (fereastra, nu ecranul) */
+@container (min-width: 880px) {
+  .layout {
+    grid-template-columns: minmax(0, 65fr) minmax(300px, 35fr);
+    gap: 18px;
+  }
+
+  .aside {
+    position: sticky;
+    top: 0;
+    max-height: calc(100dvh - 120px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-bottom: 4px;
+  }
+}
+
+/* ---------- card ---------- */
+
+.card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--surface, var(--color-bg));
+  scroll-margin-top: 12px;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cardTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.cardIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.cardMeta {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+/* ---------- secțiune extensibilă ---------- */
+
+.fold {
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--surface, var(--color-bg));
+  scroll-margin-top: 12px;
+}
+
+.fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold > summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--color-muted);
+  transition: transform 0.15s ease;
+}
+
+.fold[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.fold > summary:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  border-radius: 14px;
+}
+
+.foldBody {
+  display: grid;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+
+/* ---------- previzualizare ---------- */
+
+.preview {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.previewImage {
+  width: 92px;
+  height: 92px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--color-border) 45%, transparent);
+}
+
+.previewPlaceholder {
+  composes: previewImage;
+  display: grid;
+  place-items: center;
+  font-size: 1.6rem;
+}
+
+.previewInfo {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.previewTitle {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.previewPrice {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--color-primary);
+}
+
+.previewLine {
+  font-size: 0.84rem;
+  color: var(--color-muted);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--color-muted);
+}
+
+.chipOk {
+  composes: chip;
+  color: #166534;
+  border-color: color-mix(in srgb, #16a34a 40%, var(--color-border));
+}
+
+.chipWarn {
+  composes: chip;
+  color: #92400e;
+  border-color: color-mix(in srgb, #d97706 40%, var(--color-border));
+}
+
+/* ---------- verificare ---------- */
+
+.readyOk {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #16a34a 10%, transparent);
+  color: var(--color-text);
+  font-size: 0.88rem;
+}
+
+.issueGroupTitle {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.issueGroupTitleError {
+  composes: issueGroupTitle;
+  color: var(--color-danger, #b91c1c);
+}
+
+.issueGroupTitleTip {
+  composes: issueGroupTitle;
+  color: var(--color-muted);
+}
+
+.issues {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.issue {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.issueError {
+  composes: issue;
+  background: color-mix(in srgb, var(--color-danger, #b91c1c) 8%, transparent);
+}
+
+.issueTip {
+  composes: issue;
+  background: color-mix(in srgb, var(--color-border) 35%, transparent);
+}
+
+.issueGo {
+  grid-column: 2;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tipFold > summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--color-muted);
+}
+
+.tipFold[open] > summary {
+  margin-bottom: 6px;
+}
+
+/* ---------- bara de acțiuni ---------- */
+
+.bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.barHidden {
+  display: none;
+}
+
+.barStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.barStatusDirty {
+  composes: barStatus;
+  color: #92400e;
+}
+
+.barStatusOk {
+  composes: barStatus;
+  color: #166534;
+}
+
+.barSpacer {
+  flex: 1 1 auto;
+}
+
+.barActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .bar {
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .barActions {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .barActions > * {
+    flex: 1 1 0;
+    min-height: 46px;
+  }
+
+  .barSecondaryOnDesktop {
+    display: none;
+  }
+}
+
+/* ---------- câmp cu acțiune AI ---------- */
+
+.labelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aiBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.aiBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.aiSuggestion {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 5%, transparent);
+  font-size: 0.88rem;
+}
+
+.aiSuggestionActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.muted {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--color-muted);
+}

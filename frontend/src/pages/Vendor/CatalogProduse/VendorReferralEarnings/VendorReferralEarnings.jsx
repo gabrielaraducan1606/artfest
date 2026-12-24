@@ -6,6 +6,9 @@ import {
 } from "react";
 
 import { api } from "../../../../lib/api.js";
+import { OWN_ATTRIBUTION_ENABLED } from "../../../../config/features.js";
+import { ownOrdersRate } from "../../Subscription/commissionTexts.js";
+import { useVendorCommissionRates } from "../../Subscription/useSubscriptionBilling.js";
 
 import styles from "./VendorReferralEarnings.module.css";
 
@@ -88,6 +91,7 @@ function buildReferralLink(referralCode) {
 ========================================================= */
 
 export default function VendorReferralEarnings() {
+  const commissionRates = useVendorCommissionRates();
   const [activeTab, setActiveTab] = useState("overview");
 
   const [loading, setLoading] = useState(true);
@@ -328,13 +332,25 @@ export default function VendorReferralEarnings() {
       <div className={styles.infoBox}>
         <strong>Cum funcționează</strong>
 
-        <p>
-          Pentru produsele tale nu primești bonus de recomandare separat.
-          Dacă o comandă vine prin propriul tău link sau cod, avantajul tău
-          este comisionul Artfest redus la 5% - le vezi mai jos marcate
-          „Vânzare proprie", pentru informare, fără să fie incluse în
-          totalurile de câștig din recomandări.
-        </p>
+        {OWN_ATTRIBUTION_ENABLED ? (
+          <p>
+            Un client venit prin linkul tău rămâne clientul tău 90 de zile, chiar dacă vizitează și
+            alte magazine; perioada se reia când revine prin linkul tău. Pentru produsele tale plătești
+            atunci comisionul pentru comenzi proprii al planului tău. Poți adăuga{" "}
+            {referralCode ? <strong>?ref={referralCode}</strong> : "codul tău"} la finalul linkului oricărui
+            produs sau al magazinului. Un cod de reducere, singur, nu face comanda proprie. Reținerea
+            depinde de acordul clientului pentru „Atribuire recomandări”; fără acord, linkul contează
+            doar în vizita respectivă.
+          </p>
+        ) : (
+          <p>
+            Pentru produsele tale nu primești bonus de recomandare separat.
+            Dacă o comandă vine prin propriul tău link sau cod, comisionul
+            Artfest este {ownOrdersRate(commissionRates)}. Le vezi mai jos marcate
+            „Vânzare proprie", pentru informare, fără să fie incluse în
+            totalurile de câștig din recomandări.
+          </p>
+        )}
 
         <p>
           Pentru produsele altor vendori, poți primi câștig din recomandări,

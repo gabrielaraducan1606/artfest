@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../../../lib/api";
-import { SS_ADMIN_API } from "../../../SecretSanta/secretSanta.js";
+import { SS_ADMIN_API, defaultAdminEditionId, drawAvailability } from "../../../SecretSanta/secretSanta.js";
 import styles from "./AdminSecretSantaTab.module.css";
 import AdminSecretSantaInvite from "./AdminSecretSantaInvite.jsx";
 
@@ -45,7 +45,7 @@ export default function AdminSecretSantaTab() {
       const data = await api(`${SS_ADMIN_API}/editions`);
       const list = data?.editions || [];
       setEditions(list);
-      setSelectedId((prev) => prev || list[0]?.id || "");
+      setSelectedId((prev) => prev || defaultAdminEditionId(list));
       setError("");
     } catch (err) {
       setError(errorText(err, "Nu am putut încărca edițiile."));
@@ -75,7 +75,7 @@ export default function AdminSecretSantaTab() {
             {editions.length ? null : <option value="">Nicio ediție</option>}
             {editions.map((edition) => (
               <option key={edition.id} value={edition.id}>
-                {edition.title} ({edition._count?.participants || 0})
+                {edition.title}{edition.key?.toUpperCase().startsWith("TEST") ? " [TEST]" : ""} – {STATUS_LABEL[edition.status] || edition.status} ({edition._count?.participants || 0})
               </option>
             ))}
           </select>
@@ -200,6 +200,7 @@ function EditionPanel({ editionId, onChanged }) {
   const byId = Object.fromEntries(participants.map((p) => [p.id, p]));
   const shipped = participants.filter((p) => p.giving?.shippedAt).length;
   const emailFailed = participants.filter((p) => p.giving && !p.giving.emailSentAt).length;
+  const draw = drawAvailability({ edition, participantCount: participants.length });
 
   const saveDetails = (event) => {
     event.preventDefault();
@@ -271,8 +272,15 @@ function EditionPanel({ editionId, onChanged }) {
             Închide înscrierile
           </button>
         ) : null}
-        {edition.status === "CLOSED" ? (
-          <button type="button" className={styles.danger} onClick={() => setConfirmKind("draw")} disabled={busy || participants.length < 2}>
+        {draw.showButton ? (
+          <button
+            type="button"
+            className={styles.danger}
+            onClick={() => setConfirmKind("draw")}
+            disabled={busy || !draw.canDraw}
+            aria-describedby={draw.reason ? "ss-draw-reason" : undefined}
+            title={draw.reason || undefined}
+          >
             Realizează extragerea
           </button>
         ) : null}
@@ -297,6 +305,11 @@ function EditionPanel({ editionId, onChanged }) {
           </button>
         ) : null}
       </div>
+      {draw.reason ? (
+        <p id="ss-draw-reason" className={styles.muted} role="note">
+          <strong>Extragerea:</strong> {draw.reason}
+        </p>
+      ) : null}
 
       {confirmKind ? (
         <div className={styles.confirm} role="alertdialog" aria-label="Confirmare">

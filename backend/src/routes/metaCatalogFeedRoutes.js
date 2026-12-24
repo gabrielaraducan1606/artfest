@@ -1,5 +1,6 @@
 // backend/src/server/routes/metaCatalogFeed.js
 
+import { marketplaceServiceWhere } from "../lib/marketplaceVisibility.js";
 import { Router } from "express";
 import { prisma } from "../db.js";
 
@@ -101,13 +102,9 @@ router.get("/meta-product-feed.csv", async (_req, res) => {
           gt: 0,
         },
 
-        service: {
-          isActive: true,
-
-          vendor: {
-            isActive: true,
-          },
-        },
+        // aceeași regulă ca restul marketplace-ului (lib/marketplaceVisibility.js): magazin activ,
+        // publicat (status ACTIVE - lipsea aici), furnizor activ, eligibil marketplace, tip „products”
+        service: { is: marketplaceServiceWhere() },
       },
 
       select: {

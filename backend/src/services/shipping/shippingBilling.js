@@ -112,6 +112,29 @@ export async function recordCarrierCost({ db, shipmentId, carrierCost, at = new 
   });
 }
 
+/**
+ * Costul raportat de Sameday la emiterea AWB-ului (awbCost), DOAR informativ: ShipmentDelivery.carrierCostAwbReported.
+ * Nu atinge carrierCost (estimarea de la plasare), vendorShippingCost (refacturarea), carrierCostFinal (factura)
+ * sau suma plătită de client; nu creează ledger, rețineri sau facturi. Doar expedieri OUTBOUND cu livrare salvată;
+ * un AWB nou (după anulare) înlocuiește valoarea AWB-ului anterior. Valoare lipsă / invalidă -> nimic scris.
+ * @returns {Promise<{ recorded: boolean, reason?: string }>}
+ */
+export async function recordAwbReportedCost({ db, shipmentId, awbCost }) {
+  if (!shipmentId || awbCost === null || awbCost === undefined || awbCost === "") return { recorded: false, reason: "cost_missing" };
+  let cents;
+  try {
+    const raw = typeof awbCost === "number" ? awbCost.toFixed(2) : awbCost;
+    cents = moneyToCents(raw, "Costul AWB");
+  } catch {
+    return { recorded: false, reason: "cost_invalid" };
+  }
+  const { count } = await db.shipmentDelivery.updateMany({
+    where: { shipmentId: String(shipmentId), shipment: { is: { direction: "OUTBOUND" } } },
+    data: { carrierCostAwbReported: centsToMoney(cents) },
+  });
+  return count ? { recorded: true } : { recorded: false, reason: "delivery_not_found" };
+}
+
 /*
  * COSTUL TRANSPORTULUI DE RETUR (Shipment RETURN)
  *

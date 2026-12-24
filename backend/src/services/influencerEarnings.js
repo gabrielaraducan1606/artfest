@@ -18,8 +18,8 @@
 import { prisma } from "../db.js";
 import {
   computeVendorEarningForShipment,
-  getActivePlanForVendor,
 } from "../routes/vendorOrdersRoutes.js";
+import { sumRefundsByShipment } from "./refundLedger.js";
 
 /*
  * Statusuri de shipment care NU mai pot deveni o vânzare
@@ -58,7 +58,7 @@ export async function getInfluencerConfirmedTotals(influencerId) {
    */
   const reversedShipmentIds = new Set(
     allEntries
-      .filter((e) => e.type === "REFUND")
+      .filter((e) => e.type === "REFUND" && !e.meta?.partial)
       .map((e) => e?.meta?.refShipmentId)
       .filter(Boolean)
   );
@@ -198,7 +198,8 @@ export async function getInfluencerEstimatedEarnings(
   {
     db = prisma,
     computeEarning = computeVendorEarningForShipment,
-    getPlan = getActivePlanForVendor,
+    // implicit fiecare comandă își folosește planul ei (snapshot sau data comenzii), nu cel curent
+    getPlan = null,
     concurrency = DEFAULT_ESTIMATE_CONCURRENCY,
   } = {}
 ) {
@@ -280,7 +281,7 @@ export async function getInfluencerEstimatedEarnings(
         const billing =
           billingByVendorId.get(shipment.vendorId) ?? null;
 
-        const plan = await getCachedPlan(shipment.vendorId);
+        const plan = getPlan ? await getCachedPlan(shipment.vendorId) : undefined;
 
         const earning = await computeEarning({
           vendorId: shipment.vendorId,
@@ -290,7 +291,7 @@ export async function getInfluencerEstimatedEarnings(
         });
 
         return (
-          (Number(earning.commissionNet || 0) *
+          (Math.max(0, Number(earning.commissionNet || 0)) *
             commissionBpsSnapshot) /
           10000
         );
@@ -394,11 +395,7 @@ export async function listInfluencerAttributedOrders({
     },
   });
 
-  const refundByShipmentId = new Map(
-    refunds
-      .filter((r) => r?.meta?.refShipmentId)
-      .map((r) => [r.meta.refShipmentId, r])
-  );
+  const refundByShipmentId = sumRefundsByShipment(refunds);
 
   const items = [];
 
@@ -421,7 +418,7 @@ export async function listInfluencerAttributedOrders({
       : null;
 
     let earningStatus = confirmed
-      ? refund
+      ? refund?.isFull
         ? "REVERSED"
         : "CONFIRMED"
       : "PENDING";
@@ -441,7 +438,7 @@ export async function listInfluencerAttributedOrders({
         );
 
         eligibleItemsNet = Number(live.itemsNet || 0);
-        artfestCommissionNet = Number(live.commissionNet || 0);
+        artfestCommissionNet = Math.max(0, Number(live.commissionNet || 0));
         earningNet =
           Math.round(
             ((artfestCommissionNet * bps) / 10000) * 100

@@ -1,4 +1,8 @@
 import { PrismaClient } from "@prisma/client";
+import { assertTestSafeDatabaseUrl } from "./testing/testIsolation.js";
+
+// doar în procesele de test (node --test): nicio conexiune la o bază externă (DEV / producție)
+assertTestSafeDatabaseUrl();
 
 const globalForPrisma = globalThis;
 

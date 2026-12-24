@@ -1,12 +1,15 @@
 import React, { Suspense, lazy } from "react";
 import TabsNav from "./TabsNav.jsx";
 import AboutSection from "./AboutSection";
+import StoreCategoryFilter from "../../../../features/storeCategories/StoreCategoryFilter.jsx";
+import { useStoreCategoryFilter } from "../../../../features/storeCategories/useStoreCategoryFilter.js";
 
 const ReviewsSection = lazy(() => import("./ReviewsSection.jsx"));
 const ProductList = lazy(() => import("./ProductList"));
 
 export default function StoreSections({
   serviceId,
+  storeSlug = "",
   tabs,
   activeTab,
   onJump,
@@ -42,6 +45,9 @@ export default function StoreSections({
   onDeleteUserReview,
   onVendorDeleteReply,
 }) {
+  // categoriile individuale (doar magazine din marketplace cu Pro / Business; altfel nimic afișat)
+  const categoryFilter = useStoreCategoryFilter(storeSlug);
+  const shownProducts = categoryFilter.filtering ? categoryFilter.products || [] : products;
   return (
     <>
       <TabsNav items={tabs} activeKey={activeTab} onJump={onJump} />
@@ -83,8 +89,17 @@ export default function StoreSections({
         <Suspense
           fallback={<div style={{ padding: 12 }}>Se încarcă produsele…</div>}
         >
+          {/* meniul de categorii (Pro / Business); fără categorii publice: doar lista, aspectul standard */}
+          <StoreCategoryFilter filter={categoryFilter}>
+          {categoryFilter.filtering && categoryFilter.status === "loading" ? (
+            <p role="status" style={{ padding: 12 }}>Se încarcă produsele…</p>
+          ) : categoryFilter.filtering && categoryFilter.status === "ready" && !shownProducts.length ? (
+            <p style={{ padding: 12 }}>Nu există încă produse în această categorie.</p>
+          ) : categoryFilter.filtering && categoryFilter.status === "error" ? (
+            <p role="alert" style={{ padding: 12 }}>Nu am putut încărca produsele categoriei. Încearcă din nou.</p>
+          ) : (
           <ProductList
-            products={products}
+            products={shownProducts}
             isOwner={isOwner}
             viewMode={viewMode}
             favorites={favorites}
@@ -94,6 +109,8 @@ export default function StoreSections({
             onEditProduct={openEditProduct}
             categories={categories}
           />
+          )}
+          </StoreCategoryFilter>
         </Suspense>
       </section>
 

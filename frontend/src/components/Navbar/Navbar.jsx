@@ -1389,7 +1389,7 @@ const isAdminRoute = location.pathname.startsWith("/admin");
       return hasServices ? null : { label: "Începe setup", href: "/onboarding" };
 
     if (onboarding.nextStep === "selectServices")
-      return hasServices ? null : { label: "Alege servicii", href: "/onboarding" };
+      return hasServices ? null : { label: "Creează magazinul", href: "/onboarding" };
 
     if (onboarding.nextStep === "profile")
       return { label: "Publică profilul", href: "/onboarding/details" };
@@ -1750,6 +1750,18 @@ const isAdminRoute = location.pathname.startsWith("/admin");
             <NavLink className={styles.navLink} to="/admin/vendor-plans" end>
               Abonamente
             </NavLink>
+            <NavLink className={styles.navLink} to="/admin/vendor-subscriptions" end>
+              Abonamente furnizori
+            </NavLink>
+            <NavLink className={styles.navLink} to="/admin/meetings" end>
+              Întâlniri
+            </NavLink>
+            <NavLink className={styles.navLink} to="/admin/domains" end>
+              Domenii
+            </NavLink>
+            <NavLink className={styles.navLink} to="/admin/marketplace" end>
+              Marketplace și magazine
+            </NavLink>
             <NavLink className={styles.navLink} to="/admin/pickups" end>
               Colete
             </NavLink>
@@ -1758,6 +1770,9 @@ const isAdminRoute = location.pathname.startsWith("/admin");
             </NavLink>
             <NavLink className={styles.navLink} to="/admin/billing" end>
               Facturare
+            </NavLink>
+            <NavLink className={styles.navLink} to="/admin/ai-usage" end>
+              Consum AI
             </NavLink>
           </nav>
 

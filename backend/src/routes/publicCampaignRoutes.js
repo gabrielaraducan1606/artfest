@@ -1,5 +1,6 @@
 // src/routes/publicCampaignRoutes.js
 
+import { marketplaceEligibleClause } from "../lib/marketplaceVisibility.js";
 import express from "express";
 
 import {
@@ -286,6 +287,7 @@ router.get(
   await prisma.vendorService.findFirst({
     where: {
       isActive: true,
+      ...marketplaceEligibleClause(),
 
       profile: {
         is: {
@@ -455,6 +457,8 @@ router.get(
 
                         isActive:
                           true,
+              // doar magazinele eligibile pentru marketplace ale furnizorului
+              ...marketplaceEligibleClause(),
                       },
                     },
                   }
@@ -834,6 +838,8 @@ router.get(
 
           isActive:
             true,
+              // doar magazinele eligibile pentru marketplace ale furnizorului
+              ...marketplaceEligibleClause(),
         },
       };
 

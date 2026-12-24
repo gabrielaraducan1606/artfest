@@ -23,6 +23,7 @@ import { AWB_GENERATION_ENABLED, COURIER_SOON_SHORT } from "../../../config/feat
 import FairCta from "../Fair/FairCta.jsx";
 import SubscriptionBanner from "../Onboarding/OnBoardingDetails/tabs/SubscriptionBanner/SubscriptionBanner.jsx";
 import { useSmartPrefetchItem } from "../../../hooks/useSmartPrefetch.js";
+import { SALES_CHANNEL_FILTER_OPTIONS, salesChannelLabel, storeFilterOptions } from "./salesChannelView.js";
 
 // Lazy - fiecare e nevoie doar condiționat (tab client / modale
 // deschise la cerere), nu la primul paint al tabelului de comenzi.
@@ -40,8 +41,8 @@ const CancelOrderModal = lazy(() => import("./modals/CancelOrderModal.jsx"));
  */
 const vendorOrdersListCache = new Map();
 
-function vendorOrdersCacheKey({ q, status, from, to, page, pageSize }) {
-  return JSON.stringify({ q, status, from, to, page, pageSize });
+function vendorOrdersCacheKey({ q, status, from, to, page, pageSize, channel, serviceId }) {
+  return JSON.stringify({ q, status, from, to, page, pageSize, channel, serviceId });
 }
 
 /* ----------------
@@ -188,6 +189,7 @@ const OrderRow = memo(function OrderRow({
   const triggerPrefetch = useSmartPrefetchItem(o, orderDetailsPrefetchDescriptor);
 
   const leadLabel = getLeadStatusLabel(o.leadStatus);
+  const channelLabel = salesChannelLabel(o.salesChannel);
   const cancelReasonLabel =
     o.cancelReason &&
     (CANCEL_REASONS.find((r) => r.value === o.cancelReason)?.label ||
@@ -245,11 +247,18 @@ const OrderRow = memo(function OrderRow({
             {o.storeName || o.eventName || o.address?.city || ""}
           </div>
 
-          {!!leadLabel && (
+          {(!!leadLabel || !!channelLabel) && (
             <div className={styles.inlineChips}>
-              <span className={`${styles.badge} ${styles.badgeLead || ""}`}>
-                {leadLabel}
-              </span>
+              {!!channelLabel && (
+                <span className={styles.badge} title="Canalul de vânzare">
+                  {channelLabel}
+                </span>
+              )}
+              {!!leadLabel && (
+                <span className={`${styles.badge} ${styles.badgeLead || ""}`}>
+                  {leadLabel}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -631,6 +640,9 @@ useEffect(() => {
   const [status, setStatus] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [channel, setChannel] = useState("");
+  const [serviceId, setServiceId] = useState("");
+  const [storeOptions, setStoreOptions] = useState([]);
   const [page, setPage] = useState(1);
   const [pageSize] = useState(15);
   const [manualOrderOpen, setManualOrderOpen] = useState(false);
@@ -653,9 +665,23 @@ const [filtersOpen, setFiltersOpen] = useState(false);
   const totalPages = Math.max(1, Math.ceil((data?.total || 0) / pageSize));
 
   const query = useMemo(
-    () => ({ q, status, from, to, page, pageSize, reloadToken }),
-    [q, status, from, to, page, pageSize, reloadToken]
+    () => ({ q, status, from, to, channel, serviceId, page, pageSize, reloadToken }),
+    [q, status, from, to, channel, serviceId, page, pageSize, reloadToken]
   );
+
+  // magazinele furnizorului, pentru filtrul pe magazin (doar dacă are mai multe)
+  useEffect(() => {
+    if (!isVendor) return undefined;
+    let alive = true;
+    api("/api/vendors/me/services")
+      .then((d) => {
+        if (alive) setStoreOptions(storeFilterOptions(d?.items));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isVendor]);
 
   function handleResetFilters() {
     setPage(1);
@@ -663,6 +689,8 @@ const [filtersOpen, setFiltersOpen] = useState(false);
     setStatus("");
     setFrom("");
     setTo("");
+    setChannel("");
+    setServiceId("");
   }
 
   // load orders list
@@ -847,6 +875,7 @@ const [filtersOpen, setFiltersOpen] = useState(false);
                     "Client",
                     "Telefon",
                     "Email",
+                    "Canal",
                     "Status",
                     "Total",
                   ],
@@ -857,6 +886,7 @@ const [filtersOpen, setFiltersOpen] = useState(false);
                     o.customerName || "",
                     o.customerPhone || "",
                     o.customerEmail || "",
+                    salesChannelLabel(o.salesChannel) || "",
                     o.status || "",
                     String(o.total || 0).replace(".", ","),
                   ]),
@@ -1157,6 +1187,52 @@ const [filtersOpen, setFiltersOpen] = useState(false);
                       </select>
                     </div>
                   </fieldset>
+
+                  <fieldset className={styles.fieldset}>
+                    <legend>Canal de vânzare</legend>
+                    <div className={styles.selectWrap}>
+                      <Filter size={16} />
+                      <select
+                        value={channel}
+                        onChange={(e) => {
+                          setPage(1);
+                          setChannel(e.target.value);
+                        }}
+                        className={styles.select}
+                        aria-label="Filtru canal de vânzare"
+                      >
+                        {SALES_CHANNEL_FILTER_OPTIONS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </fieldset>
+
+                  {storeOptions.length > 0 && (
+                    <fieldset className={styles.fieldset}>
+                      <legend>Magazin</legend>
+                      <div className={styles.selectWrap}>
+                        <Filter size={16} />
+                        <select
+                          value={serviceId}
+                          onChange={(e) => {
+                            setPage(1);
+                            setServiceId(e.target.value);
+                          }}
+                          className={styles.select}
+                          aria-label="Filtru magazin"
+                        >
+                          {storeOptions.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </fieldset>
+                  )}
 
                   <fieldset className={styles.fieldset}>
                     <legend>Interval de timp</legend>

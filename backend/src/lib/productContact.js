@@ -1,3 +1,4 @@
+import { marketplaceProductWhere } from "./marketplaceVisibility.js";
 // backend/src/lib/productContact.js
 //
 // „Întreabă vânzătorul” din pagina produsului: reguli comune pentru ruta
@@ -48,13 +49,8 @@ export function isSafetyReason(reason) {
 
 /* Produs vizibil public: aceleași condiții ca pagina publică a produsului. */
 export function publicProductWhere(productId) {
-  return {
-    id: String(productId),
-    isActive: true,
-    isHidden: false,
-    moderationStatus: "APPROVED",
-    service: { isActive: true, status: "ACTIVE" },
-  };
+  // sursa unică (marketplaceVisibility.js): include furnizor activ și eligibilitatea marketplace
+  return { id: String(productId), ...marketplaceProductWhere({}, { type: null }) };
 }
 
 /*

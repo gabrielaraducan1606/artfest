@@ -28,6 +28,8 @@ import { CATEGORIES_DETAILED } from "../../../../../../backend/src/constants/cat
 import { COLORS_DETAILED } from "../../../../../../backend/src/constants/colors.js";
 import { MATERIALS_DETAILED } from "../../../../../../backend/src/constants/materials.js";
 
+import StoreCategoryPicker from "../../../../features/storeCategories/StoreCategoryPicker.jsx";
+import { isIndependentStore } from "../../../../features/storeCategories/storeCategoriesLogic.js";
 import styles from "./VendorProductWizard.module.css";
 import editStyles from "./VendorProductEditWizard.module.css";
 
@@ -458,7 +460,19 @@ function VendorProductCreateWizard({
   publishing = false,
   publishError = "",
   publishSuccess = null,
+
+  /*
+   * Categoriile individuale ale magazinului (useStoreCategorySelection din
+   * VendorAssistant): Pro / Business aleg; Basic doar vede (fără administrare).
+   * INDEPENDENT_ONLY: categoria Artfest nu se cere și nu se afișează.
+   */
+  storeCategories = null,
 }) {
+  const hideArtfestCategory =
+    isIndependentStore(
+      storeCategories?.marketplaceStatus
+    );
+
   const safeDraft =
     useMemo(
       () =>
@@ -940,6 +954,7 @@ function VendorProductCreateWizard({
               />
             </div>
 
+            {hideArtfestCategory ? null : (
             <div
               className={
                 styles.card
@@ -992,6 +1007,11 @@ function VendorProductCreateWizard({
                 )}
               </select>
             </div>
+            )}
+
+            {storeCategories ? (
+              <StoreCategoryPicker selection={storeCategories} />
+            ) : null}
 
             {safeDraft
               .materialMain && (
@@ -1836,7 +1856,9 @@ function VendorProductCreateWizard({
                           "category",
                           safeDraft.category
                         )
-                      : "Neselectată"}
+                      : hideArtfestCategory
+                        ? "Nu e necesară (magazin independent)"
+                        : "Neselectată"}
                   </strong>
                 </span>
 
@@ -2042,6 +2064,12 @@ function VendorProductCreateWizard({
                     ? ""
                     : " Am salvat și costingul calculat pentru el."}
                 </p>
+
+                {publishSuccess.storeCategoriesWarning && (
+                  <p className={styles.warningText}>
+                    {publishSuccess.storeCategoriesWarning}
+                  </p>
+                )}
 
                 {publishSuccess.costingWarning && (
                   <p

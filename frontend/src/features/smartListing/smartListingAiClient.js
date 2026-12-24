@@ -57,9 +57,10 @@ function friendlyError(error) {
  * @param {{ imageUrls: string[], api: Function, resolveUrl?: (url: string) => string }} input
  *   imageUrls - URL-urile fotografiilor DEJA încărcate (ordinea din galerie)
  *   api       - clientul existent (lib/api.js); injectat pentru teste
+ *   serviceId / productId - opționale: magazinul, ca promptul să fie potrivit tipului de magazin
  * @returns {Promise<{ proposal: Object, dropped: string[], errors: string[], sentImages: string[] }>}
  */
-export async function analyzeProductPhotos({ imageUrls, api, resolveUrl }) {
+export async function analyzeProductPhotos({ imageUrls, api, resolveUrl, serviceId, productId }) {
   const images = selectImagesForAi(imageUrls, resolveUrl);
   if (!images.length) {
     throw new SmartListingAiError("Încarcă mai întâi cel puțin o fotografie.", { code: "no_images" });
@@ -67,7 +68,9 @@ export async function analyzeProductPhotos({ imageUrls, api, resolveUrl }) {
 
   let raw;
   try {
-    raw = await api(AI_ENDPOINT, { method: "POST", body: { images } });
+    // magazinul (adăugare) sau produsul (editare): doar formularea promptului (magazin independent / marketplace)
+    const context = { ...(serviceId ? { serviceId } : {}), ...(productId ? { productId } : {}) };
+    raw = await api(AI_ENDPOINT, { method: "POST", body: { images, ...context } });
   } catch (error) {
     throw friendlyError(error);
   }

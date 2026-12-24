@@ -9,6 +9,7 @@
  * Vendor Assistant / Costuri & Profit).
  */
 
+import { meterAiRoute } from "../services/ai/aiCreditMetering.js";
 import { Router } from "express";
 
 import {
@@ -55,6 +56,8 @@ const commandAccess = [
 router.post(
   "/assistant/command",
   commandAccess,
+  // credite AI: rezervare înainte de apelul AI, debitare la succes, restituire la eșec (oprit implicit)
+  meterAiRoute("assistant_command"),
   async (req, res) => {
     try {
       const message = String(

@@ -1,3 +1,5 @@
+import { ProductLimitError, assertProductCreationAllowed, productLimitErrorBody, resolveProductLimit, productLimitState } from "../services/productLimits.js";
+import { marketplaceCategoryRequired } from "../lib/marketplaceVisibility.js";
 import crypto from "node:crypto";
 import { Router } from "express";
 import { prisma } from "../db.js";
@@ -11,6 +13,7 @@ import {
   productCategoryWhere,
 } from "../constants/categories.js";
 import { COLOR_SET } from "../constants/colors.js";
+import { getActivePlanForVendor } from "../services/effectivePlan.js";
 import {
   applyPromotionsToProducts,
 } from "../services/productPromotionPrice.js";
@@ -78,6 +81,7 @@ import {
   withReviewRequest,
 } from "../services/productReviewRequest.js";
 import { runPublishAiCheck } from "../services/productPublishAiCheck.js";
+import { simulateProductOrder } from "../services/productOrderSimulation.js";
 import {
   GUARDED_FIELDS,
   buildContactInfoErrorBody,
@@ -652,6 +656,19 @@ function normalizeAvailabilityPayload(body, currentProduct = null) {
     } else if (currentProduct?.nextShipDate) {
       out.nextShipDate = currentProduct.nextShipDate;
     }
+
+    // precomandă păstrată (tipul nu se schimbă): termenul și stocul existente rămân, dacă nu sunt trimise explicit
+    // (ex. furnizorul mută doar data expedierii). La schimbarea tipului în PREORDER: regulile noului tip (goale).
+    const keepsPreorder = String(currentProduct?.availability || "").toUpperCase() === "PREORDER";
+    if (keepsPreorder) {
+      const explicit = (v) => v !== undefined && v !== null && v !== "";
+      const lead = explicit(body.leadTimeDays) ? Number(body.leadTimeDays) : currentProduct.leadTimeDays ?? null;
+      if (lead !== null && (!Number.isFinite(lead) || lead <= 0)) return { error: "invalid_lead_time" };
+      const qty = explicit(body.readyQty) ? Number(body.readyQty) : currentProduct.readyQty ?? null;
+      if (qty !== null && (!Number.isFinite(qty) || qty < 0)) return { error: "invalid_ready_qty" };
+      out.leadTimeDays = lead === null ? null : Math.floor(lead);
+      out.readyQty = qty === null ? null : Math.floor(qty);
+    }
   }
 
   if (availabilityRaw === "SOLD_OUT") {
@@ -822,61 +839,9 @@ function normalizeOrderConfiguration({
 
 /* ================= Subscription / plan helpers ================= */
 
-async function getActivePlanForVendor(vendorId) {
-  const now = new Date();
-
-  const sub = await prisma.vendorSubscription.findFirst({
-    where: {
-      vendorId,
-      OR: [
-        { status: "active", endAt: { gt: now } },
-        { trialEndsAt: { gt: now } },
-      ],
-    },
-    include: { plan: true },
-    orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
-  });
-
-  if (sub?.plan) return sub.plan;
-
-  const basic = await prisma.subscriptionPlan.findUnique({
-    where: { code: "basic" },
-  });
-
-  return (
-    basic ?? {
-      code: "basic",
-      name: "Basic",
-      maxProducts: 25,
-      commissionBps: 1200,
-    }
-  );
-}
-
+// aceeași regulă ca la creare (services/productLimits.js)
 async function resolveProductLimitForVendor({ vendorId }) {
-  const [plan, vendor] = await Promise.all([
-    getActivePlanForVendor(vendorId),
-    prisma.vendor.findUnique({
-      where: { id: vendorId },
-      select: { productLimitOverride: true },
-    }),
-  ]);
-
-  let limit;
-
-  if (vendor?.productLimitOverride === -1) {
-    limit = null;
-  } else if (typeof vendor?.productLimitOverride === "number") {
-    limit = vendor.productLimitOverride;
-  } else {
-    limit = plan?.maxProducts ?? null;
-  }
-
-  return {
-    plan,
-    limit,
-    override: vendor?.productLimitOverride ?? null,
-  };
+  return resolveProductLimit({ vendorId, db: prisma });
 }
 
 async function checkProductLimitForService({ serviceId, vendorId }) {
@@ -1214,6 +1179,8 @@ async function getProductLimits(req, res) {
       maxProducts: limitCheck.limit,
       currentProducts: limitCheck.current,
       canAdd: limitCheck.ok,
+      remaining: productLimitState({ limit: limitCheck.limit, current: limitCheck.current }).remaining,
+      overLimit: productLimitState({ limit: limitCheck.limit, current: limitCheck.current }).overLimit,
       override: limitCheck.override,
     });
   } catch (e) {
@@ -1480,21 +1447,7 @@ async function createProduct(req, res) {
       });
 
     if (!limitCheck.ok) {
-      return res.status(402).json({
-        ...limitCheck,
-        title:
-          "Ai atins limita de produse",
-        message:
-          limitCheck.limit == null
-            ? "Nu mai poți adăuga produse pe planul curent."
-            : `Planul tău permite maximum ${limitCheck.limit} produse. Ai deja ${limitCheck.current}. Pentru a adăuga mai multe produse, modifică abonamentul.`,
-        cta: {
-          label:
-            "Modifică abonamentul",
-          url:
-            "/setari?tab=subscription",
-        },
-      });
+      return res.status(402).json(productLimitErrorBody(limitCheck));
     }
 
     const {
@@ -1563,7 +1516,7 @@ async function createProduct(req, res) {
         ? String(category).trim()
         : "";
 
-    if (!cat) {
+    if (!cat && marketplaceCategoryRequired(service)) {
       return res
         .status(400)
         .json({
@@ -1574,7 +1527,7 @@ async function createProduct(req, res) {
         });
     }
 
-    if (!CATEGORY_SET.has(cat)) {
+    if (cat && !CATEGORY_SET.has(cat)) {
       return res
         .status(400)
         .json(productValidationBody("invalid_category"));
@@ -1788,6 +1741,8 @@ async function createProduct(req, res) {
     let created;
     try {
     created = await prisma.$transaction(async (tx) => {
+    // limita de produse: verificată din nou sub blocarea magazinului (cereri simultane)
+    await assertProductCreationAllowed(tx, { serviceId: service.id, vendorId: service.vendorId });
     const product =
       await tx.product.create({
         data: {
@@ -1844,7 +1799,7 @@ async function createProduct(req, res) {
 
           approvedAt: null,
 
-          category: cat,
+          category: cat || null,
 
           additionalCategories: {
             create: additionalNorm.value.map(
@@ -1957,6 +1912,7 @@ async function createProduct(req, res) {
       return product;
     });
     } catch (txError) {
+      if (txError instanceof ProductLimitError) return res.status(402).json(productLimitErrorBody(txError.info));
       // altă cerere cu aceeași cheie a creat deja produsul -> același răspuns ca la o retrimitere
       if (idempotency && isCreateRequestConflict(txError) && (await replayCreateRequest(res, idempotency))) {
         return;
@@ -2270,10 +2226,11 @@ async function updateProduct(
       const v =
         req.body.category;
 
-      // categoria PRINCIPALĂ nu mai poate fi ștearsă la editare
+      // categoria PRINCIPALĂ nu mai poate fi ștearsă la editare (magazin exclusiv independent: opțională)
       if (
-        v == null ||
-        String(v).trim() === ""
+        (v == null ||
+        String(v).trim() === "") &&
+        marketplaceCategoryRequired(product.service)
       ) {
         return res
           .status(400)
@@ -2286,9 +2243,10 @@ async function updateProduct(
       }
 
       const c =
-        String(v).trim();
+        v == null ? "" : String(v).trim();
 
       if (
+        c &&
         !CATEGORY_SET.has(c)
       ) {
         return res
@@ -2296,7 +2254,7 @@ async function updateProduct(
           .json(productValidationBody("invalid_category"));
       }
 
-      patch.category = c;
+      patch.category = c || null;
     }
 
     /*
@@ -2312,7 +2270,8 @@ async function updateProduct(
     if (
       req.body.additionalCategories !==
         undefined &&
-      !effectivePrimary
+      !effectivePrimary &&
+      marketplaceCategoryRequired(product.service)
     ) {
       return res
         .status(400)
@@ -2517,8 +2476,25 @@ async function updateProduct(
     patch.readyQty =
       availNorm.readyQty;
 
+    // stoc pe variante: readyQty e totalul calculat din variante (inventoryService); dacă nu s-a schimbat nu
+    // se rescrie, altfel orice salvare (ex. doar titlul) era respinsă de garda de stoc (409 variant_stock_managed).
+    // O modificare reală a totalului rămâne refuzată, cu același mesaj.
+    if (product?.stockScope === "VARIANT" && patch.readyQty === (product.readyQty ?? null)) {
+      delete patch.readyQty;
+    }
+
     patch.nextShipDate =
       availNorm.nextShipDate;
+
+    // Disponibilitatea (stare, termen, stoc, dată de expediere) se scrie DOAR dacă cererea o conține. Editorul
+    // nou trimite doar câmpurile schimbate; fără această condiție, salvarea altui câmp (ex. titlul) recalcula
+    // grupul din valorile existente și normaliza datele vechi (ex. precomandă: leadTimeDays / readyQty -> null).
+    if (!["availability", "leadTimeDays", "readyQty", "nextShipDate"].some((key) => req.body?.[key] !== undefined)) {
+      delete patch.availability;
+      delete patch.leadTimeDays;
+      delete patch.readyQty;
+      delete patch.nextShipDate;
+    }
 
     if (
       typeof req.body
@@ -3370,6 +3346,52 @@ async function publishAiCheck(req, res) {
 
 router.get("/public/store/:slug/products", publicListProducts);
 
+/*
+ * Simularea comenzii din editor: configurația din formular (nesalvată) + produsul salvat (stocul pe
+ * variante, starea publicării), prin regulile reale ale coșului. Produsul, dacă e trimis, trebuie să fie
+ * al vânzătorului. Nicio scriere.
+ */
+async function simulateOrder(req, res) {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    let saved = {};
+    const productId = typeof body.productId === "string" ? body.productId.trim() : "";
+    if (productId) {
+      const product = await prisma.product.findUnique({
+        where: { id: productId },
+        select: {
+          id: true,
+          priceCents: true,
+          orderMode: true,
+          availability: true,
+          readyQty: true,
+          leadTimeDays: true,
+          stockScope: true,
+          variantPoolQty: true,
+          optionsSchema: true,
+          customSchema: true,
+          repeatedGroups: true,
+          isActive: true,
+          isHidden: true,
+          moderationStatus: true,
+          service: { select: { vendor: { select: { userId: true } } } },
+        },
+      });
+      if (!product) return res.status(404).json({ error: "not_found" });
+      if (product.service?.vendor?.userId !== req.user.sub) return res.status(403).json({ error: "forbidden" });
+      const { service, ...rest } = product;
+      saved = rest;
+    }
+    const draft = body.draft && typeof body.draft === "object" ? body.draft : {};
+    const choice = body.choice && typeof body.choice === "object" ? body.choice : {};
+    const result = await simulateProductOrder({ saved, draft, choice, db: prisma });
+    return res.json(result);
+  } catch (error) {
+    console.error("[product order simulation]", error?.message || error);
+    return res.status(500).json({ error: "simulation_failed", message: "Verificarea nu a reușit. Încearcă din nou." });
+  }
+}
+
 function registerProductRoutes(prefix) {
   router.get(
     `/${prefix}/store/:slug/products`,
@@ -3453,6 +3475,9 @@ router.post(
   vendorAccessRequired,
   suggestProductPrice
 );
+  // „Încearcă produsul ca un client”: doar citire (nu creează coș, comenzi sau rezervări)
+  router.post(`/${prefix}/products/order-simulation`, authRequired, enforceTokenVersion, vendorAccessRequired, simulateOrder);
+
   router.put(`/${prefix}/products/:id`, authRequired, enforceTokenVersion, vendorAccessRequired, updateProduct);
 
   router.delete(`/${prefix}/products/:id`, authRequired, enforceTokenVersion, vendorAccessRequired, deleteProduct);

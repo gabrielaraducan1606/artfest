@@ -47,6 +47,7 @@ import {
 import { onReturnAwbCancelled, onReturnAwbConfirmed } from "../../services/returnShipmentService.js";
 import { isReturnCourierPickupFlagOn } from "../../services/shipping/logisticsFlags.js";
 import { isArtfestSameday } from "../../services/shipping/fulfillment.js";
+import { recordAwbReportedCost } from "../../services/shipping/shippingBilling.js";
 
 /*
  * Generare AWB pentru UN Shipment (sub-comanda unui vendor).
@@ -1658,6 +1659,10 @@ async function saveCreatedAwb(db, { row, shipmentId, provider, def, serviceLabel
         },
       }),
     ]);
+    // costul raportat de Sameday: doar evidență informativă, după salvarea AWB-ului (o eroare aici nu-l afectează)
+    await recordAwbReportedCost({ db, shipmentId, awbCost: result.cost }).catch((err) =>
+      console.warn("[awb] costul raportat nu a fost salvat:", shipmentId, err?.code || err?.name || "Error")
+    );
     return awbRow;
   } catch (e) {
     console.error("[awb] AWB creat la curier, dar salvarea a eșuat:", row.id, e?.code || e?.name || "Error");

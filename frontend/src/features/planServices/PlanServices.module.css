@@ -1,0 +1,107 @@
+/* „Magazin independent și domeniu” + programarea discuției. Aceleași tokenuri ca Store Builder. */
+.card {
+  margin: 12px 0;
+  padding: 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--color-text);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  scroll-margin-top: calc(var(--appbar-h, 57px) + 12px);
+}
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.head > div { flex: 1 1 260px; min-width: 0; }
+.eyebrow { margin: 0 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-primary); }
+.title { margin: 0; font-size: 18px; }
+.muted { margin: 0; color: var(--color-muted); font-size: 14px; line-height: 1.5; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; }
+.box { display: grid; gap: 8px; align-content: start; padding: 14px; border: 1px solid var(--color-border); border-radius: 12px; min-width: 0; }
+.boxTitle { margin: 0; font-size: 15px; }
+.list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; line-height: 1.45; }
+.soon { display: inline-block; margin-left: 6px; padding: 0 8px; border: 1px solid var(--color-border); border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--color-muted); }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--color-muted); flex: none; }
+.dot[data-tone="info"] { background: var(--color-primary); }
+.dot[data-tone="ok"] { background: var(--color-success, #067647); }
+.facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; font-size: 14px; }
+.facts dt { color: var(--color-muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.notice, .ok, .error { margin: 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; font-size: 14px; line-height: 1.5; }
+.ok { border-color: var(--color-success, #067647); }
+.error { border-color: var(--color-danger, #b42318); }
+
+.primary, .secondary, .danger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 42px; padding: 8px 16px; border-radius: 10px;
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none;
+}
+.primary { border: 1px solid var(--color-hover); background: var(--color-hover); color: #fff; }
+:global(html[data-theme="dark"]) .primary { border-color: var(--color-primary); background: var(--color-primary); color: var(--on-primary); }
+.secondary { border: 1px solid var(--color-border); background: var(--surface); color: var(--color-text); }
+.danger { border: 1px solid var(--color-danger, #b42318); background: transparent; color: var(--color-danger, #b42318); }
+.primary:disabled, .secondary:disabled, .danger:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* formularul de programare */
+.form { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--color-primary); border-radius: 12px; min-width: 0; }
+.formTitle { margin: 0; font-size: 16px; }
+.field { display: grid; gap: 4px; font-size: 14px; font-weight: 600; min-width: 0; }
+.field input, .field select {
+  width: 100%; box-sizing: border-box; min-height: 44px; padding: 10px;
+  border: 1px solid var(--color-border); border-radius: 8px;
+  background: var(--surface); color: var(--color-text); font: inherit; font-size: 16px; font-weight: 400;
+}
+.hint { font-size: 13px; font-weight: 400; color: var(--color-muted); }
+.times { margin: 0; padding: 0; border: 0; min-width: 0; }
+.times legend { padding: 0; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+.timeGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 8px; }
+.time { position: relative; }
+.time input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.time span {
+  display: grid; place-items: center; min-height: 44px; border: 1px solid var(--color-border); border-radius: 8px;
+  font-size: 15px; font-weight: 600; background: var(--surface);
+}
+.time input:checked + span { border-color: var(--color-primary); box-shadow: inset 0 0 0 1px var(--color-primary); color: var(--color-primary); }
+.time input:focus-visible + span { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.history { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--color-muted); }
+
+.card :is(button, a, input, select):focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+
+@media (max-width: 520px) {
+  .card { padding: 14px; }
+  .actions > * { flex: 1 1 100%; }
+  .facts { grid-template-columns: minmax(0, 1fr); }
+  .facts dt { margin-top: 4px; }
+}
+
+/* Setări -> Marketplace și magazine: o fișă pe magazin */
+.storeList {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); /* un singur magazin (Pro) = toată lățimea */
+}
+.storeList > li[aria-current="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.dot[data-tone="warn"] { background: var(--color-warning, #b54708); }
+
+/* fișa magazinului: canale separate vizual, stări evidențiate */
+.storeTitle { margin: 0; font-size: 17px; }
+.channelGrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; }
+@media (max-width: 720px) { .channelGrid { grid-template-columns: 1fr; } }
+.channel { display: grid; gap: 8px; align-content: start; padding: 12px; border-radius: 10px; background: color-mix(in srgb, var(--color-border) 35%, transparent); }
+.channelOwn { border-left: 3px solid var(--color-primary); }
+.channelTitle { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+.badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; line-height: 1.4; border: 1px solid var(--color-border); background: var(--surface); overflow-wrap: anywhere; }
+.badge[data-tone="ok"] { border-color: var(--color-success, #067647); color: var(--color-success, #067647); }
+.badge[data-tone="warn"] { border-color: var(--color-danger, #b42318); color: var(--color-danger, #b42318); }
+.badge[data-tone="pending"] { border-color: var(--color-warning, #b54708); color: var(--color-warning, #b54708); }
+.dot[data-tone="pending"] { background: var(--color-warning, #b54708); }
+.dot[data-tone="warn"] { background: var(--color-danger, #b42318); }
+.testTag { display: inline-block; margin-left: 8px; padding: 1px 8px; border: 1px dashed var(--color-muted); border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-muted); vertical-align: middle; }

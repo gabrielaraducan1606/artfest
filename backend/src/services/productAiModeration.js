@@ -40,6 +40,8 @@ import {
 import { carryReviewRequestOverModeration, getReviewRequest } from "./productReviewRequest.js";
 import { getChangeRequest } from "./productChangeRequest.js";
 import { gpsrDeclarationAllowsPublication } from "../lib/gpsrDeclaration.js";
+import { aiResponsesCreate } from "./ai/aiUsageContext.js";
+import { marketplaceFieldsSupported, marketplaceStatusSelect } from "../lib/marketplaceVisibility.js";
 
 /*
  * Declarația GPSR per produs (lib/gpsrDeclaration.js): un produs creat după
@@ -94,6 +96,47 @@ export const PRODUCT_TYPES = Object.freeze([
  * Praguri conservatoare. BLOCK cere o detecție sigură; orice detecție
  * nesigură de date de contact merge la admin, nu la vendor.
  */
+/*
+ * Politica de moderare, după magazinul produsului (decisă DOAR în backend):
+ * - marketplace: regulile Artfest Marketplace, neschimbate (criteriul handmade inclus);
+ * - independent: magazin exclusiv independent / în evaluare - fără criteriul handmade
+ *   (produsele de serie, industriale sau revândute NU sunt respinse pentru asta), dar cu
+ *   toate verificările de conținut + conformitate (interzise, contrafăcute, siguranță,
+ *   proprietate intelectuală, afirmații înșelătoare, informații obligatorii lipsă).
+ * Moderarea nu se dezactivează în niciun caz.
+ */
+export const MODERATION_POLICIES = Object.freeze({ MARKETPLACE: "marketplace", INDEPENDENT: "independent" });
+
+// criteriile care țin DOAR de marketplace-ul handmade (eliminate în politica independentă)
+export const MARKETPLACE_ONLY_ISSUES = Object.freeze([
+  "POSSIBLE_RESELL",
+  "POSSIBLE_INDUSTRIAL",
+  "UNCLEAR_PRODUCT_TYPE",
+  "UNCLEAR_HANDMADE",
+  "POSSIBLE_STOCK_PHOTO",
+]);
+
+// verificările de conformitate (doar varianta independentă a promptului) -> verificare Admin
+export const COMPLIANCE_ISSUES = Object.freeze({
+  prohibitedItem: "PROHIBITED_ITEM",
+  counterfeitRisk: "COUNTERFEIT_RISK",
+  safetyRisk: "SAFETY_RISK",
+  ipRisk: "IP_RISK",
+  misleadingClaims: "MISLEADING_CLAIMS",
+  missingMandatoryInfo: "MISSING_MANDATORY_INFO",
+});
+const COMPLIANCE_FIELDS = Object.keys(COMPLIANCE_ISSUES);
+
+export function normalizeModerationPolicy(policy) {
+  return policy === MODERATION_POLICIES.INDEPENDENT ? MODERATION_POLICIES.INDEPENDENT : MODERATION_POLICIES.MARKETPLACE;
+}
+
+/** Politica pentru un magazin: ELIGIBLE (sau câmp necunoscut / înainte de migrație) => marketplace. */
+export function moderationPolicyForService(service) {
+  const status = service?.marketplaceStatus;
+  return status && status !== "ELIGIBLE" ? MODERATION_POLICIES.INDEPENDENT : MODERATION_POLICIES.MARKETPLACE;
+}
+
 export const THRESHOLDS = Object.freeze({
   BLOCK_MIN_CONFIDENCE: 0.85,
   AUTO_APPROVE_MIN_IMAGE_CONFIDENCE: 0.75,
@@ -323,7 +366,7 @@ export function hasActualContentChange(product = {}, patch = {}, fields = []) {
  * - clasificarea se reface doar dacă s-a schimbat textul relevant sau
  *   imaginea principală (sau nu există una validă).
  */
-export function planModerationRun({ images, textHash, previous }) {
+export function planModerationRun({ images, textHash, previous, policy = MODERATION_POLICIES.MARKETPLACE }) {
   const urls = normalizeImageList(images);
 
   const previousValid =
@@ -358,7 +401,9 @@ export function planModerationRun({ images, textHash, previous }) {
     previousClassification &&
       previousClassification.analyzed === true &&
       previousValid.textHash === textHash &&
-      previousClassification.coverUrl === coverUrl
+      previousClassification.coverUrl === coverUrl &&
+      // altă politică = altă întrebare pusă AI-ului (alt prompt / altă schemă) -> clasificare nouă
+      normalizeModerationPolicy(previousValid.policy) === normalizeModerationPolicy(policy)
   );
 
   return {
@@ -375,6 +420,7 @@ export function planModerationRun({ images, textHash, previous }) {
 
 /* =========================================================
    Structured Output (JSON Schema strict)
+   (varianta independentă: aceeași schemă + classification.compliance)
 ========================================================= */
 
 const IMAGE_CHECK_FIELDS = [
@@ -454,7 +500,46 @@ function cleanStrings(value, max = 8) {
  * Validare strictă a răspunsului (pe lângă json_schema): orice abatere ->
  * null -> tratat ca AI_ANALYSIS_UNAVAILABLE (NEEDS_ADMIN_REVIEW).
  */
-export function validateModerationResponse(parsed, expectedIndexes = []) {
+const COMPLIANCE_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: [...COMPLIANCE_FIELDS, "reasons"],
+  properties: {
+    ...Object.fromEntries(COMPLIANCE_FIELDS.map((field) => [field, { type: "boolean" }])),
+    reasons: { type: "array", items: { type: "string" } },
+  },
+});
+
+export const INDEPENDENT_MODERATION_JSON_SCHEMA = Object.freeze({
+  ...MODERATION_JSON_SCHEMA,
+  properties: {
+    ...MODERATION_JSON_SCHEMA.properties,
+    classification: {
+      ...MODERATION_JSON_SCHEMA.properties.classification,
+      required: [...MODERATION_JSON_SCHEMA.properties.classification.required, "compliance"],
+      properties: { ...MODERATION_JSON_SCHEMA.properties.classification.properties, compliance: COMPLIANCE_SCHEMA },
+    },
+  },
+});
+
+export function moderationSchemaFor(policy) {
+  return normalizeModerationPolicy(policy) === MODERATION_POLICIES.INDEPENDENT
+    ? INDEPENDENT_MODERATION_JSON_SCHEMA
+    : MODERATION_JSON_SCHEMA;
+}
+
+function validateCompliance(value) {
+  if (!value || typeof value !== "object") return null;
+  for (const field of COMPLIANCE_FIELDS) {
+    if (typeof value[field] !== "boolean") return null;
+  }
+  return {
+    ...Object.fromEntries(COMPLIANCE_FIELDS.map((field) => [field, value[field]])),
+    reasons: cleanStrings(value.reasons),
+  };
+}
+
+export function validateModerationResponse(parsed, expectedIndexes = [], { policy = MODERATION_POLICIES.MARKETPLACE } = {}) {
   if (!parsed || typeof parsed !== "object") return null;
   if (!Array.isArray(parsed.images)) return null;
 
@@ -498,6 +583,13 @@ export function validateModerationResponse(parsed, expectedIndexes = []) {
     return null;
   }
 
+  // politica independentă: verificările de conformitate sunt obligatorii în răspuns
+  let compliance;
+  if (normalizeModerationPolicy(policy) === MODERATION_POLICIES.INDEPENDENT) {
+    compliance = validateCompliance(c.compliance);
+    if (!compliance) return null;
+  }
+
   return {
     imagesByIndex: byIndex,
     classification: {
@@ -508,6 +600,7 @@ export function validateModerationResponse(parsed, expectedIndexes = []) {
       confidence: classificationConfidence,
       reasons: cleanStrings(c.reasons),
       signals: cleanStrings(c.signals),
+      ...(compliance ? { compliance } : {}),
     },
   };
 }
@@ -521,7 +614,23 @@ export function validateModerationResponse(parsed, expectedIndexes = []) {
  * motiv de blocare; reviewIssues = semnale pentru admin (nu sperie
  * vendorul).
  */
-export function decideImage(imageResult) {
+export function decideImage(imageResult, { policy = MODERATION_POLICIES.MARKETPLACE } = {}) {
+  const verdict = decideImageMarketplace(imageResult);
+  if (normalizeModerationPolicy(policy) !== MODERATION_POLICIES.INDEPENDENT) return verdict;
+  const reviewIssues = verdict.reviewIssues.filter((code) => !MARKETPLACE_ONLY_ISSUES.includes(code));
+  return {
+    ...verdict,
+    reviewIssues,
+    decision: verdict.blockIssues.length
+      ? DECISIONS.BLOCK_PUBLICATION
+      : reviewIssues.length
+        ? DECISIONS.NEEDS_ADMIN_REVIEW
+        : DECISIONS.AUTO_APPROVE,
+  };
+}
+
+// regulile marketplace (neschimbate)
+function decideImageMarketplace(imageResult) {
   if (!imageResult || imageResult.analyzed !== true || !imageResult.checks) {
     return {
       decision: DECISIONS.NEEDS_ADMIN_REVIEW,
@@ -581,7 +690,26 @@ export function decideImage(imageResult) {
   return { decision, blockIssues, reviewIssues };
 }
 
-export function decideClassification(classification) {
+export function decideClassification(classification, { policy = MODERATION_POLICIES.MARKETPLACE } = {}) {
+  const verdict = decideClassificationMarketplace(classification);
+  if (normalizeModerationPolicy(policy) !== MODERATION_POLICIES.INDEPENDENT) return verdict;
+  if (!classification || classification.analyzed !== true) return verdict;
+
+  const reviewIssues = verdict.reviewIssues.filter((code) => !MARKETPLACE_ONLY_ISSUES.includes(code));
+  const compliance = classification.compliance;
+  if (!compliance || typeof compliance !== "object") {
+    // fără verificări de conformitate (ex. clasificare veche) -> nu se aprobă automat
+    reviewIssues.push("COMPLIANCE_UNAVAILABLE");
+  } else {
+    for (const [field, code] of Object.entries(COMPLIANCE_ISSUES)) {
+      if (compliance[field] === true) reviewIssues.push(code);
+    }
+  }
+  return { ok: reviewIssues.length === 0, reviewIssues };
+}
+
+// regulile marketplace (neschimbate)
+function decideClassificationMarketplace(classification) {
   if (!classification || classification.analyzed !== true) {
     return { ok: false, reviewIssues: ["AI_ANALYSIS_UNAVAILABLE"] };
   }
@@ -629,13 +757,14 @@ export function decideProductModeration({
   classification = null,
   previouslyRejectedByAdmin = false,
   gpsrComplete = true,
+  policy = MODERATION_POLICIES.MARKETPLACE,
 }) {
   const imageVerdicts = images.map((image) => ({
     image,
-    verdict: decideImage(image),
+    verdict: decideImage(image, { policy }),
   }));
 
-  const classificationVerdict = decideClassification(classification);
+  const classificationVerdict = decideClassification(classification, { policy });
 
   const reasons = new Set();
 
@@ -710,7 +839,30 @@ export function decideProductModeration({
    Apel OpenAI
 ========================================================= */
 
-function buildPrompt({ text, imageLabels }) {
+const INDEPENDENT_PROMPT_INTRO = `Ești sistemul de moderare a produselor pentru un MAGAZIN INDEPENDENT găzduit de Artfest (NU marketplace-ul handmade).
+Produsele pot fi de serie, industriale sau revândute: NU le trata ca problemă și nu judeca dacă sunt handmade.
+Verifică în schimb conținutul imaginilor și al textului și conformitatea produsului.`;
+
+const INDEPENDENT_COMPLIANCE_BLOCK = `
+CONFORMITATE (classification.compliance; true doar pentru semnale concrete, nu pentru suspiciuni vagi):
+- prohibitedItem: produs interzis la vânzare în UE / România (arme, droguri, medicamente fără autorizare, specii protejate etc.).
+- counterfeitRisk: pare o contrafacere / copie a unei mărci.
+- safetyRisk: risc evident de siguranță pentru consumator (ex. jucării cu piese mici fără avertizări, produse electrice improvizate).
+- ipRisk: folosește mărci, personaje sau opere protejate fără semne de licență.
+- misleadingClaims: afirmații înșelătoare (medicale, de eficiență, de origine sau „100% natural” nedemonstrat).
+- missingMandatoryInfo: lipsesc informații esențiale pentru consumator care reies din tipul produsului (ex. compoziție pentru cosmetice, avertizări pentru jucării).
+- reasons: motive scurte, în română, doar pentru problemele găsite.
+Pentru câmpurile clasificării: completează-le normal; type și handmadeConfidence sunt doar informative aici.`;
+
+function buildPrompt({ text, imageLabels, policy = MODERATION_POLICIES.MARKETPLACE }) {
+  const prompt = buildMarketplacePrompt({ text, imageLabels });
+  if (normalizeModerationPolicy(policy) !== MODERATION_POLICIES.INDEPENDENT) return prompt;
+  const marketplaceIntro = "Ești sistemul de moderare a produselor pentru Artfest, un marketplace românesc de produse handmade.";
+  return prompt.replace(marketplaceIntro, INDEPENDENT_PROMPT_INTRO).replace("TEXTUL PRODUSULUI (JSON):", `${INDEPENDENT_COMPLIANCE_BLOCK.trim()}\n\nTEXTUL PRODUSULUI (JSON):`);
+}
+
+// promptul marketplace (neschimbat)
+function buildMarketplacePrompt({ text, imageLabels }) {
   return `
 Ești sistemul de moderare a produselor pentru Artfest, un marketplace românesc de produse handmade.
 
@@ -746,13 +898,14 @@ ${JSON.stringify(text).slice(0, 6000)}
 `.trim();
 }
 
-async function callOpenAiModeration({ client, model, timeoutMs, batch, text }) {
+async function callOpenAiModeration({ client, model, timeoutMs, batch, text, policy = MODERATION_POLICIES.MARKETPLACE }) {
   const content = [
     {
       type: "input_text",
       text: buildPrompt({
         text,
         imageLabels: batch.map((item) => `#${item.index + 1}`).join(", "),
+        policy,
       }),
     },
   ];
@@ -762,7 +915,7 @@ async function callOpenAiModeration({ client, model, timeoutMs, batch, text }) {
     content.push({ type: "input_image", image_url: item.url, detail: "high" });
   }
 
-  const response = await client.responses.create(
+  const response = await aiResponsesCreate(client, "product_moderation",
     {
       model,
       text: {
@@ -770,7 +923,7 @@ async function callOpenAiModeration({ client, model, timeoutMs, batch, text }) {
           type: "json_schema",
           name: "product_moderation",
           strict: true,
-          schema: MODERATION_JSON_SCHEMA,
+          schema: moderationSchemaFor(policy),
         },
       },
       input: [{ role: "user", content }],
@@ -789,7 +942,8 @@ async function callOpenAiModeration({ client, model, timeoutMs, batch, text }) {
   // imageIndex din prompt e 1-based (eticheta „Imagine #N”)
   const validated = validateModerationResponse(
     parsed,
-    batch.map((item) => item.index + 1)
+    batch.map((item) => item.index + 1),
+    { policy }
   );
 
   if (!validated) {
@@ -819,7 +973,9 @@ export async function runProductModeration({
   client,
   env = process.env,
   now = () => new Date(),
+  policy: requestedPolicy = MODERATION_POLICIES.MARKETPLACE,
 }) {
+  const policy = normalizeModerationPolicy(requestedPolicy);
   const text = buildModerationText(product);
   const textHash = hashModerationText(product);
 
@@ -827,6 +983,7 @@ export async function runProductModeration({
     images: product?.images,
     textHash,
     previous,
+    policy,
   });
 
   const analyzedAt = now().toISOString();
@@ -868,6 +1025,7 @@ export async function runProductModeration({
         timeoutMs: getTimeoutMs(env),
         batch,
         text,
+        policy,
       });
 
       for (const item of batch) {
@@ -920,6 +1078,7 @@ export async function runProductModeration({
     classification,
     previouslyRejectedByAdmin,
     gpsrComplete: isGpsrComplete(product, vendor),
+    policy,
   });
 
   const reasons = new Set(decisionResult.reasons);
@@ -928,6 +1087,8 @@ export async function runProductModeration({
 
   return {
     version: MODERATION_VERSION,
+    // politica folosită (magazin eligibil marketplace / independent); intrarea în marketplace re-verifică
+    policy,
     decision: decisionResult.decision,
     confidence: decisionResult.confidence,
     reasons: [...reasons],
@@ -1148,6 +1309,8 @@ export async function computeSavedProductModeration({
   client,
   env = process.env,
 }) {
+  const policy = await resolveModerationPolicy(prisma, product);
+
   // GPSR: produsul salvat nu are relațiile încărcate - sursa centrală
   // (Vendor.gpsrManufacturer*) e citită aici, o singură dată
   const vendor =
@@ -1172,8 +1335,28 @@ export async function computeSavedProductModeration({
       vendor,
       client,
       env,
+      policy,
     }),
   });
+}
+
+/*
+ * Politica după magazinul produsului, citită din baza de date (nu din ce trimite browserul).
+ * Înainte de migrație / eroare de citire -> marketplace (regulile stricte, comportamentul de azi).
+ */
+export async function resolveModerationPolicy(prisma, product) {
+  if (!marketplaceFieldsSupported()) return MODERATION_POLICIES.MARKETPLACE;
+  if (product?.service && "marketplaceStatus" in product.service) return moderationPolicyForService(product.service);
+  const serviceId = product?.serviceId;
+  if (!serviceId && !product?.id) return MODERATION_POLICIES.MARKETPLACE;
+  try {
+    const service = serviceId
+      ? await prisma.vendorService.findUnique({ where: { id: String(serviceId) }, select: { marketplaceStatus: true } })
+      : (await prisma.product.findUnique({ where: { id: String(product.id) }, select: { service: { select: { marketplaceStatus: true } } } }))?.service;
+    return moderationPolicyForService(service);
+  } catch {
+    return MODERATION_POLICIES.MARKETPLACE;
+  }
 }
 
 /*
@@ -1304,6 +1487,7 @@ export function canAutoApproveAfterVendorGpsr(product, vendor) {
     classification: ai.classification,
     previouslyRejectedByAdmin: false,
     gpsrComplete: true,
+    policy: ai.policy,
   });
 
   if (result.decision !== DECISIONS.AUTO_APPROVE) return null;
@@ -1332,11 +1516,14 @@ export async function reevaluateVendorGpsrBlockedProducts({ prisma, vendorId, en
       isOwnManufacturer: true,
       service: { is: { vendorId } },
     },
+    include: { service: { select: { id: true, ...marketplaceStatusSelect() } } },
   });
 
   const approved = [];
 
   for (const product of candidates) {
+    // analiza salvată e pe altă politică decât cea curentă a magazinului -> rămâne PENDING (re-verificare)
+    if (normalizeModerationPolicy(product.aiModeration?.policy) !== moderationPolicyForService(product.service)) continue;
     const candidate = canAutoApproveAfterVendorGpsr(product, vendor);
     if (!candidate) continue;
     // fără declarația GPSR curentă (datele centrale tocmai s-au schimbat) -> rămâne PENDING

@@ -1,0 +1,101 @@
+/* Bara proprietarului (Vezi cum vede clientul / Personalizează) + banda modului „client” */
+.bar,
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--color-text);
+}
+
+.banner {
+  border-color: color-mix(in oklab, var(--color-primary), transparent 55%);
+  background: color-mix(in oklab, var(--color-primary), var(--surface) 92%);
+}
+
+.note {
+  margin: 0;
+  flex: 1 1 260px;
+  font-size: 14px;
+  opacity: 0.85;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 16px;
+  border-radius: 9999px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.primary {
+  border: 1px solid var(--color-hover);
+  background: var(--color-hover);
+  color: #fff;
+}
+
+:global(html[data-theme="dark"]) .primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--on-primary);
+}
+
+.primary:hover {
+  filter: brightness(1.08);
+}
+
+.secondary {
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+}
+
+.secondary:hover {
+  border-color: var(--color-primary);
+}
+
+.primary:focus-visible,
+.secondary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary), transparent 65%);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* telefon: butoanele pe toată lățimea, ușor de atins */
+@media (max-width: 600px) {
+  .actions {
+    width: 100%;
+  }
+
+  .actions > a {
+    flex: 1 1 100%;
+  }
+}

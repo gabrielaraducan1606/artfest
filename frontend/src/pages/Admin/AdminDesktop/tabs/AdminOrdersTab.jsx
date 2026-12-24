@@ -4,6 +4,8 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../../../../lib/api.js";
 import styles from "../AdminDesktop.module.css";
 import AdminMobileFilters from "../../AdminMobileFilters.jsx";
+import { OrderFinanceIssues, OrderFinanceSection } from "./AdminOrderFinance.jsx";
+import { useOrderFinance } from "./useOrderFinance.js";
 import { countActiveFilters } from "../../adminFilters.js";
 import {
   getShipmentSource,
@@ -41,7 +43,7 @@ const PROMOTION_SOURCE_LABELS = {
 };
 
 // getShipmentSource / getOrderSourceSummary: ./adminOrderAttribution.js
-// (Direct, Own sale 5%, Vendor referral, VendorCollection, Influencer, cod, campanie legacy)
+// (Direct, Own sale, Vendor referral, VendorCollection, Influencer, cod, campanie legacy)
 
 /* ----------------------------------------------------
    Helpers: status la fel ca în backend userOrdersRoutes
@@ -395,6 +397,8 @@ async function handleOpenOrder(
         </div>
       )}
 
+      {!forcedUserId && !forcedVendorId && <OrderFinanceIssues onOpenOrder={handleOpenOrder} />}
+
       {/* Tabel + paginare */}
      <OrdersTable
   rows={paginatedOrders}
@@ -622,10 +626,9 @@ const RETURN_REFUND_REASONS = {
   card_charge_missing: "Comanda nu are o plată Stripe confirmată.",
   already_refunded: "Comanda a fost deja rambursată.",
   return_not_full_order:
-    "Returul nu acoperă întreaga comandă (toate coletele și produsele, primite de vânzător). Refundul parțial nu este disponibil.",
+    "Returul nu acoperă întreaga comandă (toate coletele și produsele, primite de vânzător). Poți rambursa doar produsele returnate, pe colet.",
   already_corrected: "Comisionul a fost deja corectat.",
-  return_not_full_shipment:
-    "Returul nu acoperă întreg coletul sau produsul nu a fost încă primit de vânzător.",
+  return_not_received: "Produsele returnate nu au fost încă primite de vânzător.",
   no_sale_to_correct: "Nu există vânzare în ledger pentru acest colet.",
 };
 
@@ -862,6 +865,12 @@ function OrderDetailsDrawer({ order, onClose }) {
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const resendInFlightRef = useRef(false);
 
+  // sumele reale din Stripe + starea și motivul blocării rambursării
+  const finance = useOrderFinance(
+    order?.id,
+    String(localOrder?.paymentMethod || "").toUpperCase() === "CARD"
+  );
+
   useEffect(() => {
     setLocalOrder(order);
     setAdminNotes(order.adminNotes || "");
@@ -927,10 +936,15 @@ function OrderDetailsDrawer({ order, onClose }) {
   const cardPaymentConfirmed = isCardOrder && Boolean(localOrder.paidAt);
   const cardRefundEligible = isCardOrder && cardPaymentConfirmed;
 
-  // dezactivat doar DUPĂ un refund reușit ÎN ACEASTĂ sesiune de drawer
-  // (backend-ul rămâne oricum idempotent la un re-apel după redeschidere)
-  const cardRefundDoneThisSession =
-    Boolean(refundResult) && !refundResult?.dbReversalNeedsAttention;
+  // dezactivat după o rambursare reușită sau când backend-ul spune că nu poate porni
+  // (motivul apare în secțiunea „Plata cu cardul”); backend-ul rămâne idempotent
+  const cardRefundDone =
+    (Boolean(refundResult) && !refundResult?.dbReversalNeedsAttention) ||
+    Boolean(finance.data?.finished);
+  const cardRefundBlocked = finance.data?.canRefund === false;
+  const refundRemaining = finance.data?.available
+    ? finance.data.remainingCents / 100
+    : total;
 
 const deposits =
   getOrderDeposits(localOrder).filter(
@@ -1097,7 +1111,7 @@ const appliedDiscountCodes = Object.values(
     setActionMessage("");
 
     try {
-      await api(`/api/admin/orders/${localOrder.id}/cancel`, {
+      const result = await api(`/api/admin/orders/${localOrder.id}/cancel`, {
         method: "POST",
       });
 
@@ -1105,7 +1119,8 @@ const appliedDiscountCodes = Object.values(
         ...prev,
         status: "CANCELLED",
       }));
-      setActionMessage("Comanda a fost anulată.");
+      setActionMessage(result?.message || "Comanda a fost anulată.");
+      finance.reload();
     } catch (e) {
       const msg =
         e?.response?.data?.message ||
@@ -1257,6 +1272,7 @@ const appliedDiscountCodes = Object.values(
 
       setActionError(msg);
     } finally {
+      finance.reload();
       setActionLoading(false);
     }
   };
@@ -1357,9 +1373,38 @@ const appliedDiscountCodes = Object.values(
     }
   };
 
-  const handleReturnCodCorrection = async (shipmentId) => {
+  const handleReturnPartialRefund = async (shipmentId) => {
     const confirmed = window.confirm(
-      `Corectezi integral comisionul pentru coletul ${shipmentVendorName(
+      `Rambursezi produsele returnate din coletul ${shipmentVendorName(
+        shipmentId
+      )}?\n\nClientul primește înapoi pe card doar prețul plătit pentru produsele primite de vânzător, fără transport. Comisionul se corectează doar pentru ele.`
+    );
+    if (!confirmed) return;
+
+    setActionLoading(true);
+    setActionError("");
+    setActionMessage("");
+
+    try {
+      const result = await api(
+        `/api/admin/orders/${encodeURIComponent(localOrder.id)}/return-partial-refund`,
+        { method: "POST", body: { shipmentId } }
+      );
+      setActionMessage(result?.message || "Produsele returnate au fost rambursate.");
+      await reloadOrderDetail();
+    } catch (e) {
+      console.error("Admin partial return refund failed:", e);
+      setActionError(
+        e?.response?.data?.message || e?.data?.message || e?.message || "Nu am putut rambursa produsele returnate."
+      );
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleReturnCodCorrection = async (shipmentId, isPartial) => {
+    const confirmed = window.confirm(
+      `${isPartial ? "Corectezi comisionul doar pentru produsele returnate din" : "Corectezi integral comisionul pentru"} coletul ${shipmentVendorName(
         shipmentId
       )}?\n\nBanii către client îi rambursează vânzătorul (plată ramburs).`
     );
@@ -1863,6 +1908,12 @@ const appliedDiscountCodes = Object.values(
                   <span>Email</span>
                   <span>{customerEmail}</span>
                 </div>
+                {String(shippingAddress.notes || "").trim() ? (
+                  <div className={styles.drawerField} data-testid="customer-notes">
+                    <span>Observații client</span>
+                    <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{String(shippingAddress.notes).trim()}</span>
+                  </div>
+                ) : null}
               </>
             ) : (
               <p className={styles.subtle}>Nu există adresă de livrare.</p>
@@ -2182,6 +2233,9 @@ const appliedDiscountCodes = Object.values(
                           {s.vendorFinancials.isReversed && (
                             <span className={styles.subtle}> · reversat (retur/refuz)</span>
                           )}
+                          {s.vendorFinancials.isPartiallyRefunded && (
+                            <span className={styles.subtle}> · retur parțial: bază, comision și net după retur</span>
+                          )}
                           <br />
                           Metodă plată: {localOrder.paymentMethod || "—"}
                           {localOrder.paymentMethod === "COD" &&
@@ -2292,16 +2346,36 @@ const appliedDiscountCodes = Object.values(
                 </p>
               )}
 
+              {(returnRefunds.cardPartialRefunds || []).map((c) => (
+                <div key={c.shipmentId} className={styles.drawerActions}>
+                  <button
+                    type="button"
+                    className={styles.adminActionBtnDanger}
+                    onClick={() => handleReturnPartialRefund(c.shipmentId)}
+                    disabled={actionLoading || !c.eligible}
+                  >
+                    Rambursează produsele returnate · {shipmentVendorName(c.shipmentId)}
+                  </button>
+                  {!c.eligible && (
+                    <span className={styles.subtle} style={{ fontSize: 12 }}>
+                      {RETURN_REFUND_REASONS[c.reason] || c.reason}
+                    </span>
+                  )}
+                </div>
+              ))}
+
               {(returnRefunds.codCorrections || []).map((c) => (
                 <div key={c.shipmentId} className={styles.drawerActions}>
                   <button
                     type="button"
                     className={styles.adminActionBtnDanger}
-                    onClick={() => handleReturnCodCorrection(c.shipmentId)}
+                    onClick={() => handleReturnCodCorrection(c.shipmentId, c.isPartial)}
                     disabled={actionLoading || !c.eligible}
                     title={
                       c.eligible
-                        ? "Corecție integrală de comision pe colet (fără Stripe)"
+                        ? c.isPartial
+                          ? "Corecție de comision doar pentru produsele returnate (fără Stripe)"
+                          : "Corecție integrală de comision pe colet (fără Stripe)"
                         : RETURN_REFUND_REASONS[c.reason] || "Nu este eligibil"
                     }
                   >
@@ -2348,6 +2422,8 @@ const appliedDiscountCodes = Object.values(
             </div>
           </section>
 
+          {isCardOrder && <OrderFinanceSection finance={finance} />}
+
           {/* Acțiuni admin */}
           <section className={styles.drawerSection}>
             <h4>Acțiuni admin</h4>
@@ -2391,19 +2467,22 @@ const appliedDiscountCodes = Object.values(
                   disabled={
                     actionLoading ||
                     !cardRefundEligible ||
-                    cardRefundDoneThisSession
+                    cardRefundDone ||
+                    cardRefundBlocked
                   }
                   title={
                     !cardPaymentConfirmed
                       ? "Plata cu cardul nu este încă confirmată."
-                      : cardRefundDoneThisSession
-                      ? "Rambursarea a fost deja efectuată în această sesiune."
+                      : cardRefundDone
+                      ? "Rambursarea a fost deja înregistrată în Stripe."
+                      : cardRefundBlocked
+                      ? finance.data.blockReason || "Rambursarea nu poate porni acum."
                       : "Rambursează integral plata cu cardul"
                   }
                 >
                   {actionLoading
                     ? "Se procesează..."
-                    : cardRefundDoneThisSession
+                    : cardRefundDone
                     ? "Plată rambursată"
                     : "Rambursează plata"}
                 </button>
@@ -2512,7 +2591,7 @@ const appliedDiscountCodes = Object.values(
             {localOrder.orderNumber || localOrder.id}
           </div>
           <div>
-            <strong>Sumă rambursată:</strong> {total.toFixed(2)} {currency}
+            <strong>Sumă de rambursat clientului:</strong> {refundRemaining.toFixed(2)} {currency}
           </div>
           <div>
             <strong>Metodă de plată:</strong> Card
@@ -2533,8 +2612,9 @@ const appliedDiscountCodes = Object.values(
             fontWeight: 600,
           }}
         >
-          Această acțiune va rambursa plata clientului și va reversa
-          evidențele financiare asociate comenzii.
+          Sumele transferate vânzătorilor se recuperează întâi, apoi clientul
+          primește suma de mai sus, iar livrările comenzii se închid. Dacă un
+          vânzător nu are fonduri, clientul nu este rambursat automat.
           <br />
           Acțiunea nu poate fi anulată.
         </p>

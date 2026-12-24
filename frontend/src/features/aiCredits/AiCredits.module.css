@@ -1,0 +1,185 @@
+/* „Creditele tale AI”: aceleași tokenuri ca PlanServices / Store Builder. */
+.card {
+  margin: 12px 0;
+  padding: 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--color-text);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  scroll-margin-top: calc(var(--appbar-h, 57px) + 12px);
+}
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.head > div { flex: 1 1 240px; min-width: 0; }
+.eyebrow { margin: 0 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-primary); }
+.title { margin: 0; font-size: 18px; }
+.muted { margin: 0; color: var(--color-muted); font-size: 14px; line-height: 1.5; }
+
+.total { display: grid; gap: 2px; }
+.totalValue { margin: 0; font-size: 34px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.totalLabel { margin: 0; font-size: 14px; color: var(--color-muted); }
+
+.buckets { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
+.bucket { display: grid; gap: 2px; padding: 12px; border: 1px solid var(--color-border); border-radius: 12px; min-width: 0; }
+.bucketLabel { font-size: 13px; color: var(--color-muted); }
+.bucketValue { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bucketHint { font-size: 12px; color: var(--color-muted); }
+
+.note { margin: 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; font-size: 14px; line-height: 1.5; }
+.free { border-color: var(--color-success, #067647); }
+
+.history { margin: 0; padding: 0; list-style: none; display: grid; }
+.historyItem { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--color-border); font-size: 14px; min-width: 0; }
+.historyItem:first-child { border-top: 0; }
+.historyTitle { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.historyDate { font-size: 12px; color: var(--color-muted); }
+.amount { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.details summary { cursor: pointer; font-weight: 600; font-size: 14px; min-height: 32px; display: flex; align-items: center; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.primary, .secondary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 42px; padding: 8px 16px; border-radius: 10px;
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none;
+}
+.primary { border: 1px solid var(--color-hover); background: var(--color-hover); color: #fff; }
+:global(html[data-theme="dark"]) .primary { border-color: var(--color-primary); background: var(--color-primary); color: var(--on-primary); }
+.secondary { border: 1px solid var(--color-border); background: var(--surface); color: var(--color-text); }
+.primary:disabled, .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* alegerea pachetului */
+.overlay { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 16px; background: rgba(15, 18, 25, 0.55); }
+.dialog {
+  width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box;
+  display: grid; gap: 14px; padding: 18px; border-radius: 16px;
+  background: var(--surface); color: var(--color-text); border: 1px solid var(--color-border);
+}
+.packs { margin: 0; padding: 0; border: 0; display: grid; gap: 8px; min-width: 0; }
+.packs legend { padding: 0; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+.pack { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--color-border); border-radius: 12px; cursor: pointer; min-width: 0; }
+.pack input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.packSelected { border-color: var(--color-primary); }
+.packBody { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.packName { font-weight: 700; overflow-wrap: anywhere; }
+.packPrice { font-weight: 600; white-space: nowrap; }
+.quote { margin: 0; padding: 12px; border: 1px solid var(--color-primary); border-radius: 12px; display: grid; gap: 4px; font-size: 14px; line-height: 1.5; }
+.quoteValue { font-size: 18px; font-weight: 700; }
+
+/* afișarea compactă din asistent */
+.compact { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--color-muted); }
+.compactValue { font-weight: 700; color: var(--color-text); font-variant-numeric: tabular-nums; }
+.compact a { color: inherit; }
+
+/* ---------- panoul din Asistentul Artfest (compact; desktop și mobil) ---------- */
+.panel {
+  margin-top: 6px;
+  font-size: 0.82rem;
+}
+.panelBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.panelToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.panelActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.linkButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--color-primary, #7c3aed);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.primarySmall {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-primary, #7c3aed);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.panelBody {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 10px;
+}
+.panelGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px 12px;
+  margin: 0 0 6px;
+}
+.panelGrid dt {
+  color: var(--color-text-muted, #6b7280);
+  font-size: 0.75rem;
+}
+.panelGrid dd {
+  margin: 0;
+  font-weight: 600;
+}
+.priceList {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.priceList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--color-border, #e5e7eb);
+}
+.noteOk {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.1);
+}
+.amountMinus {
+  color: var(--color-danger, #b91c1c);
+}
+.terms {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--color-text-muted, #6b7280);
+  font-size: 0.85rem;
+}
+@media (max-width: 480px) {
+  .panelBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .panelActions {
+    justify-content: space-between;
+  }
+}

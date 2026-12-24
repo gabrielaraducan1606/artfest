@@ -1,5 +1,6 @@
 // backend/src/middleware/chatGuards.js
 import { prisma } from "../db.js";
+import { currentSubscriptionWhere } from "../services/effectivePlan.js";
 
 const LIMITS = {
   "starter-lite": {
@@ -94,16 +95,8 @@ export function attachSubscription() {
       const vendorId = await getVendorIdForUser(req);
       if (!vendorId) return next();
 
-      const now = new Date();
-
       const sub = await prisma.vendorSubscription.findFirst({
-        where: {
-          vendorId,
-          OR: [
-            { status: "active", endAt: { gt: now } },
-            { trialEndsAt: { gt: now } },
-          ],
-        },
+        where: currentSubscriptionWhere(vendorId),
         orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
         include: {
           plan: {

@@ -24,6 +24,7 @@ import {
 import { fetchDetailedCategories } from "../ProfilMagazin/hooks/useProfilMagazin.js";
 import { CONTACT_FIX_APPLY_EVENT } from "../../../components/AIAssistant/contactInfo/contactInfoFixFlow.js";
 import styles from "./ProductChangesPage.module.css";
+import { persistFormStoreCategories } from "../../../features/storeCategories/persistStoreCategories.js";
 import { useAnnounceCurrentEntity } from "../../../components/AIAssistant/CurrentEntityContext.jsx";
 import { openVendorAssistantTask } from "../../../components/AIAssistant/contactInfo/contactInfoFixFlow.js";
 import {
@@ -103,6 +104,8 @@ export default function ProductChangesPage() {
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorProduct, setEditorProduct] = useState(null);
   const [editorForm, setEditorForm] = useState(null);
+  // formularul cum a fost încărcat: la salvare se trimit doar diferențele
+  const [editorOriginalForm, setEditorOriginalForm] = useState(null);
   const [savingProduct, setSavingProduct] = useState(false);
   const [categories, setCategories] = useState([]);
   const saveLockRef = useRef(false);
@@ -120,7 +123,9 @@ export default function ProductChangesPage() {
       ]);
 
       setCategories(detailedCategories);
-      setEditorForm(productFormFromApi(full));
+      const loadedForm = productFormFromApi(full);
+      setEditorForm(loadedForm);
+      setEditorOriginalForm(loadedForm);
       setEditorProduct(full);
       setEditorOpen(true);
     } catch (e) {
@@ -149,7 +154,10 @@ export default function ProductChangesPage() {
     try {
       setSavingProduct(true);
 
-      const saved = await updateVendorProduct(editorProduct.id || editorProduct._id, editorForm);
+      const saved = await updateVendorProduct(editorProduct.id || editorProduct._id, editorForm, editorOriginalForm);
+      // categoriile individuale ale magazinului: separat, după produs
+      const storeCategoriesResult = await persistFormStoreCategories(editorProduct.id || editorProduct._id, editorForm);
+      if (storeCategoriesResult.error) window.alert(storeCategoriesResult.error);
 
       dispatchProductSaved(saved, { isEdit: true });
       closeEditor();

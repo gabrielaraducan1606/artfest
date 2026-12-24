@@ -364,3 +364,17 @@ test("editare: fotografiile existente trec prin coada comună și NU apar în pa
   assert.deepEqual(changed, ["images"]);
   assert.deepEqual(payload.images, ["https://m.test/3.jpg", "https://m.test/1.jpg", "https://m.test/2.jpg", "https://m.test/4.jpg"]);
 });
+
+test("eroare la editare: fără textul despre ciornă / „Publică produsul”; validarea rămâne neschimbată", async () => {
+  const { describeEditSaveError } = await import("./smartListingEdit.js");
+  const { describeSaveError } = await import("./smartListingSave.js");
+  const noResponse = describeEditSaveError(describeSaveError(new TypeError("Failed to fetch")));
+  assert.equal(noResponse.code, "no_response");
+  assert.doesNotMatch(noResponse.message, /Ciorna|Publică produsul/);
+  assert.match(noResponse.message, /Salvează modificările/);
+  const server = describeEditSaveError(describeSaveError({ status: 500, data: { diagnosticId: "abc123" } }));
+  assert.doesNotMatch(server.message, /Ciorna/);
+  assert.match(server.message, /abc123/);
+  const validation = describeSaveError({ status: 400, data: { error: "invalid_price", field: "price", message: "Introdu un preț valid." } });
+  assert.deepEqual(describeEditSaveError(validation), validation);
+});

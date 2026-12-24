@@ -1,4 +1,12 @@
 // backend/src/routes/vendorOrdersRoutes.js  (ESM)
+import { SALES_CHANNELS, orderSalesChannelData, salesChannelListFilter, salesChannelSupported } from "../lib/salesChannel.js";
+import multer from "multer";
+import { renderInvoiceHtml } from "../lib/invoiceHtmlTemplate.js";
+import { htmlToPdfBuffer } from "../lib/htmlToPdf.js";
+import { sendClientInvoicePdf } from "../services/vendorClientInvoices.js";
+import { invoiceDocumentBuffer, issueWithOblio, refreshOblioStatus, uploadExternalInvoice, VendorInvoicingError } from "../services/invoicing/vendorInvoicing.js";
+import { MAX_INVOICE_PDF_BYTES, PrivateDocumentError } from "../services/invoicing/privateDocuments.js";
+import { saveVendorClientInvoice, VendorClientInvoiceError, DRAFT_NUMBER_PREFIX } from "../services/vendorClientInvoices.js";
 import { isArtfestSameday } from "../services/shipping/fulfillment.js";
 import express from "express";
 import jwt from "jsonwebtoken";
@@ -28,17 +36,24 @@ import {
   isVendorStripeReady,
 } from "../payments/vendorStripeStatus.js";
 import {
-  computeGroupedCommissionBreakdown,
-} from "../services/commissionCalc.js";
-import {
   getCampaignEligibilityInfo,
 } from "../services/campaignAttribution.js";
+import { collectionReferralItems } from "../services/shipmentCommissionGroups.js";
 import {
-  classifyShipmentCommissionItems,
-  collectionReferralItems,
-  COMMISSION_GROUP_LABELS,
-  isOwnCollectionItem,
-} from "../services/shipmentCommissionGroups.js";
+  computeShipmentCommission,
+  getPlatformDiscountGross,
+  getShipmentPaidGross,
+  getVendorDiscountGross,
+  vatFromBilling,
+} from "../services/shipmentCommission.js";
+import { getEffectivePlan, planCommissionRates } from "../services/effectivePlan.js";
+import { findRefundsForSale, loadRefundTotal, refundIdForShipment } from "../services/refundLedger.js";
+import {
+  buildCommissionSnapshot,
+  loadCommissionTerms,
+  loadSnapshotEarnings,
+  saveCommissionSnapshots,
+} from "../services/commissionSnapshot.js";
 import {
   restoreStockFromItems,
 } from "../services/stockRestore.js";
@@ -128,34 +143,6 @@ function generateOrderNumber() {
   return `AF-${t}-${r}`.slice(0, 32);
 }
 
-export async function getActivePlanForVendor(vendorId) {
-  const now = new Date();
-
-  const sub = await prisma.vendorSubscription.findFirst({
-    where: {
-      vendorId,
-      OR: [
-        { status: "active", endAt: { gt: now } },
-        { trialEndsAt: { gt: now } },
-      ],
-    },
-    include: { plan: true },
-    orderBy: [{ startAt: "desc" }, { createdAt: "desc" }],
-  });
-
-  if (sub?.plan) return sub.plan;
-
-  const latest = await prisma.vendorSubscription.findFirst({
-    where: { vendorId },
-    include: { plan: true },
-    orderBy: [{ createdAt: "desc" }],
-  });
-
-  if (latest?.plan) return latest.plan;
-
-  return { code: "basic", name: "Basic", commissionBps: 0 };
-}
-
 function validateBillingGate(billing) {
   const missing = [];
   const isEmpty = (v) => !v || !String(v).trim();
@@ -212,46 +199,6 @@ function validateBillingGate(billing) {
 function round2(n) {
   return Number.parseFloat(Number(n || 0).toFixed(2));
 }
-function getPaidGrossForItem(it) {
-  return Number(it.price || 0) * Number(it.qty || 0);
-}
-
-function getShipmentPaidGross(items = []) {
-  return items.reduce((sum, it) => sum + getPaidGrossForItem(it), 0);
-}
-
-function getPlatformDiscountGross(
-  items = []
-) {
-  return round2(
-    items.reduce(
-      (sum, item) =>
-        sum +
-        Number(
-          item.platformDiscountAmount ||
-            0
-        ),
-      0
-    )
-  );
-}
-
-function getVendorDiscountGross(
-  items = []
-) {
-  return round2(
-    items.reduce(
-      (sum, item) =>
-        sum +
-        Number(
-          item.vendorDiscountAmount ||
-            0
-        ),
-      0
-    )
-  );
-}
-
 /**
  * Preview/snapshot al comisionului de influencer/vendor-referral pentru
  * afișare în Order Details - NU o a doua logică financiară.
@@ -294,20 +241,7 @@ export async function buildAttributionCommissionPreview({
      * (și netArtfestAfterAttribution ieșea negativ). Doar afișare: ledger-ul
      * rămâne sursa, nu se recalculează nimic.
      */
-    let refundEntry = null;
-
-    if (isPostgres) {
-      refundEntry = await ledgerModel.findFirst({
-        where: { type: "REFUND", meta: { path: ["refShipmentId"], equals: shipmentId } },
-      });
-    } else {
-      const lastRefunds = await ledgerModel.findMany({
-        where: { type: "REFUND" },
-        orderBy: { createdAt: "desc" },
-        take: 50,
-      });
-      refundEntry = lastRefunds.find((r) => r?.meta?.refShipmentId === shipmentId) || null;
-    }
+    const refundEntry = await loadRefundTotal(ledgerModel, ledgerEntry, shipmentId);
 
     const saleAmount = round2(Number(ledgerEntry.earningNet || 0));
     const refundAmount = round2(Number(refundEntry?.earningNet || 0));
@@ -324,13 +258,13 @@ export async function buildAttributionCommissionPreview({
       amount: round2(saleAmount + refundAmount),
       saleAmount,
       refundAmount,
-      isReversed: Boolean(refundEntry),
-      status: refundEntry ? "REVERSED" : "CONFIRMED",
+      isReversed: Boolean(refundEntry?.isFull),
+      status: refundEntry?.isFull ? "REVERSED" : "CONFIRMED",
       isSnapshot: true,
     };
   }
 
-  const baseAmount = round2(Number(liveArtfestCommissionNet || 0));
+  const baseAmount = round2(Math.max(0, Number(liveArtfestCommissionNet || 0)));
   const amount = round2((baseAmount * bps) / 10000);
 
   return {
@@ -347,21 +281,14 @@ export async function buildAttributionCommissionPreview({
 }
 
 /**
- * Calculează earning-ul vendorului pe shipment, folosind aceeași logică ca în GET /orders/:id:
- * - items subtotal gross -> net în funcție de TVA vendor
- * - comision pe itemsNet (bps din plan)
- * - vendorNet = itemsNet - commissionNet
+ * Earning-ul vendorului pe shipment (transportul NU intră în calcul).
  *
- * Notă: shipping NU intră în earning vendor.
- */
-/*
- * Audit performanță 2026-09-23 (influencer dashboard, N+1) -
- * `billing`/`plan` opționale, pre-fetched de apelant (Map batch/cache
- * per-request, vezi influencerEarnings.js). Aditiv, 100% retro-compatibil:
- * dacă nu sunt trimise (`undefined`, cazul TUTUROR celorlalți apelanți
- * existenți - Order Details, admin, Stripe payout etc.), comportamentul
- * rămâne EXACT cel de dinainte (query propriu, ca înainte). Formula de
- * calcul de mai jos NU a fost atinsă - doar SURSA lui `billing`/`plan`.
+ *  - comandă cu snapshot -> valorile fixate la plasare, exact cum au fost salvate; planul,
+ *    TVA-ul sau campania de azi (inclusiv `billing` / `plan` primite de la apelant) nu contează;
+ *  - comandă veche, fără snapshot -> calculul existent, cu planul valabil la data comenzii.
+ *    Dacă are deja SALE în ledger, acela rămâne sursa de adevăr (getFixedEarningForShipment).
+ *
+ * `billing` / `plan`: opționale, pre-încărcate de apelanții care parcurg multe shipment-uri.
  */
 export async function computeVendorEarningForShipment({
   vendorId,
@@ -369,191 +296,36 @@ export async function computeVendorEarningForShipment({
   billing: preloadedBilling,
   plan: preloadedPlan,
 }) {
-  const shipment =
-    await prisma.shipment.findUnique({
-      // Pin explicit pe "query" - calcul earning/comision vendor.
-      relationLoadStrategy: "query",
-      where: {
-        id: shipmentId,
-      },
+  const fixed = (await loadSnapshotEarnings([shipmentId])).get(String(shipmentId));
+  if (fixed) return fixed;
 
-      include: {
-        items: true,
-        order: true,
-      },
-    });
+  const shipment = await prisma.shipment.findUnique({
+    // Pin explicit pe "query" - calcul earning/comision vendor.
+    relationLoadStrategy: "query",
+    where: { id: shipmentId },
+    include: { items: true, order: true },
+  });
 
   if (!shipment) {
-    throw new Error(
-      "shipment_not_found"
-    );
+    throw new Error("shipment_not_found");
   }
 
   const billing =
     preloadedBilling !== undefined
       ? preloadedBilling
-      : await prisma.vendorBilling.findUnique({
-          where: {
-            vendorId,
-          },
+      : await prisma.vendorBilling.findUnique({ where: { vendorId } });
+
+  const planTerms =
+    preloadedPlan !== undefined
+      ? {
+          planCode: preloadedPlan?.code || "basic",
+          planName: preloadedPlan?.name || "Basic",
+          ...planCommissionRates(preloadedPlan),
+        }
+      : await getEffectivePlan(vendorId, {
+          at: shipment.order?.createdAt || shipment.createdAt,
         });
 
-  const vatStatus =
-    billing?.vatStatus ||
-    null;
-
-  const vatRate =
-    vatStatus === "payer"
-      ? Number(
-          billing?.vatRate ||
-            0
-        )
-      : 0;
-
-  /*
-   * Valoarea efectiv plătită de client
-   * pentru produsele din shipment.
-   */
-  const subtotalGross =
-    getShipmentPaidGross(
-      shipment.items ||
-        []
-    );
-
-  /*
-   * Reducerea suportată de Artfest.
-   */
-  const platformDiscountGross =
-    getPlatformDiscountGross(
-      shipment.items ||
-        []
-    );
-
-  /*
-   * Reducerea suportată de vendor.
-   */
-  const vendorDiscountGross =
-    getVendorDiscountGross(
-      shipment.items ||
-        []
-    );
-
-  /*
-   * Prețul inițial al produselor:
-   *
-   * preț final client
-   * + reducerea Artfest
-   * + reducerea vendorului.
-   */
-  const commissionBaseGross =
-    round2(
-      subtotalGross +
-        platformDiscountGross +
-        vendorDiscountGross
-    );
-
-  const plan =
-    preloadedPlan !== undefined
-      ? preloadedPlan
-      : await getActivePlanForVendor(
-          vendorId
-        );
-
-  let baseCommissionBps =
-    Number(
-      plan?.commissionBps ||
-        0
-    );
-
-  if (
-    !Number.isFinite(
-      baseCommissionBps
-    ) ||
-    baseCommissionBps < 0
-  ) {
-    baseCommissionBps =
-      0;
-  }
-
-  /*
-   * Comision de referral vendor "own-sale" (override) - setat
-   * exclusiv server-side la checkout, când vendorul shipment-ului
-   * și-a promovat PROPRIUL produs (prin ?ref= sau cod de reducere
-   * al lui). Vezi buildShipmentAttributionFields din chekoutRoutes.js
-   * pentru unde se scrie acest câmp.
-   *
-   * PRIORITATE (audit 2026-09-14, regula finală de business):
-   * own-sale ARE PRIORITATE față de campanie - dacă vendorul are
-   * simultan pe același shipment atât o atribuire de campanie
-   * (vizitare /c/:slug), cât și own-sale valid (codul lui propriu,
-   * eligibil pe produs), own-sale câștigă. Cele două axe se pot scrie
-   * independent la checkout (campaignId + vendorReferralCommissionOverrideBps
-   * pot fi ambele nenule pe același shipment), deci ordinea contează.
-   */
-  const hasVendorReferralOwnSaleCommission =
-    shipment.vendorReferralCommissionOverrideBps !==
-      null &&
-    shipment.vendorReferralCommissionOverrideBps !==
-      undefined;
-
-  /*
-   * Sursa own-sale (marcaj "COLLECTION:<slug>" în
-   * referrerVendorReferralCodeSnapshot) e decisă acum în
-   * classifyShipmentCommissionItems (services/shipmentCommissionGroups.js),
-   * cu aceleași label-uri ca înainte.
-   */
-
-  /*
-   * Comision de campanie (override) - setat exclusiv
-   * server-side la checkout, pe shipment-ul curent, dacă
-   * atribuirea a fost validă în acel moment. Are prioritate
-   * față de planul curent al vendorului, dar NU față de own-sale.
-   */
-  const hasCampaignCommission =
-    !hasVendorReferralOwnSaleCommission &&
-    shipment.campaignCommissionBps !==
-      null &&
-    shipment.campaignCommissionBps !==
-      undefined;
-
-  const commissionBps =
-    hasVendorReferralOwnSaleCommission
-      ? Number(
-          shipment.vendorReferralCommissionOverrideBps
-        )
-      : hasCampaignCommission
-      ? Number(
-          shipment.campaignCommissionBps
-        )
-      : baseCommissionBps;
-
-  const vatFraction =
-    vatRate > 0
-      ? vatRate / 100
-      : 0;
-
-  /*
-   * Comision MIXT per item (audit 2026-09-14, lifecycle
-   * VendorCampaign): tokenul de atribuire NU acordă automat 5% pe
-   * tot shipment-ul - doar itemii efectiv eligibili pentru campania
-   * atașată (scope ALL_PRODUCTS => toți; SELECTED_PRODUCTS => doar
-   * cei din listă) beneficiază de comisionul redus. Restul rămân pe
-   * comisionul standard al planului. campaignId rămâne pe shipment
-   * pentru attribution/analytics chiar dacă 0 itemi sunt eligibili -
-   * attribution și commission eligibility sunt axe separate.
-   *
-   * own-sale/plan (fără campanie): un singur grup, cu toate itemii -
-   * comportament identic cu formula simplă de dinainte.
-   */
-  /*
-   * Clasificare PER ITEM - sursă unică cu CARD (computeOrderSplits):
-   * services/shipmentCommissionGroups.js. Comportament neschimbat pentru
-   * campanie (eligibili / plan) și own-sale clasic (tot shipment-ul);
-   * NOU doar pentru VendorCollection request-based: itemii cu snapshot de
-   * colecție -> own-sale, restul -> campanie (dacă eligibili) sau plan.
-   * Itemii fiind snapshot (ShipmentItem.vendorCollectionIdSnapshot), NU
-   * citim niciodată colecția live.
-   */
   const campaignEligibilityInfo =
     shipment.campaignCommissionBps !== null &&
     shipment.campaignCommissionBps !== undefined &&
@@ -561,192 +333,56 @@ export async function computeVendorEarningForShipment({
       ? await getCampaignEligibilityInfo(shipment.campaignId)
       : null;
 
-  const groupInputs = classifyShipmentCommissionItems({
-    shipment,
-    items: shipment.items || [],
-    baseCommissionBps,
-    campaignEligibilityInfo,
-  });
-
-  const toBreakdownInput = (g) => {
-    const groupSubtotalGross = getShipmentPaidGross(g.items);
-    const groupPlatformDiscountGross = getPlatformDiscountGross(g.items);
-    const groupVendorDiscountGross = getVendorDiscountGross(g.items);
-
-    return {
-      label: g.label,
-      commissionBps: g.commissionBps,
-      itemCount: g.items.length,
-      itemsOriginalGross: round2(
-        groupSubtotalGross +
-          groupPlatformDiscountGross +
-          groupVendorDiscountGross
-      ),
-      itemsAfterDiscountGross: groupSubtotalGross,
-      platformDiscountAmount: groupPlatformDiscountGross,
-      vendorDiscountAmount: groupVendorDiscountGross,
-      vatFraction,
-    };
+  return {
+    ...computeShipmentCommission({
+      shipment,
+      items: shipment.items || [],
+      planCommissionBps: planTerms.artfestOrdersBps,
+      ...vatFromBilling(billing),
+      campaignEligibilityInfo,
+    }),
+    orderId: shipment.orderId,
+    currency: shipment.order?.currency || "RON",
+    planCode: planTerms.planCode,
+    planName: planTerms.planName,
+    isHistoricalWithoutPlan: Boolean(planTerms.isHistoricalWithoutPlan),
+    isOrderSnapshot: false,
   };
+}
 
-  const groupedBreakdownInputs = groupInputs.map(toBreakdownInput);
+/**
+ * Pentru rapoarte: la fel ca mai sus, dar sumele deja înregistrate în ledger (SALE) au prioritate -
+ * o vânzare confirmată nu se reafișează cu alte valori decât cele contabilizate.
+ */
+export async function getFixedEarningForShipment({ vendorId, shipmentId }) {
+  const [earning, sale] = await Promise.all([
+    computeVendorEarningForShipment({ vendorId, shipmentId }),
+    prisma.vendorEarningEntry.findUnique({ where: { shipmentId } }),
+  ]);
 
-  /*
-   * Baza remunerației de REFERRAL din colecție (cross-vendor, per item):
-   * aceeași formulă (computeGroupedCommissionBreakdown, cu comisionul
-   * SELLERULUI per item - plan / campanie), rulată DOAR pe itemii cu
-   * snapshot de colecție. null = referral clasic -> tot shipment-ul.
-   */
-  const referralItems = collectionReferralItems({
-    shipment,
-    items: shipment.items || [],
-  });
+  if (!sale) return earning;
 
-  let vendorCollectionReferralBase = null;
+  const refund = await loadRefundTotal(prisma.vendorEarningEntry, sale, shipmentId);
+  const net = (field) => round2(Number(sale[field] || 0) + Number(refund?.[field] || 0));
 
-  if (referralItems) {
-    const referralGrouped = computeGroupedCommissionBreakdown(
-      classifyShipmentCommissionItems({
-        shipment,
-        items: referralItems,
-        baseCommissionBps,
-        campaignEligibilityInfo,
-      }).map(toBreakdownInput)
-    );
-
-    vendorCollectionReferralBase = {
-      itemCount: referralItems.length,
-      itemsNet: referralGrouped.itemsAfterDiscount,
-      platformNet: referralGrouped.platformNet,
-      collectionIdSnapshot: referralItems[0]?.vendorCollectionIdSnapshot || null,
-      collectionSlugSnapshot: referralItems[0]?.vendorCollectionSlugSnapshot || null,
-    };
-  }
-
-  /*
-   * Own-sale din colecție PER ITEM - intrările pentru beneficiul afișat
-   * (economia de comision) DOAR pe itemii din colecție, nu pe tot
-   * shipment-ul (vezi computeOwnSaleBenefit, vendorReferralEarnings.js).
-   */
-  const collectionOwnSaleInput = groupedBreakdownInputs.find(
-    (g) =>
-      g.label === COMMISSION_GROUP_LABELS.VENDOR_COLLECTION_OWN_SALE &&
-      (shipment.items || []).some((item) => isOwnCollectionItem(item, shipment))
+  const meta = sale.meta || {};
+  const fromMeta = Object.fromEntries(
+    ["commissionBaseGross", "platformDiscountGross", "vendorDiscountGross", "vatRate", "planCommissionBps"]
+      .filter((key) => meta[key] != null)
+      .map((key) => [key, Number(meta[key])])
   );
 
-  /*
-   * Sursă unică pentru comision - identică cu CARD
-   * (computeOrderSplits) și cu Order Details vendor.
-   */
-  const grouped =
-    computeGroupedCommissionBreakdown(groupedBreakdownInputs);
-
-  const effectiveCommissionBps =
-    grouped.commissionBps != null
-      ? grouped.commissionBps
-      : commissionBps;
-
-  const effectiveCommissionSource =
-    grouped.commissionSource || "plan";
-
   return {
-    currency:
-      shipment.order
-        ?.currency ||
-      "RON",
-
-    orderId:
-      shipment.orderId,
-
-    itemsNet:
-      grouped.itemsAfterDiscount,
-
-    /*
-     * IMPORTANT: commissionNet reprezintă acum platformNet -
-     * cât reține EFECTIV Artfest (după subvenția platformei),
-     * nu comisionul brut. Asta e cifra corectă de facturat
-     * vendorului (adminInvoicesRoutes.js sumează acest câmp).
-     */
-    commissionNet:
-      grouped.platformNet,
-
-    vendorNet:
-      grouped.vendorNet,
-
-    vatStatus,
-    vatRate,
-
-    commissionBps:
-      effectiveCommissionBps,
-
-    commissionSource:
-      effectiveCommissionSource,
-
-    /*
-     * true DOAR când există ≥2 grupuri cu commissionBps diferite
-     * (ex: parte din itemi eligibili campanie, parte nu). UI-ul
-     * (Vendor/Admin Order Details) trebuie să verifice asta înainte
-     * să afișeze "Procent comision Artfest" ca număr unic - vezi
-     * `groups` pentru defalcarea reală.
-     */
-    isMixedCommission:
-      grouped.isMixed,
-
-    commissionGroups:
-      grouped.groups,
-
-    /*
-     * VendorCollection per item (snapshot la checkout):
-     *  - baza referral-ului cross-vendor (doar itemii din colecție);
-     *  - intrările beneficiului own-sale (doar itemii din colecție).
-     * null pentru orice shipment fără snapshot de colecție.
-     */
-    vendorCollectionReferralBase,
-
-    vendorCollectionOwnSaleBase: collectionOwnSaleInput
-      ? {
-          commissionBaseGross: collectionOwnSaleInput.itemsOriginalGross,
-          platformDiscountGross: collectionOwnSaleInput.platformDiscountAmount,
-          vendorDiscountGross: collectionOwnSaleInput.vendorDiscountAmount,
-          actualCommissionNet:
-            grouped.groups.find((g) => g.label === collectionOwnSaleInput.label)
-              ?.platformNet ?? 0,
-        }
-      : null,
-
-    campaignId:
-      shipment.campaignId ||
-      null,
-
-    platformDiscountGross:
-      round2(
-        platformDiscountGross
-      ),
-
-    vendorDiscountGross:
-      round2(
-        vendorDiscountGross
-      ),
-
-    commissionBaseGross:
-      round2(
-        commissionBaseGross
-      ),
-
-    itemsAfterDiscount:
-      grouped.itemsAfterDiscount,
-
-    commissionBase:
-      grouped.commissionBase,
-
-    commissionAmount:
-      grouped.commissionAmount,
-
-    platformSubsidyAmount:
-      grouped.platformSubsidyAmount,
-
-    platformNet:
-      grouped.platformNet,
+    ...earning,
+    ...fromMeta,
+    ...(meta.platformDiscountRule ? { platformDiscountRule: meta.platformDiscountRule } : {}),
+    itemsNet: net("itemsNet"),
+    commissionNet: net("commissionNet"),
+    platformNet: net("commissionNet"),
+    vendorNet: net("vendorNet"),
+    // înainte de retururi (beneficiul own-sale se calculează pe vânzarea întreagă, apoi pe partea păstrată)
+    saleCommissionNet: Number(sale.commissionNet || 0),
+    keptShare: Number(sale.itemsNet || 0) > 0 ? net("itemsNet") / Number(sale.itemsNet) : 1,
   };
 }
 
@@ -831,8 +467,24 @@ export async function ensureSaleLedgerEntry({
         commissionSource:
           earning.commissionSource,
 
+        // planul aplicat ACESTEI comenzi (nu cel de la livrare)
+        planCode:
+          earning.planCode,
+
+        planName:
+          earning.planName,
+
+        planCommissionBps:
+          earning.planCommissionBps,
+
         campaignId:
           earning.campaignId,
+
+        platformDiscountRule:
+          earning.platformDiscountRule,
+
+        // comandă veche a unui vendor fără abonament: 0% vine din regula de atunci, nu dintr-un plan
+        ...(earning.isHistoricalWithoutPlan ? { isHistoricalWithoutPlan: true } : {}),
 
         platformDiscountGross:
           earning.platformDiscountGross,
@@ -902,6 +554,27 @@ export async function ensureSaleLedgerEntry({
  * Reversăm strict SALE-ul singur pe comandă: rezultatul net e zero
  * indiferent cum e agregat ulterior ledger-ul.
  */
+function reverseRestOf(sale, refunds) {
+  return (field) => {
+    const rest = round2(
+      refunds.reduce((total, r) => total + Number(r[field] || 0), Number(sale[field] || 0))
+    );
+    return rest === 0 ? 0 : -rest;
+  };
+}
+
+// id determinist: două cereri simultane nu pot scrie același REFUND de două ori
+async function createRefundOnce(model, data) {
+  try {
+    return await model.create({ data });
+  } catch (error) {
+    if (error?.code !== "P2002") throw error;
+    const existing = await model.findUnique({ where: { id: data.id } });
+    if (!existing) throw error;
+    return existing;
+  }
+}
+
 export async function ensureRefundLedgerEntry({
   vendorId,
   shipmentId,
@@ -937,43 +610,24 @@ export async function ensureRefundLedgerEntry({
 
   if (!sale) return null;
 
-  let existingRefund = null;
-
-  if (isPostgres) {
-    existingRefund = await db.vendorEarningEntry.findFirst({
-      where: {
-        vendorId,
-        type: "REFUND",
-        meta: { path: ["refShipmentId"], equals: shipmentId },
-      },
-    });
-  } else {
-    const lastRefunds = await db.vendorEarningEntry.findMany({
-      where: { vendorId, type: "REFUND" },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      select: { id: true, meta: true },
-    });
-
-    existingRefund =
-      lastRefunds.find((r) => r?.meta?.refShipmentId === shipmentId) || null;
-  }
-
+  const refunds = await findRefundsForSale(db.vendorEarningEntry, sale, shipmentId);
+  const existingRefund = refunds.find((r) => !r.meta?.partial);
   if (existingRefund) return existingRefund;
 
-  return db.vendorEarningEntry.create({
-    data: {
+  // după retururi parțiale se reversează doar restul
+  const reverseRest = reverseRestOf(sale, refunds);
+
+  return createRefundOnce(db.vendorEarningEntry, {
+      id: refundIdForShipment(shipmentId),
       vendorId,
       shipmentId: null,
       orderId: sale.orderId,
       type: "REFUND",
       occurredAt: new Date(),
       currency: sale.currency,
-      itemsNet: sale.itemsNet?.mul ? sale.itemsNet.mul(-1) : -Number(sale.itemsNet || 0),
-      commissionNet: sale.commissionNet?.mul
-        ? sale.commissionNet.mul(-1)
-        : -Number(sale.commissionNet || 0),
-      vendorNet: sale.vendorNet?.mul ? sale.vendorNet.mul(-1) : -Number(sale.vendorNet || 0),
+      itemsNet: reverseRest("itemsNet"),
+      commissionNet: reverseRest("commissionNet"),
+      vendorNet: reverseRest("vendorNet"),
       meta: {
         refShipmentId: shipmentId,
         source: reversedPaymentTimeSale
@@ -990,7 +644,6 @@ export async function ensureRefundLedgerEntry({
         reversedCommissionGroups: sale.meta?.commissionGroups || null,
         reversedIsMixedCommission: Boolean(sale.meta?.isMixedCommission),
       },
-    },
   });
 }
 
@@ -1048,7 +701,8 @@ export async function ensureInfluencerSaleLedgerEntry({ shipmentId }) {
    */
   if (!vendorEntry) return null;
 
-  const artfestCommissionNet = vendorEntry.commissionNet;
+  // comision negativ = reducere Artfest peste comision: promotorul nu are din ce fi plătit, dar nici nu datorează
+  const artfestCommissionNet = Number(vendorEntry.commissionNet || 0) > 0 ? vendorEntry.commissionNet : 0;
   const eligibleItemsNet = vendorEntry.itemsNet;
 
   const earningNet = artfestCommissionNet?.mul
@@ -1091,58 +745,25 @@ export async function ensureInfluencerRefundLedgerEntry({ shipmentId, db = prism
 
   if (!sale) return null;
 
-  let existingRefund = null;
-
-  if (isPostgres) {
-    existingRefund = await db.influencerEarningEntry.findFirst({
-      where: {
-        influencerId: sale.influencerId,
-        type: "REFUND",
-        meta: { path: ["refShipmentId"], equals: shipmentId },
-      },
-    });
-  } else {
-    const lastRefunds = await db.influencerEarningEntry.findMany({
-      where: { influencerId: sale.influencerId, type: "REFUND" },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      select: { id: true, meta: true },
-    });
-
-    existingRefund =
-      lastRefunds.find((r) => r?.meta?.refShipmentId === shipmentId) ||
-      null;
-  }
-
+  const refunds = await findRefundsForSale(db.influencerEarningEntry, sale, shipmentId);
+  const existingRefund = refunds.find((r) => !r.meta?.partial);
   if (existingRefund) return existingRefund;
 
-  return db.influencerEarningEntry.create({
-    data: {
-      influencerId: sale.influencerId,
-      shipmentId: null,
-      orderId: sale.orderId,
+  const reverseRest = reverseRestOf(sale, refunds);
 
-      type: "REFUND",
-
-      commissionBpsSnapshot: sale.commissionBpsSnapshot,
-      currency: sale.currency,
-
-      eligibleItemsNet: sale.eligibleItemsNet?.mul
-        ? sale.eligibleItemsNet.mul(-1)
-        : -Number(sale.eligibleItemsNet || 0),
-
-      artfestCommissionNet: sale.artfestCommissionNet?.mul
-        ? sale.artfestCommissionNet.mul(-1)
-        : -Number(sale.artfestCommissionNet || 0),
-
-      earningNet: sale.earningNet?.mul
-        ? sale.earningNet.mul(-1)
-        : -Number(sale.earningNet || 0),
-
-      occurredAt: new Date(),
-
-      meta: { refShipmentId: shipmentId, source: "shipment_status_returned" },
-    },
+  return createRefundOnce(db.influencerEarningEntry, {
+    id: refundIdForShipment(shipmentId),
+    influencerId: sale.influencerId,
+    shipmentId: null,
+    orderId: sale.orderId,
+    type: "REFUND",
+    commissionBpsSnapshot: sale.commissionBpsSnapshot,
+    currency: sale.currency,
+    eligibleItemsNet: reverseRest("eligibleItemsNet"),
+    artfestCommissionNet: reverseRest("artfestCommissionNet"),
+    earningNet: reverseRest("earningNet"),
+    occurredAt: new Date(),
+    meta: { refShipmentId: shipmentId, source: "shipment_status_returned" },
   });
 }
 
@@ -1249,6 +870,9 @@ export async function ensureVendorReferralSaleLedgerEntry({ shipmentId }) {
     eligibleItemsNet = Number(collectionBase.itemsNet || 0);
   }
 
+  // comision negativ = reducere Artfest peste comision: promotorul nu are din ce fi plătit, dar nici nu datorează
+  if (!(Number(artfestCommissionNet || 0) > 0)) artfestCommissionNet = 0;
+
   /*
    * earningNet = platformNet x comisionBps / 10000 - IDENTIC ca
    * formulă cu influencerul, garantează earningNet <= platformNet
@@ -1303,57 +927,25 @@ export async function ensureVendorReferralRefundLedgerEntry({
 
   if (!sale) return null;
 
-  let existingRefund = null;
-
-  if (isPostgres) {
-    existingRefund = await db.vendorReferralEarningEntry.findFirst({
-      where: {
-        referrerVendorId: sale.referrerVendorId,
-        type: "REFUND",
-        meta: { path: ["refShipmentId"], equals: shipmentId },
-      },
-    });
-  } else {
-    const lastRefunds = await db.vendorReferralEarningEntry.findMany({
-      where: { referrerVendorId: sale.referrerVendorId, type: "REFUND" },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      select: { id: true, meta: true },
-    });
-
-    existingRefund =
-      lastRefunds.find((r) => r?.meta?.refShipmentId === shipmentId) || null;
-  }
-
+  const refunds = await findRefundsForSale(db.vendorReferralEarningEntry, sale, shipmentId);
+  const existingRefund = refunds.find((r) => !r.meta?.partial);
   if (existingRefund) return existingRefund;
 
-  return db.vendorReferralEarningEntry.create({
-    data: {
-      referrerVendorId: sale.referrerVendorId,
-      shipmentId: null,
-      orderId: sale.orderId,
+  const reverseRest = reverseRestOf(sale, refunds);
 
-      type: "REFUND",
-
-      commissionBpsSnapshot: sale.commissionBpsSnapshot,
-      currency: sale.currency,
-
-      eligibleItemsNet: sale.eligibleItemsNet?.mul
-        ? sale.eligibleItemsNet.mul(-1)
-        : -Number(sale.eligibleItemsNet || 0),
-
-      artfestCommissionNet: sale.artfestCommissionNet?.mul
-        ? sale.artfestCommissionNet.mul(-1)
-        : -Number(sale.artfestCommissionNet || 0),
-
-      earningNet: sale.earningNet?.mul
-        ? sale.earningNet.mul(-1)
-        : -Number(sale.earningNet || 0),
-
-      occurredAt: new Date(),
-
-      meta: { refShipmentId: shipmentId, source: "shipment_status_returned" },
-    },
+  return createRefundOnce(db.vendorReferralEarningEntry, {
+    id: refundIdForShipment(shipmentId),
+    referrerVendorId: sale.referrerVendorId,
+    shipmentId: null,
+    orderId: sale.orderId,
+    type: "REFUND",
+    commissionBpsSnapshot: sale.commissionBpsSnapshot,
+    currency: sale.currency,
+    eligibleItemsNet: reverseRest("eligibleItemsNet"),
+    artfestCommissionNet: reverseRest("artfestCommissionNet"),
+    earningNet: reverseRest("earningNet"),
+    occurredAt: new Date(),
+    meta: { refShipmentId: shipmentId, source: "shipment_status_returned" },
   });
 }
 
@@ -1537,6 +1129,8 @@ const InvoiceInput = z.object({
 const InvoicePayload = z.object({
   invoice: InvoiceInput,
   sendEmail: z.boolean().optional(),
+  // "draft" = ciornă editabilă; "issue" (implicit, comportamentul de până acum) = factura emisă, definitivă
+  action: z.enum(["draft", "issue"]).optional(),
 });
 
 const ManualOrderItemInput = z.object({
@@ -1562,25 +1156,6 @@ const ManualOrderInput = z.object({
   paymentMethod: z.enum(["COD", "CARD"]).default("COD"),
   vendorNotes: z.string().optional(),
 });
-
-async function getNextInvoiceNumber(vendorId) {
-  const year = new Date().getFullYear();
-  const prefix = `AF-${year}-`;
-
-  const last = await prisma.invoice.findFirst({
-    where: { vendorId, direction: "VENDOR_TO_CLIENT" },
-    orderBy: { createdAt: "desc" },
-    select: { number: true },
-  });
-
-  let nextSeq = 1;
-  if (last?.number?.startsWith(prefix)) {
-    const n = parseInt(last.number.slice(prefix.length), 10);
-    if (Number.isFinite(n)) nextSeq = n + 1;
-  }
-
-  return `${prefix}${String(nextSeq).padStart(5, "0")}`;
-}
 
 function endOfDay(d) {
   const x = new Date(d);
@@ -1797,6 +1372,12 @@ router.get(
         )
       );
 
+    // canalul de vânzare (Marketplace / Site propriu / Comandă manuală / fără canal) și magazinul
+    const channelFilter =
+      salesChannelListFilter(req.query.channel);
+    const serviceFilter =
+      String(req.query.serviceId || "").trim().slice(0, 64);
+
     const cacheKey =
       `v:${vendorId}` +
       `|q:${q}` +
@@ -1812,7 +1393,9 @@ router.get(
           : ""
       }` +
       `|p:${page}` +
-      `|ps:${pageSize}`;
+      `|ps:${pageSize}` +
+      `|ch:${channelFilter ? String(channelFilter.salesChannel) : ""}` +
+      `|svc:${serviceFilter}`;
 
     const cached =
       cacheGet(
@@ -1872,6 +1455,14 @@ router.get(
           : {}
       ),
     };
+
+    if (channelFilter) {
+      where.order = channelFilter;
+    }
+
+    if (serviceFilter) {
+      where.serviceId = serviceFilter;
+    }
 
     if (
       from ||
@@ -2032,6 +1623,8 @@ router.get(
           select: {
             id:
               true,
+            serviceId:
+              true,
 
             orderId:
               true,
@@ -2127,6 +1720,10 @@ router.get(
 
                 shippingAddress:
                   true,
+
+                ...(salesChannelSupported()
+                  ? { salesChannel: true }
+                  : {}),
               },
             },
           },
@@ -2236,6 +1833,13 @@ router.get(
             },
 
             storeName,
+            serviceId:
+              shipment.serviceId ||
+              null,
+            // null = comandă fără canal salvat (istorică): afișată ca atare, fără canal presupus
+            salesChannel:
+              order.salesChannel ||
+              null,
 
             status:
               shipmentToUiStatus(
@@ -2764,24 +2368,6 @@ router.get(
         ),
     };
 
-    let activePlan =
-      null;
-
-    try {
-      activePlan =
-        await getActivePlanForVendor(
-          vendorId
-        );
-    } catch (error) {
-      console.error(
-        "getActivePlanForVendor failed:",
-        error
-      );
-
-      activePlan =
-        null;
-    }
-
     /*
      * Comision - DELEGAT integral către computeVendorEarningForShipment
      * (sursa unică de adevăr, aceeași folosită de ensureSaleLedgerEntry
@@ -2857,6 +2443,7 @@ router.get(
      * datorată/încasată.
      */
     let isReversed = false;
+    let isPartiallyRefunded = false;
 
     const confirmedSale =
       await prisma.vendorEarningEntry.findUnique({
@@ -2864,39 +2451,10 @@ router.get(
       });
 
     if (confirmedSale) {
-      let confirmedRefund = null;
+      const confirmedRefund = await loadRefundTotal(prisma.vendorEarningEntry, confirmedSale, shipment.id);
 
-      if (isPostgres) {
-        confirmedRefund =
-          await prisma.vendorEarningEntry.findFirst({
-            where: {
-              vendorId,
-              type: "REFUND",
-              meta: { path: ["refShipmentId"], equals: shipment.id },
-            },
-          });
-      } else {
-        const lastRefunds =
-          await prisma.vendorEarningEntry.findMany({
-            where: { vendorId, type: "REFUND" },
-            orderBy: { createdAt: "desc" },
-            take: 50,
-            select: {
-              id: true,
-              meta: true,
-              commissionNet: true,
-              vendorNet: true,
-              itemsNet: true,
-            },
-          });
-
-        confirmedRefund =
-          lastRefunds.find(
-            (r) => r?.meta?.refShipmentId === shipment.id
-          ) || null;
-      }
-
-      isReversed = Boolean(confirmedRefund);
+      isReversed = Boolean(confirmedRefund?.isFull);
+      isPartiallyRefunded = Boolean(confirmedRefund) && !isReversed;
 
       commissionNet = round2(
         Number(confirmedSale.commissionNet || 0) +
@@ -2965,11 +2523,13 @@ router.get(
 
     const vendorFinancials = {
       planCode:
-        activePlan?.code ||
+        confirmedSale?.meta?.planCode ||
+        live.planCode ||
         null,
 
       planName:
-        activePlan?.name ||
+        confirmedSale?.meta?.planName ||
+        live.planName ||
         null,
 
       commissionBps,
@@ -3006,9 +2566,10 @@ router.get(
       vendorNetBeforeShipping,
 
       isReversed,
+      isPartiallyRefunded,
 
       baseCommissionBps:
-        Number(activePlan?.commissionBps || 0),
+        Number(confirmedSale?.meta?.planCommissionBps ?? live.planCommissionBps),
 
       platformDiscountGross:
         round2(
@@ -3211,6 +2772,11 @@ router.get(
         order.createdAt,
 
       storeName,
+
+      // canalul de vânzare (null = comandă istorică fără canal salvat)
+      salesChannel:
+        order.salesChannel ||
+        null,
 
       serviceId:
         shipment.service
@@ -5849,9 +5415,23 @@ router.get("/orders/:id/invoice", requireVendor, async (req, res) => {
       .join(" | ");
 
     if (existing) {
+      const isDraft = existing.status === "DRAFT";
       const dto = {
+        // ciornă: editabilă, numărul definitiv se dă la emitere; emisă: doar citire
+        status: existing.status,
+        editable: isDraft && !["ISSUING", "UNCERTAIN", "NEEDS_REVIEW"].includes(existing.providerStatus),
+        issued: !isDraft,
+        provider: existing.provider,
+        issueState: existing.providerStatus || null,
+        issueMessage: existing.meta?.issuance?.lastError || null,
+        hasDocument: Boolean(existing.meta?.document?.key),
+        efactura: existing.meta?.efactura || null,
         series: existing.series || "FA",
-        number: existing.number || "",
+        number: isDraft
+          ? existing.meta?.requestedNumber || ""
+          : existing.number && !existing.number.startsWith(DRAFT_NUMBER_PREFIX)
+            ? existing.number
+            : "",
         issueDate: existing.issueDate.toISOString().slice(0, 10),
         dueDate: existing.dueDate
           ? existing.dueDate.toISOString().slice(0, 10)
@@ -5948,7 +5528,7 @@ router.post("/orders/:id/invoice", requireVendor, async (req, res) => {
     const vendorId = req.user.vendorId;
     const orderId = String(req.params.id);
 
-    const { invoice, sendEmail } = InvoicePayload.parse(req.body || {});
+    const { invoice, sendEmail, action = "issue" } = InvoicePayload.parse(req.body || {});
 
     const shipment = await findShipmentByOrderRef({
       vendorId,
@@ -5966,103 +5546,24 @@ router.post("/orders/:id/invoice", requireVendor, async (req, res) => {
 
     const order = shipment.order;
 
-    let totalNet = 0;
-    let totalVat = 0;
-
-    for (const ln of invoice.lines) {
-      const base = Number(ln.qty || 0) * Number(ln.unitPrice || 0);
-      const vat = (base * Number(ln.vatRate || 0)) / 100;
-      totalNet += base;
-      totalVat += vat;
-    }
-    const totalGross = totalNet + totalVat;
-
-    const issueDate = new Date(invoice.issueDate);
-    const dueDate = invoice.dueDate ? new Date(invoice.dueDate) : issueDate;
-
-    let invoiceStatus = "UNPAID";
-    if (order.status === "PAID" || order.status === "FULFILLED") {
-      invoiceStatus = "PAID";
-    }
-
-    const existing = await prisma.invoice.findFirst({
-      // Pin explicit pe "query" - date de facturare.
-      relationLoadStrategy: "query",
-      where: {
-        vendorId,
-        orderId: order.id,
-        direction: "VENDOR_TO_CLIENT",
-      },
-      include: { lines: true },
-    });
-
-    const number =
-      invoice.number && invoice.number.trim().length > 0
-        ? invoice.number.trim()
-        : await getNextInvoiceNumber(vendorId);
-
-    const commonData = {
-      series: invoice.series || "FA",
-      number,
-      issueDate,
-      dueDate,
-      currency: invoice.currency || "RON",
-      notes: invoice.notes || "",
-      clientName: invoice.customer?.name || "",
-      clientEmail: invoice.customer?.email || "",
-      clientPhone: invoice.customer?.phone || "",
-      clientAddress: invoice.customer?.address || "",
-      totalNet,
-      totalVat,
-      totalGross,
-      status: invoiceStatus,
-      direction: "VENDOR_TO_CLIENT",
-      type: "OTHER",
-      periodFrom: null,
-      periodTo: null,
-    };
-
-    const linesCreate = invoice.lines.map((ln) => {
-      const qty = Number(ln.qty || 0);
-      const unitNet = Number(ln.unitPrice || 0);
-      const vatRate = Number(ln.vatRate || 0);
-      const base = qty * unitNet;
-      const vat = (base * vatRate) / 100;
-
-      return {
-        description: ln.description,
-        quantity: qty,
-        unitNet,
-        vatRate,
-        totalNet: base,
-        totalVat: vat,
-        totalGross: base + vat,
-      };
-    });
-
+    // ciornă editabilă vs factură emisă (nerescriibilă), numerotare serializată per furnizor
     let saved;
-    if (existing) {
-      saved = await prisma.invoice.update({
-        where: { id: existing.id },
-        data: {
-          ...commonData,
-          lines: {
-            deleteMany: { invoiceId: existing.id },
-            create: linesCreate,
-          },
-        },
-        include: { lines: true },
-      });
-    } else {
-      saved = await prisma.invoice.create({
-        data: {
-          ...commonData,
-          vendorId,
-          orderId: order.id,
-          lines: { create: linesCreate },
-        },
-        include: { lines: true },
-      });
+    let issued;
+    try {
+      ({ invoice: saved, issued } = await saveVendorClientInvoice({ vendorId, order, input: invoice, action }));
+    } catch (e) {
+      if (e instanceof VendorClientInvoiceError) {
+        return res.status(e.status).json({ error: e.code, message: e.userMessage || undefined });
+      }
+      if (e?.code === "P2002") {
+        return res.status(409).json({ error: "invoice_number_taken", message: "Există deja o factură cu acest număr." });
+      }
+      throw e;
+    }
+
+    if (!issued) {
+      ordersCache.clear();
+      return res.json({ ok: true, invoiceId: saved.id, draft: true, pdfUrl: null });
     }
 
     const pdfUrl = saved.pdfUrl || null;
@@ -6102,6 +5603,105 @@ router.post("/orders/:id/invoice", requireVendor, async (req, res) => {
       error: "invoice_save_failed",
       message: err?.message || "Nu am putut salva sau trimite factura.",
     });
+  }
+});
+
+/* ----------------------------------------------------
+   Factura furnizorului: încărcare PDF (alt program), emitere manuală prin Oblio, starea în Oblio, documentul.
+   Aceleași reguli pentru marketplace, domeniu propriu și comenzi manuale (services/invoicing/vendorInvoicing.js).
+----------------------------------------------------- */
+const invoiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_INVOICE_PDF_BYTES, files: 1 } });
+
+function invoicingErrorResponse(res, e) {
+  if (e instanceof VendorInvoicingError || e instanceof VendorClientInvoiceError || e instanceof PrivateDocumentError) {
+    return res.status(e.status || 409).json({ error: e.code, message: e.userMessage || undefined });
+  }
+  if (e?.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "invoice_file_too_large", message: "Fișierul depășește 10 MB." });
+  if (e?.code === "P2002") return res.status(409).json({ error: "invoice_number_taken", message: "Există deja o factură cu acest număr." });
+  return null;
+}
+
+async function vendorOrderFor(req, res) {
+  const shipment = await findShipmentByOrderRef({ vendorId: req.user.vendorId, orderRef: String(req.params.id), include: { order: true } });
+  if (!shipment?.order) {
+    res.status(404).json({ error: "order_not_found_for_vendor" });
+    return null;
+  }
+  return shipment.order;
+}
+
+router.post(
+  "/orders/:id/invoice/external",
+  requireVendor,
+  (req, res, next) => invoiceUpload.single("file")(req, res, (err) => (err ? invoicingErrorResponse(res, err) || next(err) : next())),
+  async (req, res) => {
+    try {
+      const order = await vendorOrderFor(req, res);
+      if (!order) return;
+      const invoice = await uploadExternalInvoice({
+        vendorId: req.user.vendorId, order, file: req.file, series: req.body?.series, number: req.body?.number,
+        issueDate: req.body?.issueDate, total: req.body?.total, actorId: req.user.id,
+      });
+      await prisma.order.update({ where: { id: order.id }, data: { invoiceNumber: invoice.number, invoiceDate: invoice.issueDate } }).catch(() => {});
+      if (order.userId) await notifyUserOnInvoiceIssued(order.id, invoice.id).catch((e) => console.error("notifyUserOnInvoiceIssued failed:", e?.message));
+      ordersCache.clear();
+      res.status(201).json({ ok: true, invoiceId: invoice.id });
+    } catch (e) {
+      if (invoicingErrorResponse(res, e)) return;
+      console.error("POST /orders/:id/invoice/external FAILED:", e?.message);
+      res.status(500).json({ error: "invoice_upload_failed", message: "Factura nu a putut fi încărcată." });
+    }
+  }
+);
+
+router.post("/orders/:id/invoice/oblio/issue", requireVendor, async (req, res) => {
+  try {
+    const order = await vendorOrderFor(req, res);
+    if (!order) return;
+    const result = await issueWithOblio({ vendorId: req.user.vendorId, order });
+    if (result.status === "ISSUED") {
+      await prisma.order.update({ where: { id: order.id }, data: { invoiceNumber: result.invoice.number, invoiceDate: result.invoice.issueDate } }).catch(() => {});
+      if (order.userId) await notifyUserOnInvoiceIssued(order.id, result.invoice.id).catch((e) => console.error("notifyUserOnInvoiceIssued failed:", e?.message));
+      ordersCache.clear();
+      return res.json({ ok: true, status: "ISSUED", invoiceId: result.invoice.id, series: result.invoice.series, number: result.invoice.number });
+    }
+    res.status(result.status === "IN_PROGRESS" ? 409 : 502).json({ ok: false, status: result.status, message: result.message || null });
+  } catch (e) {
+    if (invoicingErrorResponse(res, e)) return;
+    console.error("POST /orders/:id/invoice/oblio/issue FAILED:", e?.message);
+    res.status(500).json({ error: "invoice_issue_failed" });
+  }
+});
+
+router.post("/orders/:id/invoice/oblio/status", requireVendor, async (req, res) => {
+  try {
+    const order = await vendorOrderFor(req, res);
+    if (!order) return;
+    const invoice = await prisma.invoice.findFirst({ where: { vendorId: req.user.vendorId, orderId: order.id, direction: "VENDOR_TO_CLIENT", provider: "OBLIO" }, select: { id: true } });
+    if (!invoice) return res.status(404).json({ error: "invoice_not_found" });
+    res.json({ ok: true, ...(await refreshOblioStatus({ vendorId: req.user.vendorId, invoiceId: invoice.id })) });
+  } catch (e) {
+    if (invoicingErrorResponse(res, e)) return;
+    console.error("POST /orders/:id/invoice/oblio/status FAILED:", e?.message);
+    res.status(500).json({ error: "invoice_status_failed" });
+  }
+});
+
+// documentul facturii pentru furnizor (doar al lui): PDF-ul încărcat / din Oblio, altfel cel generat din linii
+router.get("/orders/:id/invoice/document", requireVendor, async (req, res) => {
+  try {
+    const order = await vendorOrderFor(req, res);
+    if (!order) return;
+    const invoice = await prisma.invoice.findFirst({
+      where: { vendorId: req.user.vendorId, orderId: order.id, direction: "VENDOR_TO_CLIENT" },
+      include: { lines: true, vendor: { include: { billing: true } }, order: true },
+    });
+    if (!invoice) return res.status(404).json({ error: "invoice_not_found" });
+    await sendClientInvoicePdf(res, invoice, { render: renderInvoiceHtml, toPdf: htmlToPdfBuffer, documentOf: (inv) => invoiceDocumentBuffer({ invoice: inv }) });
+  } catch (e) {
+    if (invoicingErrorResponse(res, e)) return;
+    console.error("GET /orders/:id/invoice/document FAILED:", e?.message);
+    res.status(500).json({ error: "invoice_document_failed" });
   }
 });
 
@@ -6157,6 +5757,8 @@ router.post("/orders/manual", requireVendor, async (req, res) => {
         order = await prisma.order.create({
           data: {
             orderNumber: generateOrderNumber(),
+            // introdusă de furnizor în dashboard: nici marketplace, nici domeniul propriu
+            ...orderSalesChannelData(SALES_CHANNELS.VENDOR_MANUAL),
             status: "PENDING",
             currency: "RON",
             subtotal,
@@ -6175,22 +5777,40 @@ router.post("/orders/manual", requireVendor, async (req, res) => {
       }
     }
 
-    const shipment = await prisma.shipment.create({
-      data: {
-        vendorId,
-        orderId: order.id,
-        serviceId: defaultService?.id || null,
-        status: "PENDING",
-        price: shippingTotal,
-        items: {
-          create: items.map((it) => ({
-            title: it.title,
-            qty: it.qty,
-            price: it.price,
-          })),
+    // fără atribuire: comanda manuală are comisionul standard al planului (regula existentă)
+    const commissionTermsFor = await loadCommissionTerms([vendorId]);
+
+    const shipment = await prisma.$transaction(async (tx) => {
+      const created = await tx.shipment.create({
+        data: {
+          vendorId,
+          orderId: order.id,
+          serviceId: defaultService?.id || null,
+          status: "PENDING",
+          price: shippingTotal,
+          items: {
+            create: items.map((it) => ({
+              title: it.title,
+              qty: it.qty,
+              price: it.price,
+            })),
+          },
         },
-      },
-      include: { items: true },
+        include: { items: true },
+      });
+
+      await saveCommissionSnapshots(tx, [
+        buildCommissionSnapshot({
+          shipment: created,
+          items: created.items,
+          currency: order.currency,
+          terms: commissionTermsFor(vendorId),
+          isManualOrder: true,
+          salesChannel: SALES_CHANNELS.VENDOR_MANUAL,
+        }),
+      ]);
+
+      return created;
     });
 
     try {

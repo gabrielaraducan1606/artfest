@@ -43,8 +43,9 @@ function getPreviousMonthRange() {
 
 const SOURCE_LABELS = {
   plan: "Comenzi normale (plan standard)",
-  vendor_referral_own_sale: "Beneficiu own-sale (cod personal) — comision 5%",
-  vendor_collection_own_sale: "Beneficiu own-sale (VendorCollection) — comision 5%",
+  earlier_period_refund: "Retur dintr-o perioadă anterioară",
+  vendor_referral_own_sale: "Beneficiu own-sale (cod personal)",
+  vendor_collection_own_sale: "Beneficiu own-sale (VendorCollection)",
   campaign: "Campanie vendor",
   mixed: "Comision mixt (mai multe surse pe același shipment)",
 };
@@ -209,7 +210,7 @@ export default function VendorCommissionBreakdownModal({ vendorId, vendorName, o
                 Important: „Comision facturat vendorului” NU se modifică din cauza remunerației unui
                 promoter — remunerația promoterului se scade STRICT din marja Artfest, separat, ca linie
                 distinctă mai jos. Remunerația own-sale nu este un „câștig de referral” — este un
-                comision Artfest redus (5%), aplicat direct pe vânzarea proprie a vendorului.
+                comision Artfest redus, după planul de la plasarea comenzii, aplicat direct pe vânzarea proprie a vendorului.
               </p>
 
               {/* B. PE TIP DE SURSĂ */}
@@ -321,6 +322,11 @@ export default function VendorCommissionBreakdownModal({ vendorId, vendorName, o
                           {s.isReversed && (
                             <div className={styles.error} style={{ fontSize: 11, fontWeight: 800 }}>
                               REVERSAT (refund)
+                            </div>
+                          )}
+                          {s.isPartiallyRefunded && (
+                            <div className={styles.muted} style={{ fontSize: 11, fontWeight: 800 }}>
+                              RETUR PARȚIAL
                             </div>
                           )}
                         </td>

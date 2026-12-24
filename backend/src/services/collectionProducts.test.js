@@ -14,6 +14,8 @@ import {
 } from "./collectionProducts.js";
 import { matchWhere, project } from "../testing/matchWhere.js";
 
+// produs public = și magazin eligibil pentru marketplace (lib/marketplaceVisibility.js, după migrația
+// marketplace_eligibility): magazinele INDEPENDENT_ONLY / PENDING_REVIEW nu intră în colecțiile publice
 const PUBLIC_BASE = {
   isActive: true,
   isHidden: false,
@@ -24,6 +26,7 @@ const PUBLIC_BASE = {
       status: "ACTIVE",
       vendor: { is: { isActive: true } },
       type: { is: { code: "products" } },
+      marketplaceStatus: "ELIGIBLE",
     },
   },
 };
@@ -153,6 +156,7 @@ function prod(overrides = {}) {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE", // valoarea implicită din schemă
       vendor: { isActive: true },
       type: { code: "products" },
     },
@@ -211,10 +215,13 @@ test("lot: produsele nepublice nu contează", async () => {
     prod({ id: "1", isActive: false }),
     prod({ id: "2", isHidden: true }),
     prod({ id: "3", moderationStatus: "PENDING" }),
-    prod({ id: "4", service: { isActive: false, status: "ACTIVE", vendor: { isActive: true }, type: { code: "products" } } }),
-    prod({ id: "5", service: { isActive: true, status: "PAUSED", vendor: { isActive: true }, type: { code: "products" } } }),
-    prod({ id: "6", service: { isActive: true, status: "ACTIVE", vendor: { isActive: false }, type: { code: "products" } } }),
-    prod({ id: "7", service: { isActive: true, status: "ACTIVE", vendor: { isActive: true }, type: { code: "digital" } } }),
+    prod({ id: "4", service: { marketplaceStatus: "ELIGIBLE", isActive: false, status: "ACTIVE", vendor: { isActive: true }, type: { code: "products" } } }),
+    prod({ id: "5", service: { marketplaceStatus: "ELIGIBLE", isActive: true, status: "PAUSED", vendor: { isActive: true }, type: { code: "products" } } }),
+    prod({ id: "6", service: { marketplaceStatus: "ELIGIBLE", isActive: true, status: "ACTIVE", vendor: { isActive: false }, type: { code: "products" } } }),
+    prod({ id: "7", service: { marketplaceStatus: "ELIGIBLE", isActive: true, status: "ACTIVE", vendor: { isActive: true }, type: { code: "digital" } } }),
+    // separarea marketplace: magazin activ, dar exclusiv independent sau în evaluare
+    prod({ id: "8", service: { isActive: true, status: "ACTIVE", marketplaceStatus: "INDEPENDENT_ONLY", vendor: { isActive: true }, type: { code: "products" } } }),
+    prod({ id: "9", service: { isActive: true, status: "ACTIVE", marketplaceStatus: "PENDING_REVIEW", vendor: { isActive: true }, type: { code: "products" } } }),
   ];
 
   assert.deepEqual(

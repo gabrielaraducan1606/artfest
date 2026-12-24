@@ -127,6 +127,183 @@
   background: var(--hover-bg);
 }
 
+/* ===== Abonament și plăți ===== */
+.overview {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.overviewHead {
+  display: grid;
+  gap: 4px;
+}
+
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 16px;
+}
+
+.facts dt {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.facts dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.actions:empty {
+  display: none;
+}
+
+a.btnPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.notice,
+.noticeWarning,
+.confirm {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--surface-muted);
+}
+
+.noticeWarning {
+  border: 1px solid var(--color-danger);
+}
+
+.confirm {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--color-primary);
+}
+
+.confirm p {
+  margin: 0;
+}
+
+.badgeWarning {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+}
+
+.cardRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.payments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.payments li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 10px 0;
+  font-size: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.payments a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-primary);
+}
+
+.periodToggle {
+  justify-self: center;
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.periodToggle button {
+  min-height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.periodToggle button[aria-pressed="true"] {
+  background: var(--color-primary);
+  color: var(--on-primary);
+}
+
+.priceAlternative {
+  margin: -8px 0 0;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.fiscalStatus {
+  display: block;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+/* noul preț după ce oferta văzută nu mai e disponibilă */
+.priceAck {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.priceAck input {
+  inline-size: 18px;
+  block-size: 18px;
+  margin: 2px 0 0;
+  flex: none;
+}
+
 /* ===== Hero ===== */
 .hero {
   text-align: center;
@@ -191,6 +368,12 @@
 
 .planCurrent {
   border-color: var(--color-success);
+}
+
+/* ales la înregistrare (doar preferință) */
+.planSelected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 22%, transparent);
 }
 
 .planHead {
@@ -286,6 +469,17 @@
   color: var(--color-muted);
 }
 
+/* 0% comision la Pro / Business (politica unică): beneficiul evidențiat */
+.commissionHighlight .commissionValue {
+  color: var(--color-success, #15803d);
+  font-size: 22px;
+}
+
+.commissionHighlight .commissionLabel {
+  color: var(--color-text);
+  font-weight: 700;
+}
+
 /* ===== Liste beneficii ===== */
 .featureList {
   list-style: none;
@@ -293,6 +487,137 @@
   padding: 0;
   display: grid;
   gap: 9px;
+}
+
+/* ===== Stare beneficiu: în pregătire / în analiză ===== */
+.benefitStatus {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: 1px;
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+.status_analysis {
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-muted) 18%, transparent);
+}
+
+.iconSoon { color: var(--color-muted); margin-top: 2px; }
+
+/* ===== Condițiile domeniilor (notă discretă, sub planuri) ===== */
+.domainTerms {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-left: 3px solid color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-primary) 5%, var(--surface));
+  color: var(--color-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.domainTerms svg { margin-top: 3px; color: var(--color-primary); }
+.domainTerms h4 { margin: 0 0 4px; color: var(--color-text); font-size: 13px; font-weight: 700; }
+.domainTerms ul { margin: 0; padding-left: 16px; display: grid; gap: 3px; }
+
+/* ===== Ofertă de lansare (card Pro) ===== */
+.promoBox {
+  display: grid;
+  gap: 2px;
+  margin: -4px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 9%, var(--surface));
+}
+
+.promoTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #fff;
+  background: var(--color-primary);
+}
+
+.promoHeadline {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--color-primary);
+}
+
+.promoAfter {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+/* ===== Beneficii grupate pe stare (în analiză / în pregătire) ===== */
+.featureGroup {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.featureGroupTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-muted);
+}
+
+.featureGroupTitle .benefitStatus { margin-left: 0; text-transform: none; letter-spacing: 0; }
+.featureGroupTitle .iconSoon { margin-top: 0; }
+
+.featureListPlain,
+.featureListSoon {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.featureListSoon { color: var(--color-muted); }
+.featureListSoon small { font-size: 12px; }
+
+.featureGroupNote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.aiExtra {
+  display: block;
+  font-size: 13px;
 }
 
 .featureList li {
@@ -695,4 +1020,142 @@
   .current .btnPrimary {
     width: 100%;
   }
+
+  .overview {
+    padding: 14px;
+  }
+
+  .payments li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+/* ancora cardului unui plan (preselectare din linkurile spre plată); cardul ocupă toată înălțimea */
+.planAnchor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  scroll-margin-top: calc(var(--appbar-h, 57px) + 16px);
+}
+
+.planAnchor > * {
+  flex: 1 1 auto;
+}
+
+/* ===== Card selectabil integral (PlanCard cu onSelect) ===== */
+.planSelectable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.planSelectable:hover:not(.planSelected) {
+  border-color: color-mix(in srgb, var(--color-primary) 60%, var(--color-border));
+}
+
+.planSelectable:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--color-primary) 55%, transparent);
+  outline-offset: 3px;
+}
+
+.planSelectable.planSelected {
+  border: 2px solid var(--color-primary);
+  /* compensează borderul mai gros, ca layoutul să nu sară la selectare */
+  padding: 21px 19px 19px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 18%, transparent), var(--shadow-sm);
+}
+
+.selectRow,
+.selectRowOn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.selectRow {
+  color: var(--color-muted);
+  background: var(--surface-muted);
+}
+
+.selectRowOn {
+  color: var(--on-primary);
+  background: var(--color-primary);
+}
+
+/* ===== Bara de activare (PlanPicker) ===== */
+.purchaseBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-primary);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 14%, transparent);
+}
+
+.purchaseSummary {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+  font-size: 14px;
+}
+
+.purchaseSummary strong {
+  font-size: 16px;
+}
+
+.purchaseSummary span {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.purchaseButton {
+  min-height: 48px;
+  padding: 0 22px;
+  font-size: 15px;
+}
+
+/* copia fixă jos, cât timp cardurile sunt în ecran (PlanPicker) */
+.purchaseBarFloating {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(1100px, calc(100% - 32px));
+  box-sizing: border-box;
+  z-index: 950;
+}
+
+@media (max-width: 640px) {
+  .purchaseBar {
+    padding: 12px;
+  }
+
+  /* deasupra navigației de jos a aplicației (~56-64px) */
+  .purchaseBarFloating {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
+    width: calc(100% - 16px);
+    /* butonul rotund al asistentului AI (dreapta jos) nu acoperă butonul de activare */
+    padding-right: 76px;
+  }
+
+  .purchaseButton {
+    width: 100%;
+  }
+}
+
+/* nota de sub un beneficiu disponibil (ex. variantele nu se numără ca produse separate) */
+.featureNote {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--color-text-muted, #6b7280);
 }

@@ -9,6 +9,7 @@
     "node": "20.x"
   },
   "scripts": {
+    "stripe:listen": "node scripts/stripeListen.mjs",
     "start": "node server.js",
     "dev": "nodemon server.js",
     "build": "echo \"(no build step for pure Node)\"",
@@ -16,10 +17,14 @@
     "prisma:migrate": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "seed": "node prisma/seed.mjs",
+    "seed:subscription-plans": "node prisma/seed-subscription-plans.run.mjs",
+    "test:subscription-plans": "node --test prisma/seed-subscription-plans.test.mjs",
     "test": "echo \"No tests\" && exit 0",
     "test:ai-image-editing-gate": "node --experimental-test-module-mocks --test src/routes/aiImageEditingGate.routes.test.js",
     "embeddings:backfill": "node ./server/scripts/backfillImageEmbeddings.js",
-    "ai:knowledge-check": "node src/scripts/aiKnowledgeCheck.mjs"
+    "ai:knowledge-check": "node src/scripts/aiKnowledgeCheck.mjs",
+    "test:backend": "node scripts/runBackendTestsChunked.mjs",
+    "test:backend:file": "node --import ./src/testing/testIsolation.preload.mjs --experimental-test-module-mocks --test --test-concurrency=1"
   },
   "prisma": {
     "seed": "node prisma/seed.mjs"

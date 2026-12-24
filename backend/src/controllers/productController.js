@@ -2,6 +2,7 @@
 
 import { prisma } from "../db.js";
 import { CATEGORY_SET } from "../constants/categories.js";
+import { getActivePlanForVendor } from "../services/effectivePlan.js";
 import {
   COLOR_SET,
   COLORS_DETAILED,
@@ -663,6 +664,19 @@ function normalizeAvailabilityPayload(
         currentProduct.nextShipDate;
     }
 
+    // precomandă păstrată (tipul nu se schimbă): termenul și stocul existente rămân, dacă nu sunt trimise explicit
+    // (ex. furnizorul mută doar data expedierii). La schimbarea tipului în PREORDER: regulile noului tip (goale).
+    const keepsPreorder = String(currentProduct?.availability || "").toUpperCase() === "PREORDER";
+    if (keepsPreorder) {
+      const explicit = (v) => v !== undefined && v !== null && v !== "";
+      const lead = explicit(body.leadTimeDays) ? Number(body.leadTimeDays) : currentProduct.leadTimeDays ?? null;
+      if (lead !== null && (!Number.isFinite(lead) || lead <= 0)) return { error: "invalid_lead_time" };
+      const qty = explicit(body.readyQty) ? Number(body.readyQty) : currentProduct.readyQty ?? null;
+      if (qty !== null && (!Number.isFinite(qty) || qty < 0)) return { error: "invalid_ready_qty" };
+      result.leadTimeDays = lead === null ? null : Math.floor(lead);
+      result.readyQty = qty === null ? null : Math.floor(qty);
+    }
+
     return {
       ok: true,
       ...result,
@@ -1039,66 +1053,6 @@ function applyProductFilters(
 /* =========================================================
    Plan și limite
 ========================================================= */
-
-async function getActivePlanForVendor(
-  vendorId
-) {
-  const now = new Date();
-
-  const subscription =
-    await prisma.vendorSubscription.findFirst({
-      where: {
-        vendorId,
-
-        OR: [
-          {
-            status: "active",
-            endAt: {
-              gt: now,
-            },
-          },
-          {
-            trialEndsAt: {
-              gt: now,
-            },
-          },
-        ],
-      },
-
-      include: {
-        plan: true,
-      },
-
-      orderBy: [
-        {
-          startAt: "desc",
-        },
-        {
-          createdAt: "desc",
-        },
-      ],
-    });
-
-  if (subscription?.plan) {
-    return subscription.plan;
-  }
-
-  const basicPlan =
-    await prisma.subscriptionPlan.findUnique({
-      where: {
-        code: "basic",
-      },
-    });
-
-  return (
-    basicPlan ?? {
-      code: "basic",
-      name: "Basic",
-      maxProducts: 25,
-      commissionBps: 1200,
-    }
-  );
-}
 
 async function resolveProductLimitForVendor({
   vendorId,
@@ -3257,8 +3211,25 @@ export async function updateProduct(
     patch.readyQty =
       availabilityResult.readyQty;
 
+    // stoc pe variante: readyQty e totalul calculat din variante (inventoryService); dacă nu s-a schimbat nu
+    // se rescrie, altfel orice salvare (ex. doar titlul) era respinsă de garda de stoc (409 variant_stock_managed).
+    // O modificare reală a totalului rămâne refuzată, cu același mesaj.
+    if (product?.stockScope === "VARIANT" && patch.readyQty === (product.readyQty ?? null)) {
+      delete patch.readyQty;
+    }
+
     patch.nextShipDate =
       availabilityResult.nextShipDate;
+
+    // Disponibilitatea (stare, termen, stoc, dată de expediere) se scrie DOAR dacă cererea o conține. Editorul
+    // nou trimite doar câmpurile schimbate; fără această condiție, salvarea altui câmp (ex. titlul) recalcula
+    // grupul din valorile existente și normaliza datele vechi (ex. precomandă: leadTimeDays / readyQty -> null).
+    if (!["availability", "leadTimeDays", "readyQty", "nextShipDate"].some((key) => req.body?.[key] !== undefined)) {
+      delete patch.availability;
+      delete patch.leadTimeDays;
+      delete patch.readyQty;
+      delete patch.nextShipDate;
+    }
 
     if (
       req.body.orderMode !==

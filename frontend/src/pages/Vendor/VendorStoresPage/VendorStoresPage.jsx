@@ -28,6 +28,7 @@ import {
 
 import { api } from "../../../lib/api";
 import { useAuth } from "../../Auth/Context/context.js";
+import NewStoreDomainDialog from "../../../features/storeCategories/NewStoreDomainDialog.jsx";
 
 import styles from "./VendorStoresPage.module.css";
 
@@ -340,8 +341,11 @@ export default function VendorStoresPage() {
      ADD STORE
   ========================================================= */
 
+  // domeniul magazinului nou se alege în dialog (handmade / alt domeniu); serverul decide eligibilitatea
+  const [domainDialog, setDomainDialog] = useState(false);
+
   const handleAddStore =
-    useCallback(async () => {
+    useCallback(async (activityDomain = null) => {
       try {
         setError("");
 
@@ -349,8 +353,10 @@ export default function VendorStoresPage() {
           "/api/vendors/me/services/products/new",
           {
             method: "POST",
+            ...(activityDomain ? { body: { activityDomain } } : {}),
           }
         );
+        setDomainDialog(false);
 
         const newId =
           result?.item?.id || null;
@@ -696,9 +702,7 @@ export default function VendorStoresPage() {
             className={
               styles.addButton
             }
-            onClick={
-              handleAddStore
-            }
+            onClick={() => setDomainDialog(true)}
           >
             <Plus size={18} />
 
@@ -706,6 +710,13 @@ export default function VendorStoresPage() {
           </button>
         </div>
       </header>
+
+      {domainDialog && (
+        <NewStoreDomainDialog
+          onConfirm={(activityDomain) => handleAddStore(activityDomain)}
+          onClose={() => setDomainDialog(false)}
+        />
+      )}
 
       {/* SUMMARY */}
 
@@ -907,9 +918,7 @@ export default function VendorStoresPage() {
               className={
                 styles.addButton
               }
-              onClick={
-                handleAddStore
-              }
+              onClick={() => setDomainDialog(true)}
             >
               <Plus size={18} />
 

@@ -54,6 +54,8 @@ function product(overrides = {}) {
     service: {
       isActive: true,
       status: "ACTIVE",
+      marketplaceStatus: "ELIGIBLE", // valoarea implicită din schemă (magazinele existente)
+      marketplaceOptOut: false, // implicit în schemă (20261217140000_marketplace_participation)
       vendor: { isActive: true },
       type: { code: "products" },
     },
@@ -212,6 +214,8 @@ test("produsele nepublice nu contează: colecția cu doar produse ascunse/neapro
         service: {
           isActive: true,
           status: "ACTIVE",
+          marketplaceStatus: "ELIGIBLE",
+          marketplaceOptOut: false,
           vendor: { isActive: true },
           type: { code: "digital" },
         },
@@ -221,6 +225,33 @@ test("produsele nepublice nu contează: colecția cu doar produse ascunse/neapro
   t.after(cleanup);
 
   assert.deepEqual(collectionLocs(locs), []);
+});
+
+test("separarea marketplace: produsele magazinelor INDEPENDENT_ONLY / PENDING_REVIEW nu apar și nu fac colecția publică", async (t) => {
+  const store = (marketplaceStatus) => ({ ...product().service, marketplaceStatus });
+  const { locs, cleanup } = await fetchSitemap({
+    collections: [collection({ slug: "doar-independente" })],
+    products: [
+      product({ id: "ind", service: store("INDEPENDENT_ONLY") }),
+      product({ id: "rev", service: store("PENDING_REVIEW") }),
+    ],
+  });
+  t.after(cleanup);
+
+  assert.deepEqual(collectionLocs(locs), []);
+  assert.ok(!locs.some((l) => l.endsWith("/produs/ind") || l.endsWith("/produs/rev")));
+});
+
+test("separarea marketplace: magazin ELIGIBLE alături de unul independent => doar produsul eligibil", async (t) => {
+  const { locs, cleanup } = await fetchSitemap({
+    collections: [collection({ slug: "mixta" })],
+    products: [product({ id: "ok" }), product({ id: "ind", service: { ...product().service, marketplaceStatus: "INDEPENDENT_ONLY" } })],
+  });
+  t.after(cleanup);
+
+  assert.deepEqual(collectionLocs(locs), ["mixta"]);
+  assert.ok(locs.some((l) => l.endsWith("/produs/ok")));
+  assert.ok(!locs.some((l) => l.endsWith("/produs/ind")));
 });
 
 test("produs fixat public => colecția intră; produs exclus => nu se numără", async (t) => {
@@ -327,4 +358,15 @@ test("sitemap-ul răspunde 200 XML valid (urlset)", async (t) => {
   assert.equal(status, 200);
   assert.ok(xml.startsWith("<?xml"));
   assert.ok(xml.includes("<urlset"));
+});
+
+test("separarea marketplace: magazin ELIGIBLE retras de furnizor (marketplaceOptOut) => produsul lipsește, colecția nu devine publică", async (t) => {
+  const { locs, cleanup } = await fetchSitemap({
+    collections: [collection({ slug: "retrasa" })],
+    products: [product({ id: "out", service: { ...product().service, marketplaceOptOut: true } })],
+  });
+  t.after(cleanup);
+
+  assert.deepEqual(collectionLocs(locs), []);
+  assert.ok(!locs.some((l) => l.endsWith("/produs/out")));
 });

@@ -14,6 +14,12 @@
 //   POST /profiles/:id/suspend         { reason }   ascunde profilul publicat
 //   POST /profiles/:id/unsuspend
 //   POST /profiles/:id/offers/:offerId/deactivate { reason }
+//   GET  /offers?page=                              coada ofertelor de verificat (PENDING, nedezactivate)
+//   POST /profiles/:id/offers/:offerId/approve          { expectedVersion }
+//   POST /profiles/:id/offers/:offerId/request-changes  { expectedVersion, reason }
+//   POST /profiles/:id/offers/:offerId/reject           { expectedVersion, reason } (doar niciodată aprobate)
+//   Vânzătorii văd doar versiunea APROBATĂ a unei oferte; expectedVersion = versiunea
+//   văzută de Admin (o versiune trimisă între timp => 409, fără aprobare „pe nevăzute”).
 //
 // Fiecare acțiune = eveniment în istoric (cine, când, motiv). Aprobarea NU
 // schimbă nimic din programul de afiliere (status, comision, perioadă).
@@ -22,8 +28,18 @@ import { Router } from "express";
 
 import { prisma } from "../db.js";
 import { authRequired } from "../api/auth.js";
-import { adminDeactivateOffer, adminGetProfile, adminListProfiles, adminModerate, adminPendingCount } from "../services/creators/creatorProfileService.js";
+import {
+  adminDeactivateOffer,
+  adminGetProfile,
+  adminListOfferQueue,
+  adminListProfiles,
+  adminModerate,
+  adminModerateOffer,
+  adminPendingCount,
+  adminPendingOffersCount,
+} from "../services/creators/creatorProfileService.js";
 import { catalogCategoryOptions, sendCreatorError } from "./creatorRoutes.js";
+import { getCollaboration, listCollaborations, resolveCollaborationIssue, transitionCollaboration } from "../services/creators/creatorCollaborationService.js";
 import { creatorOptions } from "../config/creators.js";
 
 const router = Router();
@@ -57,11 +73,19 @@ router.use(authRequired, adminOnly);
 // etichetele (nișe, platforme, tipuri de conținut) - aceeași sursă ca la influencer
 router.get("/options", (_req, res) => res.json({ ...creatorOptions(), ...catalogCategoryOptions() }));
 
-// contorul „în verificare” (meniul Admin + subtabul Profiluri Creators)
+// contorul „de verificat” (meniul Admin + subtabul Creators): profiluri PENDING + oferte PENDING
 router.get(
   "/pending-count",
   handle(async (_req, res) => {
-    res.json({ pending: await adminPendingCount() });
+    const [profiles, offers] = await Promise.all([adminPendingCount(), adminPendingOffersCount()]);
+    res.json({ pending: profiles + offers, profiles, offers });
+  })
+);
+
+router.get(
+  "/offers",
+  handle(async (req, res) => {
+    res.json(await adminListOfferQueue({ page: req.query.page }));
   })
 );
 
@@ -113,6 +137,60 @@ router.post(
       reason: req.body?.reason ?? null,
     });
     res.json({ ok: true, ...result });
+  })
+);
+
+const OFFER_ACTIONS = { approve: "approve", "request-changes": "request_changes", reject: "reject" };
+
+// după ruta „deactivate” (definită mai sus, are prioritate)
+router.post(
+  "/profiles/:id/offers/:offerId/:action",
+  handle(async (req, res) => {
+    if (!Object.hasOwn(OFFER_ACTIONS, req.params.action)) return res.status(404).json({ error: "not_found" });
+    const result = await adminModerateOffer({
+      profileId: req.params.id,
+      offerId: req.params.offerId,
+      action: OFFER_ACTIONS[req.params.action],
+      adminId: req.adminUser.id,
+      reason: req.body?.reason ?? null,
+      expectedVersion: req.body?.expectedVersion,
+    });
+    res.json({ ok: true, ...result });
+  })
+);
+
+/* ---------------- Creators 2a: colaborări (doar vizualizare + anulare cu motiv) ---------------- */
+
+router.get(
+  "/collaborations",
+  handle(async (req, res) => {
+    res.json(await listCollaborations({ userId: req.user.sub, role: "ADMIN", query: req.query || {} }));
+  })
+);
+
+router.get(
+  "/collaborations/:id",
+  handle(async (req, res) => {
+    res.json({ collaboration: await getCollaboration({ userId: req.user.sub, role: "ADMIN", id: req.params.id }) });
+  })
+);
+
+router.post(
+  "/collaborations/:id/cancel",
+  handle(async (req, res) => {
+    res.json({
+      collaboration: await transitionCollaboration({ userId: req.user.sub, role: "ADMIN", id: req.params.id, action: "cancel", body: req.body || {} }),
+    });
+  })
+);
+
+// problemă raportată de o parte: Adminul o închide cu un răspuns (fără penalizări automate)
+router.post(
+  "/collaborations/:id/issues/:issueId/resolve",
+  handle(async (req, res) => {
+    res.json({
+      collaboration: await resolveCollaborationIssue({ userId: req.user.sub, id: req.params.id, issueId: req.params.issueId, body: req.body || {} }),
+    });
   })
 );
 

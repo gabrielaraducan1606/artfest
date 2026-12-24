@@ -32,14 +32,6 @@ import { verifyVendorCollectionAttributionToken } from "./vendorCollectionAttrib
 import { isVendorCollectionLive } from "./vendorCollectionRules.js";
 
 /*
- * Comisionul Artfest pe shipment-ul unei vânzări "own-sale"
- * (vendorul își promovează propriul produs, prin propriul link/cod)
- * - controlat exclusiv de Artfest, la fel ca CAMPAIGN_COMMISSION_BPS
- * din vendorCampaignRoutes.js. 500 = 5%.
- */
-export const VENDOR_REFERRAL_OWN_SALE_COMMISSION_BPS = 500;
-
-/*
  * Remunerație STANDARD pentru vendorii promoteri (cross-vendor
  * referral) - NU configurabilă de vendor, cerință explicită (audit
  * 2026-09-14, regula finală de business). 2000 = 20% din

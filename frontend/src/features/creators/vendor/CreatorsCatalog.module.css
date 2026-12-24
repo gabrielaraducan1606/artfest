@@ -1,0 +1,763 @@
+/* Artfest Creators 1b - catalogul influencerilor pentru vânzători.
+   Doar variabile de temă (funcționează și în dark mode). */
+
+/* ---------------- „Promovează-ți magazinul” (dashboard) ---------------- */
+
+.promote {
+  margin: 12px 0;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+}
+
+.promoteHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.promoteIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+}
+
+.promoteTitle {
+  margin: 0;
+  font-size: 17px;
+  font-family: var(--font-title, inherit);
+}
+
+.promoteSubtitle {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+.promoteOptions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.promoteOption {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-primary) 4%, var(--surface));
+  color: var(--color-text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.promoteOption:hover,
+.promoteOption:focus-visible {
+  border-color: var(--color-primary);
+  transform: translateY(-1px);
+}
+
+.promoteOption:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.promoteOptionTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.promoteOptionText {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-muted);
+  flex: 1 1 auto;
+}
+
+.promoteOptionCta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+@media (max-width: 640px) {
+  .promoteOptions {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------------- pagina catalogului ---------------- */
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 16px calc(40px + var(--mobile-bottom-bar-h, 0px));
+  color: var(--color-text);
+}
+
+.pageHead {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.pageTitle {
+  margin: 0;
+  font-size: 26px;
+  font-family: var(--font-title, inherit);
+}
+
+.pageSubtitle {
+  margin: 0;
+  max-width: 760px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-muted);
+}
+
+.backLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  font-size: 13px;
+  color: var(--color-muted);
+  text-decoration: none;
+}
+
+.backLink:hover {
+  color: var(--color-primary);
+}
+
+.notice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: var(--surface-muted, var(--surface));
+  border: 1px solid var(--color-border);
+  color: var(--color-muted);
+}
+
+.collabTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.collabTab {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.collabTab[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--surface));
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) repeat(3, minmax(140px, 1fr));
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+}
+
+.filtersRow2 {
+  display: contents;
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.input,
+.select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.input:focus-visible,
+.select:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.searchWrap {
+  position: relative;
+}
+
+.searchWrap svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-muted);
+  pointer-events: none;
+}
+
+.searchWrap .input {
+  padding-left: 34px;
+}
+
+.filtersActions {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.btn,
+.btnPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.btnPrimary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--on-primary, #fff);
+  font-weight: 600;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mobileFilterToggle {
+  display: none;
+}
+
+.resultsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  color: var(--color-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.grid[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+/* ---------------- card ---------------- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+  text-decoration: none;
+  min-width: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.card:hover,
+.card:focus-visible {
+  border-color: var(--color-primary);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.cardHead {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.avatar {
+  flex: 0 0 auto;
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  object-fit: cover;
+  background: var(--surface-muted, var(--color-border));
+}
+
+.avatarLg {
+  width: 96px;
+  height: 96px;
+}
+
+.avatarPlaceholder {
+  display: grid;
+  place-items: center;
+  color: var(--color-muted);
+}
+
+.cardName {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid var(--color-border);
+  background: var(--surface-muted, var(--surface));
+  color: var(--color-text);
+}
+
+.chipAccent {
+  border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--surface));
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.sectionLabel {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.socialList {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.socialList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.declared {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.price {
+  margin-top: auto;
+  padding: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-primary) 6%, var(--surface));
+  border: 1px dashed color-mix(in srgb, var(--color-primary) 35%, transparent);
+}
+
+.priceAmount {
+  display: block;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.priceLabel {
+  display: block;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.priceNote {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-muted);
+}
+
+.noPrice {
+  margin-top: auto;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+/* ---------------- stări ---------------- */
+
+.empty,
+.error {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 36px 16px;
+  text-align: center;
+  border-radius: 14px;
+  border: 1px dashed var(--color-border);
+  color: var(--color-muted);
+}
+
+.error {
+  border-color: color-mix(in srgb, var(--color-danger, #c00) 40%, transparent);
+  color: var(--color-danger, #c00);
+}
+
+.skeleton {
+  height: 260px;
+  border-radius: 14px;
+  background: linear-gradient(90deg, var(--surface) 25%, var(--color-border) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s infinite linear;
+  opacity: 0.6;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.pageBtn {
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pageBtn[aria-current="page"] {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--on-primary, #fff);
+  font-weight: 700;
+}
+
+.pageBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ellipsis {
+  padding: 0 4px;
+  color: var(--color-muted);
+}
+
+/* ---------------- pagina profilului ---------------- */
+
+.profileHero {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 18px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+}
+
+.profileName {
+  margin: 0 0 4px;
+  font-size: 24px;
+  font-family: var(--font-title, inherit);
+  overflow-wrap: anywhere;
+}
+
+.profileLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.panel {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--surface);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 16px;
+}
+
+.bio {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.socialLink {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.socialLink:hover {
+  border-color: var(--color-primary);
+}
+
+.portfolioGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.portfolioItem {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+
+.portfolioImg {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 10px;
+  background: var(--surface-muted, var(--color-border));
+}
+
+.portfolioLink {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  border: 1px dashed var(--color-border);
+  color: var(--color-primary);
+  text-decoration: none;
+  font-size: 13px;
+  text-align: center;
+  padding: 8px;
+}
+
+.portfolioCaption {
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl dt {
+  color: var(--color-muted);
+}
+
+.dl dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+}
+
+/* ---------------- mobil ---------------- */
+
+@media (max-width: 900px) {
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filters .fieldSearch {
+    grid-column: 1 / -1;
+  }
+
+  .profileLayout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .page {
+    padding-top: 14px;
+  }
+
+  .pageTitle {
+    font-size: 22px;
+  }
+
+  .mobileFilterToggle {
+    display: inline-flex;
+  }
+
+  .filters {
+    grid-template-columns: 1fr;
+  }
+
+  .filters[data-open="false"] .collapsible {
+    display: none;
+  }
+
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .profileHero {
+    flex-direction: column;
+    text-align: center;
+  }
+
+  .profileHero .chips {
+    justify-content: center;
+  }
+
+  .resultsBar {
+    flex-wrap: wrap;
+  }
+}
+
+/* ---------------- oferte aprobate (pagina profilului) ---------------- */
+
+.offerList {
+  display: grid;
+  gap: 10px;
+}
+
+.offerItem {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  min-width: 0;
+}
+
+.offerHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.offerTitle {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}

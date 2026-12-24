@@ -124,3 +124,67 @@ export function inviteSendDisabledReason(data) {
   if (!data.willSend) return "Nu există destinatari noi pentru invitație.";
   return null;
 }
+
+/*
+ * Admin -> „Realizează extragerea”: butonul apare mereu în panoul ediției, iar
+ * aici se decide dacă e activ și ce explicație vede Adminul. Aceleași reguli ca
+ * backendul (drawEdition): doar ediție CLOSED, minim 2 participanți, o singură dată.
+ * Statusul NU se schimbă automat la data de închidere: Adminul închide manual.
+ */
+export const SS_MIN_DRAW_PARTICIPANTS = 2;
+
+const fmtRo = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleString("ro-RO", { timeZone: "Europe/Bucharest", dateStyle: "long", timeStyle: "short" })
+    : "";
+};
+
+export function drawAvailability({ edition, participantCount = 0, now = Date.now() } = {}) {
+  if (!edition) return { canDraw: false, showButton: false, reason: "Se încarcă ediția…" };
+  const count = Number(participantCount) || 0;
+  const status = edition.status;
+  if (status === "DRAWN") {
+    const when = fmtRo(edition.drawnAt);
+    return { canDraw: false, showButton: false, reason: `Extragerea a fost deja realizată${when ? ` pe ${when}` : ""} și nu poate fi repetată.` };
+  }
+  if (status === "DRAFT") {
+    return {
+      canDraw: false,
+      showButton: true,
+      reason: "Ediția este ciornă. Publică și deschide înscrierile, apoi închide-le; extragerea se poate face doar cu înscrierile închise.",
+    };
+  }
+  if (status === "OPEN") {
+    const closes = edition.registrationClosesAt ? new Date(edition.registrationClosesAt).getTime() : null;
+    let deadline = " Nu există o dată de închidere setată, deci înscrierile rămân deschise până le închizi.";
+    if (closes && closes <= now) {
+      deadline = ` Termenul de înscriere (${fmtRo(closes)}) a trecut, dar statusul nu se schimbă automat.`;
+    } else if (closes) {
+      deadline = ` Termenul de înscriere este ${fmtRo(closes)}.`;
+    }
+    return {
+      canDraw: false,
+      showButton: true,
+      reason: `Înscrierile sunt încă deschise.${deadline} Apasă „Închide înscrierile”, apoi butonul „Realizează extragerea” devine activ.`,
+    };
+  }
+  if (status === "CLOSED") {
+    if (count < SS_MIN_DRAW_PARTICIPANTS) {
+      return {
+        canDraw: false,
+        showButton: true,
+        reason: `Extragerea are nevoie de cel puțin ${SS_MIN_DRAW_PARTICIPANTS} participanți (acum: ${count}). Poți redeschide înscrierile.`,
+      };
+    }
+    return { canDraw: true, showButton: true, reason: null };
+  }
+  return { canDraw: false, showButton: false, reason: `Status necunoscut: ${status}.` };
+}
+
+// ediția selectată implicit în Admin: cea oficială (non-TEST) cea mai nouă, nu ediția de test
+export function defaultAdminEditionId(editions = []) {
+  const list = Array.isArray(editions) ? editions : [];
+  const official = list.find((e) => !String(e?.key || "").toUpperCase().startsWith("TEST"));
+  return (official || list[0])?.id || "";
+}

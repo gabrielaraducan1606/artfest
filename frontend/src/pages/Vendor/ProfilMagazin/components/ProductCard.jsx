@@ -831,6 +831,8 @@ const handleCart = useCallback(
         await api(`/api/vendor/products/${encodeURIComponent(safe.id)}`, {
           method: "DELETE",
         });
+        // lista magazinului (ProductList) ascultă evenimentul și scoate cardul
+        window.dispatchEvent(new CustomEvent("vendor:productDeleted", { detail: { id: safe.id } }));
         alert("Produs șters.");
       } catch (err) {
         alert(err?.message || "Nu am putut șterge produsul.");

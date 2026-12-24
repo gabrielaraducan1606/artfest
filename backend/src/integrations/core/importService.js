@@ -13,6 +13,7 @@
 //   - moderarea Artfest NU e ocolită: produsul intră PENDING, iar după
 //     creare rulează aceeași moderare ca la produsele create în editor.
 
+import { ProductLimitError, assertProductCreationAllowed, productLimitErrorBody } from "../../services/productLimits.js";
 import { syncVariantAggregate } from "../../services/inventory/inventoryService.js";
 import { IntegrationError } from "./errors.js";
 import { copyImagesToR2 } from "./imageCopier.js";
@@ -94,6 +95,15 @@ export async function importExternalProduct({
   let product;
   try {
     product = await db.$transaction(async (tx) => {
+      // limita de produse a magazinului: un produs nou importat ocupă un loc, ca orice produs creat
+      try {
+        await assertProductCreationAllowed(tx, { serviceId });
+      } catch (limitError) {
+        if (limitError instanceof ProductLimitError) {
+          throw new IntegrationError("products_limit_reached", productLimitErrorBody(limitError.info).message, { retryable: false });
+        }
+        throw limitError;
+      }
       const created = await tx.product.create({
         data: {
           serviceId,

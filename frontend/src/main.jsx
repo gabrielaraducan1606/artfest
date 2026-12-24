@@ -13,6 +13,25 @@ import {
 } from "../services/analytics.js";
 
 import "./styles/variables.css";
+import { storefrontHostFromLocation } from "./features/storefront/storefrontPaths.js";
+
+/*
+ * Magazinele independente (aplicația Storefront): DOAR în dezvoltare locală, pe domeniile de test
+ * <domeniu>.localhost (domeniile simulate din Admin). Într-un build de producție doar cu
+ * VITE_STOREFRONT_HOSTING_ENABLED=1, pe un host care nu e al Artfest (implicit OPRIT). Pe aceste adrese nu pornesc contul Artfest, analytics
+ * sau pixelul de marketing.
+ */
+const STOREFRONT_HOST =
+  typeof window !== "undefined"
+    ? storefrontHostFromLocation(window.location, {
+        dev: import.meta.env.DEV,
+        // găzduirea publică a magazinelor: oprită până la aprobarea lansării (vezi docs/domenii-seo-magazine.md)
+        hosting: import.meta.env.VITE_STOREFRONT_HOSTING_ENABLED === "1",
+        // previzualizarea Vercel de test (niciodată producția: VITE_VERCEL_ENV e setat de Vercel la build)
+        previewStoreHost: import.meta.env.VITE_VERCEL_ENV === "preview" ? import.meta.env.VITE_STOREFRONT_PREVIEW_STORE_HOST || null : null,
+        platformHosts: String(import.meta.env.VITE_PLATFORM_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
+      })
+    : null;
 
 /* =========================================================
    SCROLL RESTORATION
@@ -45,7 +64,7 @@ if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
  * "Accept toate", Pixelul va fi
  * inițializat automat.
  */
-setupAnalyticsConsentListener();
+if (!STOREFRONT_HOST) setupAnalyticsConsentListener();
 
 /*
  * PageView inițial.
@@ -53,7 +72,7 @@ setupAnalyticsConsentListener();
  * Dacă marketingul nu este acceptat,
  * funcția nu trimite nimic către Meta.
  */
-trackPageView();
+if (!STOREFRONT_HOST) trackPageView();
 
 /* =========================================================
    REACT
@@ -74,8 +93,14 @@ const tree = (
   </AuthProvider>
 );
 
-root.render(
-  isProd
-    ? tree
-    : tree
-);
+if (STOREFRONT_HOST) {
+  import("./features/storefront/StorefrontPublicApp.jsx").then(({ default: StorefrontPublicApp }) => {
+    root.render(<StorefrontPublicApp host={STOREFRONT_HOST} />);
+  });
+} else {
+  root.render(
+    isProd
+      ? tree
+      : tree
+  );
+}

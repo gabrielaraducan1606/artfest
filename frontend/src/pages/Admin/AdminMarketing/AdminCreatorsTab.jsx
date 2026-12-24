@@ -5,12 +5,15 @@
 // publicată vs. cea trimisă, oferte, istoric și acțiunile: Aprobă / Cere
 // modificări / Respinge / Suspendă / Reactivează (motiv obligatoriu unde e cazul).
 // Moderare doar: fără acțiuni financiare. Link direct: ?tab=creators&profile=<id>.
+// Etapa 1c: ofertele se verifică tot aici - coada „Oferte de verificat” (deasupra listei)
+// deschide profilul, iar în detaliu fiecare ofertă are Aprobă / Solicită modificări /
+// Respinge, cu versiunea trimisă alături de cea văzută acum de vânzători.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../../../lib/api";
-import { CREATORS_ADMIN_API, formatLei, friendlyError } from "../../../features/creators/creatorsLogic.js";
+import { CREATORS_ADMIN_API, formatLei, friendlyError, offerReviewView } from "../../../features/creators/creatorsLogic.js";
 import { refreshCreatorsPending } from "./creatorsPending.js";
 import { ConfirmDialog, CreatorProfilePreview, SkeletonBlock } from "../../../features/creators/creatorsShared.jsx";
 import { cx, labelOf } from "../../../features/creators/creatorsClient.js";
@@ -42,7 +45,30 @@ const EVENT_LABEL = {
   PAUSED: "Pus pe pauză de influencer",
   RESUMED: "Reactivat de influencer",
   OFFER_DEACTIVATED_BY_ADMIN: "Ofertă dezactivată de Admin",
+  OFFER_SUBMITTED: "Ofertă trimisă spre verificare",
+  OFFER_APPROVED: "Ofertă aprobată",
+  OFFER_CHANGES_REQUESTED: "Modificări solicitate la ofertă",
+  OFFER_REJECTED: "Ofertă respinsă",
 };
+
+// moderarea unei oferte (versiunea văzută de Admin se trimite ca expectedVersion)
+const OFFER_ACTIONS = {
+  approve: { label: "Aprobă oferta", title: "Aprobi oferta?", confirm: "Aprobă", reason: false, allowed: "canApprove", text: "Versiunea trimisă devine vizibilă vânzătorilor (dacă oferta e activă). Influencerul primește email și notificare." },
+  "request-changes": { label: "Solicită modificări", title: "Soliciți modificări la ofertă?", confirm: "Trimite cererea", reason: true, allowed: "canRequestChanges", text: "Mesajul ajunge la influencer (email + notificare). Dacă oferta are o versiune aprobată, aceasta rămâne vizibilă." },
+  reject: { label: "Respinge", title: "Respingi oferta?", confirm: "Respinge", reason: true, danger: true, allowed: "canReject", text: "Oferta nu va apărea vânzătorilor. Motivul ajunge la influencer." },
+};
+const DEACTIVATE_OFFER = { title: "Dezactivezi oferta?", confirm: "Dezactivează", reason: true, danger: true, text: "Oferta dispare imediat de la vânzători. Influencerul nu o va putea reactiva." };
+
+function OfferVersionSummary({ v, options }) {
+  if (!v) return null;
+  return (
+    <span className={styles.small}>
+      {labelOf(options?.offerTypes, v.type)} · {labelOf(options?.platforms, v.platform)} · {(v.deliverables || []).map((d) => `${d.count} × ${labelOf(options?.contentTypes, d.type)}`).join(", ")} · {v.turnaroundDays} zile
+      {v.creatorFeeCents != null ? ` · ${formatLei(v.creatorFeeCents)} (remunerația dorită)` : ""}
+      {v.acceptsProduct ? " · acceptă și produs" : ""}
+    </span>
+  );
+}
 
 const EMAIL_LABEL = { SENT: "email trimis", FAILED: "email eșuat (se reîncearcă)", PENDING: "email în curs" };
 
@@ -67,7 +93,7 @@ const formatDate = (value) => (value ? new Date(value).toLocaleString("ro-RO", {
 function ProfileDetail({ id, options, onChanged, onClose }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(null); // { action, offerId? }
+  const [pending, setPending] = useState(null); // { action, offerId?, offerAction?, expectedVersion? }
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   // la deschiderea profilului, detaliul (cu butoanele de moderare) e adus pe ecran -
@@ -97,9 +123,11 @@ function ProfileDetail({ id, options, onChanged, onClose }) {
     setError("");
     try {
       const url = pending.offerId
-        ? `${CREATORS_ADMIN_API}/profiles/${encodeURIComponent(id)}/offers/${encodeURIComponent(pending.offerId)}/deactivate`
+        ? `${CREATORS_ADMIN_API}/profiles/${encodeURIComponent(id)}/offers/${encodeURIComponent(pending.offerId)}/${pending.offerAction || "deactivate"}`
         : `${CREATORS_ADMIN_API}/profiles/${encodeURIComponent(id)}/${pending.action}`;
-      const res = await api(url, { method: "POST", body: { reason: reason.trim() || null } });
+      const body = { reason: reason.trim() || null };
+      if (pending.offerAction) body.expectedVersion = pending.expectedVersion;
+      const res = await api(url, { method: "POST", body });
       setData(res);
       setPending(null);
       setReason("");
@@ -107,6 +135,8 @@ function ProfileDetail({ id, options, onChanged, onClose }) {
     } catch (e) {
       // mesajul exact al câmpului (ex. „Scrie motivul…”), nu doar „Verifică datele completate.”
       setError(e?.data?.fields?.reason || friendlyError(e, "Acțiunea nu a reușit."));
+      // o versiune nouă trimisă între timp: reîncărcăm detaliul, ca Adminul să vadă ce aprobă
+      if (e?.data?.error === "version_conflict") load();
     } finally {
       setBusy(false);
     }
@@ -117,7 +147,8 @@ function ProfileDetail({ id, options, onChanged, onClose }) {
   }
 
   const { profile, account, offers, events, actions } = data;
-  const action = pending ? (pending.offerId ? { title: "Dezactivezi oferta?", confirm: "Dezactivează", reason: true, danger: true, text: "Influencerul nu o va putea reactiva." } : ACTIONS[pending.action]) : null;
+  const action = pending ? (pending.offerId ? (pending.offerAction ? OFFER_ACTIONS[pending.offerAction] : DEACTIVATE_OFFER) : ACTIONS[pending.action]) : null;
+  const offersPending = offers.filter((o) => o.actions?.canApprove).length;
   const toPreview = (snapshot) => (snapshot ? { ...snapshot, acceptsProducts: profile.acceptsProducts, acceptsPaid: profile.acceptsPaid, typicalTurnaroundDays: profile.typicalTurnaroundDays } : null);
 
   return (
@@ -213,36 +244,62 @@ function ProfileDetail({ id, options, onChanged, onClose }) {
         </div>
       </div>
 
-      <h4 className={styles.label} style={{ marginTop: 18 }}>
-        Oferte ({offers.length})
+      <h4 className={styles.label} style={{ marginTop: 18 }} id="creator-offers-title">
+        Oferte ({offers.length}){offersPending ? ` · ${offersPending} de verificat` : ""}
       </h4>
       {offers.length === 0 ? (
         <p className={cx(styles.muted, styles.small)}>Fără oferte.</p>
       ) : (
         <div className={styles.grid}>
-          {offers.map((o) => (
-            <div key={o.id} className={cx(styles.offerCard, !o.isActive && styles.offerInactive)}>
+          {offers.map((o) => {
+            const review = offerReviewView(o);
+            return (
+            <div key={o.id} className={cx(styles.offerCard, !o.isActive && styles.offerInactive)} data-admin-offer={o.id}>
               <strong>
                 {o.title} <span className={cx(styles.muted, styles.small)}>v{o.version}</span>
               </strong>
-              <span className={styles.small}>
-                {labelOf(options?.offerTypes, o.type)} · {labelOf(options?.platforms, o.platform)} · {o.deliverables.map((d) => `${d.count} × ${labelOf(options?.contentTypes, d.type)}`).join(", ")}
-                {o.creatorFeeCents != null ? ` · ${formatLei(o.creatorFeeCents)} (remunerația dorită)` : ""}
-              </span>
-              {o.description && <span className={cx(styles.small, styles.muted)}>{o.description}</span>}
-              {o.disabledByAdmin ? (
-                <span className={cx(styles.badge, styles.tone_danger)} style={{ justifySelf: "start" }}>
-                  Dezactivată de Admin
-                </span>
-              ) : (
-                <div>
-                  <button type="button" className={styles.btnDanger} onClick={() => { setReason(""); setPending({ action: "offer", offerId: o.id }); }}>
-                    Dezactivează oferta
-                  </button>
+              <div className={styles.offerReview}>
+                <span className={cx(styles.badge, styles[`tone_${review.tone}`])}>{review.label}</span>
+                {!o.isActive && !o.disabledByAdmin && <span className={cx(styles.badge, styles.tone_muted)}>Inactivă (setată de influencer)</span>}
+                {review.visibleToVendors && <span className={cx(styles.badge, styles.tone_info)}>Vizibilă vânzătorilor{o.hasPendingChanges ? ` (v${o.approvedVersion})` : ""}</span>}
+              </div>
+              <span className={cx(styles.label)} style={{ margin: 0 }}>{o.actions?.canApprove ? `Versiunea trimisă (v${o.version}) - de verificat` : `Versiunea curentă (v${o.version})`}</span>
+              <OfferVersionSummary v={o} options={options} />
+              {o.description && <span className={cx(styles.small, styles.muted)} style={{ whiteSpace: "pre-wrap" }}>{o.description}</span>}
+              {o.conditions && <span className={cx(styles.small, styles.muted)} style={{ whiteSpace: "pre-wrap" }}>Condiții: {o.conditions}</span>}
+              {o.hasPendingChanges && o.approved && (
+                <div className={styles.message} style={{ display: "grid", gap: 4 }}>
+                  <strong>Ce văd vânzătorii acum (v{o.approvedVersion}): {o.approved.title}</strong>
+                  <OfferVersionSummary v={o.approved} options={options} />
                 </div>
               )}
+              {o.reviewMessage && ["CHANGES_REQUESTED", "REJECTED"].includes(o.reviewStatus) && (
+                <span className={cx(styles.small, styles.muted)}>Ultimul mesaj către influencer: {o.reviewMessage}</span>
+              )}
+              <div className={styles.actions}>
+                {Object.entries(OFFER_ACTIONS)
+                  .filter(([, a]) => o.actions?.[a.allowed])
+                  .map(([key, a]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={a.danger ? styles.btnDanger : key === "approve" ? styles.btnPrimary : styles.btn}
+                      onClick={() => { setReason(""); setPending({ action: "offer", offerId: o.id, offerAction: key, expectedVersion: o.version }); }}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                {o.disabledByAdmin ? (
+                  <span className={cx(styles.badge, styles.tone_danger)}>Dezactivată de Admin</span>
+                ) : (
+                  <button type="button" className={styles.btnGhost} onClick={() => { setReason(""); setPending({ action: "offer", offerId: o.id }); }}>
+                    Dezactivează oferta
+                  </button>
+                )}
+              </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -252,7 +309,8 @@ function ProfileDetail({ id, options, onChanged, onClose }) {
       <ol className={styles.small} style={{ paddingLeft: 18, lineHeight: 1.7 }}>
         {events.map((e) => (
           <li key={e.id}>
-            <strong>{EVENT_LABEL[e.type] || e.type}</strong> · {formatDate(e.createdAt)} · {e.actorRole === "ADMIN" ? "Admin" : "influencer"}
+            <strong>{EVENT_LABEL[e.type] || e.type}</strong>
+            {e.offer?.title ? ` „${e.offer.title}”${e.offer.version ? ` (v${e.offer.version})` : ""}` : ""} · {formatDate(e.createdAt)} · {e.actorRole === "ADMIN" ? "Admin" : "influencer"}
             {EMAIL_LABEL[e.emailStatus] ? ` · ${EMAIL_LABEL[e.emailStatus]}` : ""}
             {e.reason && <div className={styles.muted}>Motiv: {e.reason}</div>}
           </li>
@@ -292,6 +350,7 @@ export default function AdminCreatorsTab() {
   const [data, setData] = useState(null);
   const [options, setOptions] = useState(null);
   const [error, setError] = useState("");
+  const [offerQueue, setOfferQueue] = useState(null);
 
   const load = useCallback(() => {
     const qs = new URLSearchParams({ page: String(page) });
@@ -301,7 +360,11 @@ export default function AdminCreatorsTab() {
     api(`${CREATORS_ADMIN_API}/profiles?${qs}`)
       .then(setData)
       .catch((e) => setError(friendlyError(e, "Nu am putut încărca profilurile Creators.")));
-    // contorul „în verificare” (subtab + meniul Admin) - inclusiv după aprobare/respingere/modificări
+    // ofertele care așteaptă o decizie (indiferent de filtrul profilurilor)
+    api(`${CREATORS_ADMIN_API}/offers`)
+      .then(setOfferQueue)
+      .catch(() => setOfferQueue((prev) => prev || { items: [], total: 0 }));
+    // contorul „de verificat” (profiluri + oferte; subtab + meniul Admin) - inclusiv după decizii
     refreshCreatorsPending(api);
   }, [status, q, page]);
 
@@ -352,9 +415,12 @@ export default function AdminCreatorsTab() {
     <div style={{ display: "grid", gap: 16 }}>
       <div className={styles.cardHead} style={{ flexWrap: "wrap" }}>
         <div>
-          <h2 className={styles.cardTitle}>Artfest Creators{data?.pendingCount ? ` · ${data.pendingCount} în verificare` : ""}</h2>
+          <h2 className={styles.cardTitle}>
+            Artfest Creators{data?.pendingCount ? ` · ${data.pendingCount} ${data.pendingCount === 1 ? "profil" : "profiluri"} în verificare` : ""}
+            {offerQueue?.total ? ` · ${offerQueue.total} ${offerQueue.total === 1 ? "ofertă" : "oferte"} de verificat` : ""}
+          </h2>
           <p className={cx(styles.muted, styles.small)} style={{ margin: "4px 0 0" }}>
-            Moderarea profilurilor profesionale. Aprobarea nu schimbă nimic în programul de afiliere.
+            Moderarea profilurilor și a ofertelor. Aprobarea nu schimbă nimic în programul de afiliere.
           </p>
         </div>
         <div className={styles.actions}>
@@ -373,6 +439,37 @@ export default function AdminCreatorsTab() {
       </div>
 
       {error && <p className={styles.alert}>{error}</p>}
+
+      {offerQueue?.items?.length > 0 && (
+        <section className={styles.card} aria-labelledby="offer-queue-title" data-offer-queue>
+          <h3 id="offer-queue-title" className={styles.cardTitle} style={{ fontSize: 16 }}>
+            Oferte de verificat ({offerQueue.total})
+          </h3>
+          <p className={cx(styles.muted, styles.small)} style={{ margin: "4px 0 10px" }}>
+            Ofertele noi apar vânzătorilor doar după aprobare. La o ofertă deja aprobată, vânzătorii văd versiunea aprobată până la decizia ta.
+          </p>
+          <div className={styles.grid}>
+            {offerQueue.items.map((item) => (
+              <button
+                key={item.offerId}
+                type="button"
+                className={cx(styles.choice, selected === item.profileId && styles.choiceActive)}
+                onClick={() => select(item.profileId)}
+                style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "center", textAlign: "left" }}
+              >
+                <span style={{ display: "grid", gap: 2, minWidth: 0 }}>
+                  <strong style={{ overflowWrap: "anywhere" }}>{item.title || "Fără titlu"}</strong>
+                  <span className={styles.small}>
+                    {item.profileName} · v{item.version} · trimisă {formatDate(item.submittedAt)}
+                    {item.isActive ? "" : " · inactivă"}
+                  </span>
+                </span>
+                <span className={cx(styles.badge, styles.tone_warning)}>{item.isUpdate ? "Modificare" : "Ofertă nouă"}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {selected && <ProfileDetail key={selected} id={selected} options={options} onChanged={load} onClose={() => select(null)} />}
 

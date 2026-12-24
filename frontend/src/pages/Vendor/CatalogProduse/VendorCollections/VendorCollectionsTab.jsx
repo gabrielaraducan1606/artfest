@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, HandCoins, Link2, Sparkles } from "lucide-react";
 import { api } from "../../../../lib/api.js";
+import { OWN_ATTRIBUTION_ENABLED } from "../../../../config/features.js";
+import { ownOrdersRate } from "../../Subscription/commissionTexts.js";
+import { useVendorCommissionRates } from "../../Subscription/useSubscriptionBilling.js";
 import { uploadFile } from "../../../../lib/uploadFile.js";
 import CollectionItemsManager from "./CollectionItemsManager.jsx";
 import CollectionProductPicker from "./CollectionProductPicker.jsx";
@@ -51,14 +54,16 @@ const STATUS_LABELS = {
  * isActive=false (status INACTIVE). Programată / expirată se afișează.
  * Calea vine din backend (publicPath = /colectie-vendor/:slug).
  */
-function collectionPublicUrl(collection) {
+function collectionPublicUrl(collection, referralCode = null) {
   if (!collection || collection.status === "INACTIVE") return null;
 
   const slug = String(collection.slug || "").trim();
   if (!slug) return null;
 
   const path = collection.publicPath || `/colectie-vendor/${encodeURIComponent(slug)}`;
-  return `${window.location.origin}${path}`;
+  const url = `${window.location.origin}${path}`;
+  // linkul copiat de vânzător e o sursă proprie: clientul venit prin el rămâne al magazinului
+  return referralCode ? `${url}?ref=${encodeURIComponent(referralCode)}` : url;
 }
 
 function errorMessage(err, fallback) {
@@ -81,6 +86,7 @@ function StepHeading({ number, title, subtitle, id }) {
 }
 
 export default function VendorCollectionsTab() {
+  const commissionRates = useVendorCommissionRates();
   const [collections, setCollections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -266,10 +272,14 @@ export default function VendorCollectionsTab() {
   }
 
   async function copyPublicLink(collection) {
-    const url = collectionPublicUrl(collection);
-    if (!url) return; // inactivă / fără slug: fără link mort
+    if (!collectionPublicUrl(collection)) return; // inactivă / fără slug: fără link mort
 
     try {
+      // generat o singură dată; apelurile următoare întorc codul existent
+      const referral = OWN_ATTRIBUTION_ENABLED
+        ? await api("/api/vendors/me/referral-code/generate", { method: "POST" })
+        : null;
+      const url = collectionPublicUrl(collection, referral?.referralCode);
       await navigator.clipboard.writeText(url);
       setCopiedId(collection.id);
       window.setTimeout(
@@ -400,7 +410,9 @@ export default function VendorCollectionsTab() {
         <h2>Colecții</h2>
         <p>
           O colecție e o selecție de produse - ale tale și ale altor magazine Artfest - cu un
-          link public. Pentru produsele tale plătești comision Artfest redus (5%) și poți oferi
+          link public. {OWN_ATTRIBUTION_ENABLED
+            ? "Clienții veniți prin linkul copiat de aici rămân clienții tăi: plătești comisionul pentru comenzi proprii al planului tău. Poți oferi și"
+            : `Pentru produsele tale, comisionul Artfest este ${ownOrdersRate(commissionRates)} și poți oferi`}{" "}
           o reducere; pentru produsele altor magazine poți primi remunerație din recomandare,
           în funcție de comenzile eligibile.
           Vânzătorul rămâne mereu magazinul produsului.

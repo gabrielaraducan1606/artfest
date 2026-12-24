@@ -31,6 +31,18 @@
  * scriere directă în DB de aici.
  */
 
+import crypto from "node:crypto";
+import { meteredAiRun } from "../services/ai/aiCreditMetering.js";
+import { AiCreditsTemporarilyUnavailableError, AiCreditsUnavailableError } from "../services/ai/aiMeteredOperation.js";
+
+/** Răspuns AI neinterpretabil la o acțiune taxabilă: eșec, creditele se restituie. */
+class InvalidAiActionResponse extends Error {}
+
+/** Cheia de idempotență a unei confirmări de cost (același jeton = aceeași operațiune, debitată o singură dată). */
+function confirmationKey(confirmation) {
+  const token = typeof confirmation === "string" ? confirmation : confirmation?.token;
+  return token ? crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 32) : null;
+}
 import { openai } from "../lib/openai.js";
 import { getRelevantPlatformKnowledge } from "./knowledgeRetrieval.js";
 import { tokenizeSearchText } from "../lib/textRelevance.js";
@@ -169,6 +181,13 @@ import {
   getInfluencerDiscountCodes,
   getInfluencerTodayRecommendations,
 } from "../services/influencerAssistantCommands.js";
+import { aiResponsesCreate } from "../services/ai/aiUsageContext.js";
+import { isAiFeatureEnabled } from "../services/ai/aiSettings.js";
+import {
+  isCreditConfirmationEnabled,
+  issueCreditConfirmation,
+  verifyCreditConfirmation,
+} from "../services/ai/aiCreditConfirmation.js";
 
 const ROUTER_MODEL = "gpt-4.1-mini";
 
@@ -347,7 +366,7 @@ export async function classifyCopilotMessage({
   history = [],
   audience = "USER",
 }) {
-  const response = await openai.responses.create({
+  const response = await aiResponsesCreate(openai, "assistant_classify", {
     model: ROUTER_MODEL,
 
     text: { format: { type: "json_object" } },
@@ -432,7 +451,7 @@ async function buildKnowledgeAnswer({
     };
   }
 
-  const response = await openai.responses.create({
+  const response = await aiResponsesCreate(openai, "assistant_knowledge", {
     model: "gpt-4.1",
 
     text: { format: { type: "json_object" } },
@@ -717,59 +736,121 @@ async function handlePlatformAction({
     return { commandType: "UPDATE_PRODUCT", ...result };
   }
 
-  const response = await openai.responses.create({
-    model: "gpt-4.1",
-
-    text: { format: { type: "json_object" } },
-
-    input: [
-      {
-        role: "user",
-
-        content: [
-          {
-            type: "input_text",
-
-            text: buildVendorAssistantPrompt({
-              message,
-              history,
-              pendingContext,
-            }),
-          },
-        ],
-      },
-    ],
-  });
-
-  const parsed = safeJsonParse(response.output_text);
-
-  if (!parsed) {
+  /*
+   * Asistentul e GRATUIT doar pentru întrebări. Interpretarea și executarea unei acțiuni în cont
+   * (assistant_platform_action) consumă credite: când confirmarea e pornită
+   * (AI_CREDITS_CONFIRM_ACTIONS), utilizatorul vede costul și confirmă ÎNAINTE de apelul AI.
+   * Jetonul e semnat de server și legat de utilizator + acțiune + mesaj (aiCreditConfirmation.js).
+   * Implicit oprit: comportamentul de azi rămâne neschimbat.
+   */
+  // oprită din Admin (aiSettings): niciun apel AI, mesaj clar
+  if (!isAiFeatureEnabled("assistant_platform_action")) {
     return {
       resultType: "answer",
-
-      message:
-        "Modelul AI nu a returnat un răspuns valid pentru această acțiune.",
+      message: "Acțiunile AI în cont sunt oprite temporar. Poți face modificarea direct din pagina produsului sau încerca mai târziu.",
     };
   }
 
-  /*
-   * Dacă LLM-ul (din promptul complet, care poate clasifica orice
-   * commandType din Costuri & Profit, nu doar cele 5 din registry)
-   * a extras un commandType care NU e o acțiune înregistrată -
-   * ex. o întrebare de citire (READ_PROFITABILITY) strecurată aici
-   * - o tratăm tot ca răspuns valid (dispatchCommand știe să
-   * răspundă corect la orice commandType), doar că nu mai verificăm
-   * separat "e o acțiune cunoscută" - dispatchCommand e sursa de
-   * adevăr, actionRegistry.js e doar un filtru declarativ pentru
-   * routing, nu o restricție dublă.
-   */
-  const result = await dispatchCommand(vendor.id, parsed, {
-    pendingContext,
-    message,
-    currentEntity,
-  });
+  if (isCreditConfirmationEnabled()) {
+    const check = verifyCreditConfirmation({
+      token: conversationContext?.creditConfirmation,
+      userId: userSub,
+      feature: "assistant_platform_action",
+      message,
+    });
 
-  return { commandType: parsed.commandType, ...result };
+    if (!check.ok) {
+      const quote = issueCreditConfirmation({
+        userId: userSub,
+        feature: "assistant_platform_action",
+        message,
+      });
+
+      return {
+        resultType: "credit_confirmation",
+        message: `Această acțiune folosește ${quote.credits} ${quote.credits === 1 ? "credit AI" : "credite AI"}. Confirmi executarea?`,
+        creditConfirmation: quote,
+        pendingMessage: message,
+      };
+    }
+  }
+
+  /*
+   * Credite AI (oprit implicit): rezervare înainte de apelul AI, debitare doar dacă acțiunea s-a interpretat și
+   * executat, restituire la eșec. O cheie per confirmare / mesaj previne debitarea dublă la reîncercare.
+   */
+  try {
+    const { result: outcome } = await meteredAiRun({
+      vendorId: vendor.id,
+      feature: "assistant_platform_action",
+      idempotencyKey: confirmationKey(conversationContext?.creditConfirmation),
+      operation: async () => {
+        const response = await aiResponsesCreate(openai, "assistant_platform_action", {
+          model: "gpt-4.1",
+
+          text: { format: { type: "json_object" } },
+
+          input: [
+            {
+              role: "user",
+
+              content: [
+                {
+                  type: "input_text",
+
+                  text: buildVendorAssistantPrompt({
+                    message,
+                    history,
+                    pendingContext,
+                  }),
+                },
+              ],
+            },
+          ],
+        });
+
+        const parsed = safeJsonParse(response.output_text);
+
+        if (!parsed) {
+          // eșec: creditele rezervate se restituie (nimic debitat)
+          throw new InvalidAiActionResponse();
+        }
+
+        /*
+         * Dacă LLM-ul (din promptul complet, care poate clasifica orice
+         * commandType din Costuri & Profit, nu doar cele 5 din registry)
+         * a extras un commandType care NU e o acțiune înregistrată -
+         * ex. o întrebare de citire (READ_PROFITABILITY) strecurată aici
+         * - o tratăm tot ca răspuns valid (dispatchCommand știe să
+         * răspundă corect la orice commandType), doar că nu mai verificăm
+         * separat "e o acțiune cunoscută" - dispatchCommand e sursa de
+         * adevăr, actionRegistry.js e doar un filtru declarativ pentru
+         * routing, nu o restricție dublă.
+         */
+        const result = await dispatchCommand(vendor.id, parsed, {
+          pendingContext,
+          message,
+          currentEntity,
+        });
+
+
+        return { commandType: parsed.commandType, ...result };
+      },
+    });
+    return outcome;
+  } catch (error) {
+    if (error instanceof InvalidAiActionResponse) {
+      return { resultType: "answer", message: "Modelul AI nu a returnat un răspuns valid pentru această acțiune." };
+    }
+    if (error instanceof AiCreditsUnavailableError || error instanceof AiCreditsTemporarilyUnavailableError) {
+      return {
+        resultType: "credits_unavailable",
+        message: error.message,
+        credits: { reason: error.reason || error.code, available: error.available ?? null },
+      };
+    }
+    throw error;
+  }
 }
 
 /*

@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { api } from "../../lib/api";
-import { CREATORS_API, CREATOR_ROUTES, centsToInput, fieldErrors, formatLei, friendlyError, isValidLeiInput } from "./creatorsLogic.js";
+import { CREATORS_API, CREATOR_ROUTES, centsToInput, fieldErrors, formatLei, friendlyError, isValidLeiInput, offerReviewView } from "./creatorsLogic.js";
 import { ConfirmDialog, SkeletonBlock } from "./creatorsShared.jsx";
 import { cx, labelOf, useCreatorState } from "./creatorsClient.js";
 import styles from "./Creators.module.css";
@@ -222,7 +222,14 @@ export default function CreatorOffersPage() {
   function onSaved(item) {
     setOffers((list) => (list.some((o) => o.id === item.id) ? list.map((o) => (o.id === item.id ? item : o)) : [...list, item]));
     setEditing(null);
-    setNotice("Oferta a fost salvată.");
+    // fiecare modificare reală se trimite automat spre verificare
+    setNotice(
+      item.reviewStatus === "PENDING"
+        ? item.approvedVersion
+          ? "Modificările au fost trimise spre verificare. Până la aprobare, vânzătorii văd versiunea aprobată anterior."
+          : "Oferta a fost trimisă spre verificare. Apare vânzătorilor după aprobarea echipei Artfest."
+        : "Oferta a fost salvată."
+    );
   }
 
   async function setActive(offer, active) {
@@ -272,7 +279,10 @@ export default function CreatorOffersPage() {
       </div>
       <p className={styles.eyebrow}>Artfest Creators</p>
       <h1 className={styles.title}>Ofertele mele</h1>
-      <p className={styles.lead}>Pachetele tale de promovare. O modificare nu schimbă condițiile colaborărilor deja acceptate.</p>
+      <p className={styles.lead}>
+        Pachetele tale de promovare. Fiecare ofertă nouă sau modificată este verificată de echipa Artfest înainte să apară vânzătorilor. O modificare nu
+        schimbă condițiile colaborărilor deja acceptate.
+      </p>
 
       {notice && (
         <p className={styles.success} role="status">
@@ -310,14 +320,33 @@ export default function CreatorOffersPage() {
 
       {!editing && (
         <div className={cx(styles.grid, styles.grid2)}>
-          {offers.map((offer) => (
-            <article key={offer.id} className={cx(styles.offerCard, !offer.isActive && styles.offerInactive)}>
+          {offers.map((offer) => {
+            const review = offerReviewView(offer);
+            return (
+            <article key={offer.id} className={cx(styles.offerCard, !offer.isActive && styles.offerInactive)} data-offer-id={offer.id}>
               <div className={styles.cardHead} style={{ marginBottom: 0 }}>
                 <h2 className={styles.cardTitle} style={{ fontSize: 16 }}>
                   {offer.title}
                 </h2>
                 <span className={cx(styles.badge, offer.isActive ? styles.tone_success : styles.tone_muted)}>{offer.disabledByAdmin ? "Dezactivată de Artfest" : offer.isActive ? "Activă" : "Inactivă"}</span>
               </div>
+              {!offer.disabledByAdmin && (
+                <div className={styles.offerReview} data-offer-review={offer.reviewStatus}>
+                  <span className={cx(styles.badge, styles[`tone_${review.tone}`])}>{review.label}</span>
+                  {review.detail && <span className={cx(styles.small, styles.muted)}>{review.detail}</span>}
+                </div>
+              )}
+              {offer.reviewMessage && ["CHANGES_REQUESTED", "REJECTED"].includes(offer.reviewStatus) && (
+                <p className={styles.message} style={{ margin: 0 }}>
+                  <strong>Mesajul echipei Artfest:</strong> {offer.reviewMessage}
+                </p>
+              )}
+              {offer.hasPendingChanges && offer.approved && (
+                <p className={cx(styles.small, styles.muted)} style={{ margin: 0 }}>
+                  Vânzătorii văd acum: „{offer.approved.title}”
+                  {offer.approved.creatorFeeCents != null ? ` · ${formatLei(offer.approved.creatorFeeCents)}` : ""}
+                </p>
+              )}
               <div className={styles.offerMeta}>
                 <span>{labelOf(options?.offerTypes, offer.type)}</span>·<span>{labelOf(options?.platforms, offer.platform)}</span>·<span>{offer.turnaroundDays} zile</span>
               </div>
@@ -348,7 +377,8 @@ export default function CreatorOffersPage() {
                 )}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
 

@@ -15,6 +15,7 @@ import {
   PauseCircle,
   PlayCircle,
   Crown,
+  Store,
 } from "lucide-react";
 import settingsStyles from "./Settings.module.css";
 import EasyboxLogisticsNote from "../../../components/Courier/EasyboxLogisticsNote.jsx";
@@ -23,9 +24,11 @@ import { shippingSetupAfterSave, shippingSetupWarning } from "./shippingSetupVie
 import onboardingStyles from "../Onboarding/OnBoardingDetails/OnBoardingDetails.module.css";
 import ProfileTab from "../Onboarding/OnBoardingDetails/tabs/ProfileTabBoarding.jsx";
 import BillingTab from "../Onboarding/OnBoardingDetails/tabs/BillingTab.jsx";
-import PaymentTab from "../Onboarding/OnBoardingDetails/tabs/PaymentTab.jsx";
+import InvoicingSettings from "../../../components/Invoicing/InvoicingSettings.jsx";
 import ConnectPayoutsTab from "../Onboarding/OnBoardingDetails/tabs/ConnectPayoutsTab.jsx";
 import VendorSubscriptionPlans from "../Subscription/VendorSubscriptionPlans.jsx";
+import SalesChannels from "./salesChannels/SalesChannels.jsx";
+import IndependentStoresOverview from "../../../features/planServices/IndependentStoresOverview.jsx";
 
 import MarketingPreferences from "../../User/MarketingPreferences/MarketingPreferences.jsx";
 import CourierSettings from "./couriers/CourierSettings.jsx";
@@ -87,7 +90,7 @@ const isEmail = (value) =>
   /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value || "").trim());
 
 function EmbeddedOnboarding({ tab }) {
-  const activeTab = ["profil", "facturare", "plata"].includes(tab) ? tab : "profil";
+  const activeTab = ["profil", "facturare"].includes(tab) ? tab : "profil";
 
   const [services, setServices] = useState([]);
   const [err, setErr] = useState("");
@@ -275,8 +278,6 @@ function EmbeddedOnboarding({ tab }) {
           onContinue={() => {}}
         />
       )}
-
-      {activeTab === "plata" && <PaymentTab />}
     </section>
   );
 }
@@ -892,7 +893,8 @@ export default function SettingsPage() {
     { key: "marketing", label: "Marketing", icon: <Megaphone size={16} /> },
     { key: "security", label: "Securitate", icon: <Shield size={16} /> },
     { key: "billing", label: "Date facturare", icon: <UserIcon size={16} /> },
-    { key: "subscription", label: "Abonamentul meu", icon: <Crown size={16} /> },
+    { key: "subscription", label: "Abonament și plăți", icon: <Crown size={16} /> },
+    { key: "channels", label: "Marketplace și magazine", icon: <Store size={16} /> },
     { key: "payouts", label: "Încasări Stripe", icon: <CreditCard size={16} /> },
     { key: "danger", label: "Ștergere cont", icon: <Trash2 size={16} /> },
   ];
@@ -905,6 +907,7 @@ export default function SettingsPage() {
     "security",
     "billing",
     "subscription",
+    "channels",
     "payouts",
     "danger",
   ];
@@ -913,6 +916,7 @@ export default function SettingsPage() {
     if (t === "facturare") return "billing";
     if (t === "plata" || t === "abonament") return "subscription";
     if (t === "incasari" || t === "stripe") return "payouts";
+    if (t === "canale" || t === "marketplace") return "channels";
 
     if (t && allowedTabs.includes(t)) return t;
 
@@ -1341,13 +1345,25 @@ export default function SettingsPage() {
           />
         )}
 
-        {!loading && active === "billing" && <EmbeddedOnboarding tab="facturare" />}
+        {!loading && active === "billing" && (
+          <>
+            <EmbeddedOnboarding tab="facturare" />
+            <InvoicingSettings />
+          </>
+        )}
 
         {/*
-          Abonamente BASIC / PRO / BUSINESS (etapa 1 - doar interfață).
-          PaymentTab rămâne neschimbat pentru onboarding.
+          Abonamente BASIC / PRO / BUSINESS: stare, plăți, schimbare, anulare.
         */}
         {!loading && active === "subscription" && <VendorSubscriptionPlans />}
+
+        {!loading && active === "channels" && (
+          <>
+            {/* administrarea permanentă a magazinelor independente și a domeniilor (o fișă pe magazin) */}
+            <IndependentStoresOverview />
+            <SalesChannels />
+          </>
+        )}
 
         {!loading && active === "payouts" && <ConnectPayoutsTab />}
 

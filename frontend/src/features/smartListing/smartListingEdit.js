@@ -200,3 +200,22 @@ export function planCollectionChanges({ initialIds = [], selectedIds = [], known
     detach: [...initial].filter((id) => !selected.has(id) && known.has(id)),
   };
 }
+
+/**
+ * Mesajul de eroare la EDITARE: aceleași coduri ca describeSaveError (creare), dar fără
+ * textele despre ciornă și „Publică produsul” - la editare modificările rămân în formular,
+ * iar o nouă apăsare pe „Salvează modificările” retrimite aceleași diferențe.
+ */
+export function describeEditSaveError(described = {}) {
+  const diagnostic = described?.diagnosticId ? ` Cod de diagnostic: ${described.diagnosticId}` : "";
+  if (described?.code === "no_response") {
+    return { ...described, message: "Nu am primit confirmarea salvării. Modificările tale au rămas în formular; verifică produsul și apasă din nou „Salvează modificările”." };
+  }
+  if (described?.code === "server") {
+    return { ...described, message: `Nu am putut salva modificările. Ele au rămas în formular; încearcă din nou peste câteva momente.${diagnostic}` };
+  }
+  if (described?.code === "auth") {
+    return { ...described, message: "Sesiunea a expirat sau contul nu poate modifica produsul. Autentifică-te din nou; modificările rămân în formular cât timp fereastra este deschisă." };
+  }
+  return described;
+}

@@ -304,7 +304,7 @@ export function buildDraftForm({
 
   if (commerce.saleType === SALE_TYPES.IN_STOCK && saleType === SALE_TYPES.WITH_OPTIONS) {
     notices.push(
-      "Cu variante sau personalizare, produsul se vinde „la comandă”. Stocul scris rămâne salvat și revine dacă le dezactivezi."
+      "Cu variante sau personalizare, produsul nu se poate vinde din stoc: alege „Îl fac după comandă” sau răspunde „Nu” la variante și personalizare. Stocul scris rămâne salvat."
     );
   }
 

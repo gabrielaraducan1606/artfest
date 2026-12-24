@@ -423,14 +423,24 @@ function sameValue(a, b) {
  * @param {{ touched?: Set<string>|string[] }} [options]
  * @returns {{ draft: Object, fieldStatus: Object, conflicts: Array, hints: Array }}
  */
-export function applyProposalToDraft(draft = {}, proposal, { touched = [] } = {}) {
+/** Câmpurile categoriei generale Artfest: magazinele INDEPENDENT_ONLY nu le primesc din AI. */
+export const ARTFEST_CATEGORY_FIELDS = Object.freeze(["category", "additionalCategories"]);
+
+/**
+ * @param {{ touched?: string[]|Set<string>, skipFields?: string[] }} [options]
+ *   skipFields: câmpuri ignorate complet (nici aplicate, nici conflict / sugestie) - ex. ARTFEST_CATEGORY_FIELDS
+ *   pentru un magazin INDEPENDENT_ONLY (valoarea existentă rămâne exact cum era).
+ */
+export function applyProposalToDraft(draft = {}, proposal, { touched = [], skipFields = [] } = {}) {
   const touchedSet = touched instanceof Set ? touched : new Set(touched);
+  const skipped = new Set(skipFields);
   const next = { ...draft };
   const fieldStatus = {};
   const conflicts = [];
   const hints = [];
 
   for (const field of PROPOSABLE_FIELDS) {
+    if (skipped.has(field)) continue;
     const entry = proposal?.fields?.[field];
     if (!entry) continue;
 

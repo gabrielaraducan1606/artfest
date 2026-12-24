@@ -312,6 +312,11 @@
   gap: var(--sl-gap);
 }
 
+/* coloana mai scurtă nu își întinde câmpul (eticheta rămâne lipită de control) */
+.grid2 > .field {
+  align-content: start;
+}
+
 .unitInput {
   display: flex;
   align-items: center;
@@ -1814,4 +1819,84 @@
 /* doar câmpul greșit dintr-un rând cu mai multe câmpuri (ex. suma unei valori) */
 .inputInvalid {
   border-color: var(--color-danger);
+}
+
+/* ---------- formular compact (editarea + adăugarea): mai puțin spațiu, titluri mai mici ---------- */
+.compactForm {
+  --sl-gap: 12px;
+}
+.compactForm .card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  gap: 10px;
+}
+.compactForm .cardTitle {
+  font-size: 1.02rem;
+}
+.compactForm .field {
+  gap: 4px;
+}
+@media (max-width: 420px) {
+  .compactForm .card {
+    padding: 12px;
+  }
+}
+
+/* GPSR compact: un rând cu rezumatul, „Modifică” deschide formularul complet */
+.gpsrCompact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.gpsrCompactText {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.gpsrCompactText span {
+  color: var(--color-muted);
+  font-size: 0.88rem;
+}
+.gpsrCompactOpen {
+  display: grid;
+  gap: 6px;
+}
+
+.hintInline {
+  color: var(--color-muted);
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+.foldCount {
+  color: var(--color-muted);
+  font-weight: 500;
+}
+
+/* editorul de produs pe două coloane: fereastra se lărgește (coloanele apar doar dacă încap) */
+.pageWide {
+  max-width: 1240px;
+}
+
+.modalDialog:has(.pageWide) {
+  width: min(1240px, 100%);
+}
+
+@media (max-width: 640px) {
+  .modalDialog:has(.pageWide) {
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .modalBackdrop:has(.pageWide) {
+    padding: 0;
+  }
+}
+
+/* telefon: cât e deschisă tastatura, bara de jos nu acoperă câmpul */
+@media (max-width: 820px) {
+  .actionBarKeyboard {
+    display: none;
+  }
 }

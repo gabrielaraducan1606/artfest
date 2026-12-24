@@ -22,7 +22,7 @@ import {
 } from "../services/vendorAttributionStats.js";
 
 import {
-  computeVendorEarningForShipment,
+  getFixedEarningForShipment,
 } from "./vendorOrdersRoutes.js";
 
 import {
@@ -30,6 +30,7 @@ import {
   computeFundingFields,
   splitDiscountPercentForDisplay,
 } from "./vendorDiscountCodesRoutes.js";
+import { getEffectivePlan } from "../services/effectivePlan.js";
 
 const router =
   express.Router();
@@ -64,15 +65,6 @@ function normalizeCampaignDiscount(value) {
 
   return n;
 }
-
-/*
- * Comisionul redus este controlat
- * exclusiv de Artfest.
- *
- * 500 = 5%
- */
-export const CAMPAIGN_COMMISSION_BPS =
-  500;
 
 /*
  * 168 ore = 7 zile
@@ -770,6 +762,12 @@ router.post(
           name
         );
 
+      // informativ: procentul aplicat unei comenzi e cel al planului de la plasarea ei
+      const { ownOrdersBps } =
+        await getEffectivePlan(
+          vendor.id
+        );
+
       const campaign =
         await prisma.vendorCampaign.create({
           data: {
@@ -793,7 +791,7 @@ router.post(
              * venită din frontend.
              */
             commissionBps:
-              CAMPAIGN_COMMISSION_BPS,
+              ownOrdersBps,
 
             attributionWindowHours:
               DEFAULT_ATTRIBUTION_WINDOW_HOURS,
@@ -1035,7 +1033,7 @@ router.get(
           let vendorNet = null;
 
           try {
-            const earning = await computeVendorEarningForShipment({
+            const earning = await getFixedEarningForShipment({
               vendorId: shipment.vendorId,
               shipmentId: shipment.id,
             });
