@@ -28,33 +28,48 @@ export const ADMIN_DASHBOARD_LINK = {
   icon: "LayoutGrid",
 };
 
+/*
+ * Meniul principal Admin (hamburger, desktop + mobil). Inventarul COMPLET al secțiunilor:
+ * toate rutele /admin din App.jsx + toate taburile adresabile cu ?tab= din AdminDesktop.jsx
+ * (TABS) și AdminMarketingPage.jsx (MARKETING_TAB_IDS). Testul adminNavigation.test.js
+ * verifică acoperirea, ca o secțiune nouă să nu rămână fără intrare în meniu.
+ */
 export const ADMIN_NAV_SECTIONS = [
   {
+    key: "marketplace",
+    label: "Marketplace",
+    icon: "Store",
+    items: [
+      // „Toate conturile” (tabul implicit al /admin) = Dashboard, accesul rapid de deasupra secțiunilor
+      { label: "Useri (clienți)", to: "/admin?tab=users", icon: "UserIcon" },
+      { label: "Vendori", to: "/admin?tab=vendors", icon: "Users" },
+      { label: "Produse", to: "/admin?tab=products", icon: "Package" },
+      { label: "Colecții & promoții", to: "/admin?tab=collections", icon: "Layers" },
+      // ce magazine apar în marketplace (eligibil / exclusiv independent / în evaluare)
+      { label: "Marketplace și magazine", to: "/admin/marketplace", icon: "Store" },
+    ],
+  },
+  {
+    key: "servicii",
+    label: "Servicii și abonamente",
+    icon: "Crown",
+    items: [
+      { label: "Planuri de abonament", to: "/admin/vendor-plans", icon: "CreditCard" },
+      { label: "Abonamente pe vendori", to: "/admin?tab=vendorPlans", icon: "CreditCard" },
+      // abonații Pro/Business reali (plăți, domenii, discuții) - separat de configurarea planurilor
+      { label: "Abonamente furnizori", to: "/admin/vendor-subscriptions", icon: "Crown" },
+      { label: "Întâlniri și programări", to: "/admin/meetings", icon: "CalendarDays" },
+      { label: "Administrare domenii", to: "/admin/domains", icon: "Home" },
+    ],
+  },
+  {
     key: "operatiuni",
-    label: "Operațiuni",
+    label: "Operațiuni financiare și logistice",
     icon: "ShoppingBag",
     items: [
       { label: "Comenzi", to: "/admin?tab=orders", icon: "ShoppingBag" },
       { label: "Retururi", to: "/admin?tab=returns", icon: "Truck" },
-      { label: "Produse", to: "/admin?tab=products", icon: "Package" },
-      { label: "Colecții & promoții", to: "/admin?tab=collections", icon: "Layers" },
-      { label: "Vendori", to: "/admin?tab=vendors", icon: "Users" },
-      { label: "Târg Artfest", to: "/admin?tab=artfestFair", icon: "Gift" },
-      { label: "Useri (clienți)", to: "/admin?tab=users", icon: "UserIcon" },
-    ],
-  },
-  {
-    key: "gestionare",
-    label: "Gestionare",
-    icon: "Users",
-    items: [
-      { label: "Abonamente", to: "/admin/vendor-plans", icon: "CreditCard" },
-      // abonații Pro/Business reali (plăți, domenii, discuții) - separat de configurarea planurilor
-      { label: "Abonamente furnizori", to: "/admin/vendor-subscriptions", icon: "Crown" },
-      { label: "Întâlniri și programări", to: "/admin/meetings", icon: "CalendarDays" },
-      { label: "Administrare domenii", to: "/admin/domains", icon: "Store" },
-      // ce magazine apar în marketplace (eligibil / exclusiv independent / în evaluare)
-      { label: "Marketplace și magazine", to: "/admin/marketplace", icon: "Store" },
+      { label: "Retrageri din contract", to: "/admin?tab=withdrawals", icon: "FileText" },
       { label: "Colete", to: "/admin/pickups", icon: "Package" },
       // starea integrărilor de curierat (Sameday + ulterior alți curieri)
       { label: "Curieri", to: "/admin/couriers", icon: "Truck" },
@@ -62,15 +77,29 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
+    key: "evenimente",
+    label: "Târg și evenimente",
+    icon: "Gift",
+    items: [
+      { label: "Târg Artfest", to: "/admin?tab=artfestFair", icon: "Gift" },
+      { label: "Secret Santa", to: "/admin?tab=secretSanta", icon: "Gift" },
+    ],
+  },
+  {
     key: "marketing",
     label: "Marketing",
     icon: "Megaphone",
     items: [
+      { label: "Email conturi", to: "/admin/marketing?tab=campaign", icon: "MessageSquare" },
+      { label: "Preferințe utilizatori", to: "/admin/marketing?tab=prefs", icon: "Settings" },
+      { label: "Abonați newsletter", to: "/admin/marketing?tab=newsletter", icon: "Bell" },
+      { label: "Waitlist servicii digitale", to: "/admin/marketing?tab=digitalWaitlist", icon: "UserPlus" },
+      { label: "Waitlist marketplace", to: "/admin/marketing?tab=marketplaceWaitlist", icon: "UserPlus" },
+      { label: "Ambasadori", to: "/admin/marketing?tab=ambassadors", icon: "Heart" },
       // Program afiliere + Profiluri Creators (subtaburi); badge = profiluri Creators în verificare
       { label: "Influenceri", to: "/admin/marketing?tab=influencers", icon: "Sparkles", badgeKey: "creatorsPending" },
       { label: "Coduri de reducere", to: "/admin/marketing?tab=vendorDiscountCodes", icon: "Percent" },
       { label: "Campanii vendori", to: "/admin/marketing?tab=vendorCampaigns", icon: "Megaphone" },
-      { label: "Email & newsletter", to: "/admin/marketing", icon: "MessageSquare" },
     ],
   },
   {
@@ -78,10 +107,12 @@ export const ADMIN_NAV_SECTIONS = [
     label: "Sistem",
     icon: "Settings",
     items: [
+      { label: "Politici / consimțăminte", to: "/admin?tab=policies", icon: "FileText" },
+      { label: "Jurnal emailuri", to: "/admin?tab=emails", icon: "MessageSquare" },
       { label: "Mentenanță", to: "/admin/maintenance", icon: "Wrench" },
       { label: "Incidente", to: "/admin/incidents", icon: "AlertTriangle" },
       // costuri AI estimate, protecții, configurarea AI (AdminAiUsagePage)
-      { label: "Consum AI", to: "/admin/ai-usage", icon: "Sparkles" },
+      { label: "Consum AI", to: "/admin/ai-usage", icon: "Activity" },
     ],
   },
   {

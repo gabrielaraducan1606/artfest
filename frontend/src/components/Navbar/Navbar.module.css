@@ -1728,3 +1728,28 @@
   font-size: 15px;
   color: var(--color-text);
 }
+
+/* ===== Antet Admin: doar hamburger + Dashboard + secțiunea curentă =====
+   Toate secțiunile sunt în panoul lateral (.vendorDrawer); antetul nu mai poate
+   depăși lățimea ecranului (min-width: 0 + text trunchiat). */
+.adminNav {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: .75rem;
+  overflow: hidden;
+}
+.adminNav .navLink { flex: 0 0 auto; }
+.adminNavLinkActive {
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+.adminNavCurrent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .9rem;
+  color: var(--color-text-muted);
+  padding-left: .75rem;
+  border-left: 1px solid var(--color-border);
+}

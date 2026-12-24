@@ -1734,46 +1734,24 @@ const isAdminRoute = location.pathname.startsWith("/admin");
             </Link>
           </div>
 
-          <nav className={styles.nav} aria-label="Meniu admin">
-            <NavLink className={styles.navLink} to="/admin" end>
+          {/*
+           * Toate secțiunile Admin sunt în panoul lateral (hamburger, desktop + mobil):
+           * config/adminNavigation.js. În antet rămân doar Dashboard (acces rapid) și
+           * secțiunea curentă - fără rânduri de linkuri care depășesc lățimea ecranului.
+           */}
+          <nav className={`${styles.nav} ${styles.adminNav}`} aria-label="Acces rapid admin">
+            <NavLink
+              // activ doar pe tabul implicit (/admin sau /admin?tab=adminAllUsers), ca în panoul lateral
+              className={`${styles.navLink} ${isAdminItemActive(ADMIN_DASHBOARD_LINK) ? styles.adminNavLinkActive : ""}`}
+              aria-current={isAdminItemActive(ADMIN_DASHBOARD_LINK) ? "page" : undefined}
+              to="/admin"
+              end
+            >
               Dashboard
             </NavLink>
-            <NavLink className={styles.navLink} to="/admin/marketing">
-              Marketing
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/maintenance">
-              Mentenanță
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/incidents">
-              Incidente
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/vendor-plans" end>
-              Abonamente
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/vendor-subscriptions" end>
-              Abonamente furnizori
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/meetings" end>
-              Întâlniri
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/domains" end>
-              Domenii
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/marketplace" end>
-              Marketplace și magazine
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/pickups" end>
-              Colete
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/couriers" end>
-              Curieri
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/billing" end>
-              Facturare
-            </NavLink>
-            <NavLink className={styles.navLink} to="/admin/ai-usage" end>
-              Consum AI
-            </NavLink>
+            <span className={styles.adminNavCurrent} title={adminPageLabel} aria-live="polite">
+              {adminPageLabel}
+            </span>
           </nav>
 
           <div className={styles.actionsRight}>
