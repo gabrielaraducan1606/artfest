@@ -106,6 +106,10 @@ test("salvare: catalogul public, detaliile, căutarea și coșul folosesc prezen
   const before = await invRow(ids.A);
   const hashBefore = await aiHash(ids.A);
   const hashB = await aiHash(ids.B);
+  // utilizarea AI înregistrată (alte teste pe aceeași bază pot lăsa rânduri; contează să NU crească)
+  const aiUsage = () =>
+    prisma.aiUsageDaily.aggregate({ where: { feature: "fair_catalog_classify" }, _sum: { requests: true } }).then((x) => x._sum.requests || 0);
+  const usageBefore = await aiUsage();
   const imgs = [`${R2}/fair/nou-1.jpg`, "https://cdn.vendor.invalid/glob.jpg", `${R2}/fair/nou-2.jpg`, `${R2}/fair/nou-1.jpg`];
   const r = await put(ids.A, { title: "  Glob de Crăciun   pictat  ", description: "Pictat de mână.\nCadou perfect.", images: imgs });
   assert.deepEqual(r.item.custom.images, [`${R2}/fair/nou-1.jpg`, "https://cdn.vendor.invalid/glob.jpg", `${R2}/fair/nou-2.jpg`], "duplicatele eliminate, ordinea păstrată");
@@ -132,7 +136,7 @@ test("salvare: catalogul public, detaliile, căutarea și coșul folosesc prezen
   assert.equal(input.title, "Glob de Crăciun pictat");
   assert.equal(input.variant, null);
   assert.equal(input.description, "Pictat de mână.\nCadou perfect.");
-  assert.equal(await prisma.aiUsageDaily.count({ where: { feature: "fair_catalog_classify" } }), 0);
+  assert.equal(await aiUsage(), usageBefore, "salvarea nu declanșează niciun apel AI");
   const row = (await adminSvc.listCatalogItems({ db: prisma, env: {}, q: "glob de" })).items[0];
   assert.equal(row.customized, true);
   assert.equal(row.originalTitle, "Glob pictat manual – roșu");

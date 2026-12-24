@@ -82,7 +82,8 @@ async function seed() {
   ids.BAG_M = await make("bag-m", "Pungă de cadou medie", 700, 20);
   ids.BAG_L = await make("bag-l", "Pungă de cadou mare", 1000, 20);
   ids.LETTER = await make("letter", "Scrisoare", 400, 7);
-  ids.CARD = await make("card", "Felicitare", 400, 0, { receivedQty: 5, soldQty: 5 });
+  // fără stoc disponibil: 5 declarate / primite / vândute (CHECK declaredQty >= 1 din schema inventarului)
+  ids.CARD = await make("card", "Felicitare", 400, 0, { declaredQty: 5, receivedQty: 5, soldQty: 5 });
   ids.SET7 = await make("set7", "Set de 7 scrisori", 3000, 2);
   await adminSvc.ensureCatalogSetup({ db: prisma, adminId: ids.admin });
   // opțiunile implicite (pungi / împachetare) create de setup rămân inactive; folosim opțiuni noi, explicite
