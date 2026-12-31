@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from "react";
 import TabsNav from "./TabsNav.jsx";
 import AboutSection from "./AboutSection";
+import TraderInfoSection from "./TraderInfoSection.jsx";
 import StoreCategoryFilter from "../../../../features/storeCategories/StoreCategoryFilter.jsx";
 import { useStoreCategoryFilter } from "../../../../features/storeCategories/useStoreCategoryFilter.js";
 
@@ -19,6 +20,8 @@ export default function StoreSections({
   productsRef,
   reviewsRef,
   aboutText,
+  traderStatus,
+  traderStatusLabel,
   isOwner,
   editAbout,
   aboutDraft,
@@ -78,6 +81,10 @@ export default function StoreSections({
         data-tab-key="informatii"
         className="sectionAnchorPad"
       >
+        <TraderInfoSection
+          traderStatus={traderStatus}
+          traderStatusLabel={traderStatusLabel}
+        />
       </section>
 
       <section

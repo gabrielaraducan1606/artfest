@@ -24,8 +24,39 @@ test("profilul public al magazinului nu afișează eticheta de categorie", () =>
   const src = renderedText(read("./components/StoreHero.jsx"));
   for (const re of FORBIDDEN) assert.doesNotMatch(src, re);
   assert.doesNotMatch(src, /sellerTypeLabel/);
-  // Declarația profesionist/neprofesionist rămâne.
-  assert.match(src, /traderStatusLabel/);
+});
+
+test("antetul profilului nu are insignă de statut (nici profesionist, nici neprofesionist)", () => {
+  const hero = renderedText(read("./components/StoreHero.jsx"));
+  assert.doesNotMatch(hero, /traderStatus/);
+  assert.doesNotMatch(hero, /sellerTypeBadge/);
+  assert.doesNotMatch(hero, /neprofesionist|Profesionist\/comerciant/i);
+  // Sub nume rămâne descrierea magazinului.
+  assert.match(hero, /\{shortText\}/);
+
+  const css = read("./ProfilMagazin.module.css");
+  assert.doesNotMatch(css, /\.sellerTypeBadge\b/);
+});
+
+test("declarația juridică rămâne în „Informații despre comerciant”, ca text", () => {
+  const section = renderedText(read("./components/TraderInfoSection.jsx"));
+  assert.match(section, /Informații despre comerciant/);
+  assert.match(section, /getTraderStatusLabel/);
+  assert.match(section, /NON_PROFESSIONAL_WARNING/);
+  assert.doesNotMatch(section, /Badge/);
+
+  const sections = renderedText(read("./components/StoreSections.jsx"));
+  const info = sections.slice(sections.indexOf('id="informatii"'));
+  assert.match(info.slice(0, 400), /<TraderInfoSection/);
+
+  const page = read("./ProfilMagazin.jsx");
+  const sectionsCall = page.slice(page.indexOf("<StoreSections"));
+  assert.match(sectionsCall.slice(0, 1200), /traderStatus=\{sellerData\?\.traderStatus\}/);
+});
+
+test("checkout păstrează declarația înainte de plasarea comenzii", () => {
+  const checkout = read("../../Checkout/Checkout.jsx");
+  assert.match(checkout, /<TraderStatusNotice/);
 });
 
 test("cardurile recomandate de pe prima pagină nu afișează etichete de verificare", () => {

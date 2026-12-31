@@ -1201,8 +1201,6 @@ async function handleAcceptGate() {
   }
   sellerType={sellerData?.sellerType}
   sellerTypeLabel={sellerData?.sellerTypeLabel}
-  traderStatus={sellerData?.traderStatus}
-  traderStatusLabel={sellerData?.traderStatusLabel}
   serviceIsActive={owner.serviceIsActive}
   activationBusy={owner.activationBusy}
   ownerChecksLoading={owner.ownerChecksLoading}
@@ -1240,6 +1238,8 @@ async function handleAcceptGate() {
             productsRef={tabs.productsRef}
             reviewsRef={tabs.reviewsRef}
             aboutText={aboutText}
+            traderStatus={sellerData?.traderStatus}
+            traderStatusLabel={sellerData?.traderStatusLabel}
             isOwner={isOwner}
             editAbout={editAbout}
             aboutDraft={aboutDraft}

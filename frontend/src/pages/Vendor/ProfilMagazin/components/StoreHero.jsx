@@ -28,9 +28,6 @@ export default function StoreHero({
   handleGoToOwnerStore,
   handleCreateNewStoreFromProfile,
 
-  traderStatus,
-  traderStatusLabel,
-
   serviceIsActive = false,
   activationBusy = false,
   ownerChecksLoading = false,
@@ -399,43 +396,11 @@ Hai să ajungem împreună la 1000 de creatori!
             </div>
 
             {/*
-             * BUGFIX (audit legal, TOS v2 §26.1e / §5.5) - declarație
-             * profesionist/comerciant vs. neprofesionist, afișată
-             * Clientului pe pagina magazinului, ÎNAINTE de plasarea
-             * unei Comenzi. Etichetele publice de categorie (Creator
-             * independent / Business verificat) au fost eliminate.
+             * Sub nume rămâne doar descrierea magazinului, fără etichete
+             * de statut. Declarația profesionist/neprofesionist (TOS v2
+             * §26.1e / §5.5) e în „Informații despre comerciant”
+             * (TraderInfoSection) și în checkout (TraderStatusNotice).
              */}
-            {traderStatusLabel && (
-              <div
-                style={{
-                  marginTop: 4,
-                  marginBottom: 6,
-                }}
-              >
-                <span
-                  className={styles.sellerTypeBadge}
-                >
-                  {traderStatusLabel}
-                </span>
-
-                {traderStatus === "NON_PROFESSIONAL" && (
-                  <p
-                    style={{
-                      fontSize: 13,
-                      opacity: 0.85,
-                      marginTop: 4,
-                      maxWidth: 480,
-                    }}
-                  >
-                    Acest Vânzător este declarat neprofesionist. Este
-                    posibil ca anumite drepturi specifice protecției
-                    consumatorilor, aplicabile contractelor încheiate
-                    cu profesioniști, să nu se aplice comenzilor
-                    plasate la acest magazin.
-                  </p>
-                )}
-              </div>
-            )}
 
             {shortText && (
               <p

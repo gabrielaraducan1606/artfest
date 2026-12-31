@@ -1,0 +1,39 @@
+/* „Informații despre comerciant” - text discret, fără insignă.
+   Doar variabile de temă (light/dark definite în styles/variables.css). */
+
+.section {
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.title {
+  margin: 0 0 8px 0;
+  font-family: var(--font-title);
+  font-weight: 700;
+  line-height: 1.2;
+  font-size: clamp(1.05rem, 0.85rem + 0.6vw, 1.2rem);
+  color: var(--color-text);
+}
+
+.text {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.92rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.text strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.note {
+  margin: 6px 0 0 0;
+  max-width: 640px;
+  color: var(--color-muted);
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
