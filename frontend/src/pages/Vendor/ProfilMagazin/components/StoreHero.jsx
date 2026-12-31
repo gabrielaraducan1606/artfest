@@ -28,8 +28,6 @@ export default function StoreHero({
   handleGoToOwnerStore,
   handleCreateNewStoreFromProfile,
 
-  sellerType,
-  sellerTypeLabel,
   traderStatus,
   traderStatusLabel,
 
@@ -400,39 +398,12 @@ Hai să ajungem împreună la 1000 de creatori!
               )}
             </div>
 
-            {sellerTypeLabel && (
-              <div
-                style={{
-                  marginTop: 6,
-                  marginBottom: 6,
-                }}
-              >
-                <span
-                  className={
-                    styles.sellerTypeBadge
-                  }
-                  title={
-                    sellerType ===
-                    "independent_creator"
-                      ? "Acest magazin este operat de un Creator Independent."
-                      : "Acest magazin este operat de un Business Verificat."
-                  }
-                >
-                  {sellerType ===
-                  "independent_creator"
-                    ? "🌱"
-                    : "✓"}{" "}
-                  {sellerTypeLabel}
-                </span>
-              </div>
-            )}
-
             {/*
              * BUGFIX (audit legal, TOS v2 §26.1e / §5.5) - declarație
              * profesionist/comerciant vs. neprofesionist, afișată
              * Clientului pe pagina magazinului, ÎNAINTE de plasarea
-             * unei Comenzi. Distinctă de badge-ul sellerType de mai
-             * sus (categorie internă, nu calitate juridică).
+             * unei Comenzi. Etichetele publice de categorie (Creator
+             * independent / Business verificat) au fost eliminate.
              */}
             {traderStatusLabel && (
               <div

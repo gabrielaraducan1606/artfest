@@ -1121,11 +1121,6 @@ function ProductPickCard({ product, onAnalytics, placement, compact }) {
                 </span>
               )}
 
-              <span>
-                <FaCheckCircle aria-hidden="true" />
-                Creator verificat
-              </span>
-
               {product?.city && (
                 <span>
                   <FaMapMarkerAlt aria-hidden="true" />
@@ -1273,11 +1268,6 @@ function ArtisanPickCard({ artisan, onAnalytics, placement, compact }) {
                   {artisan.city}
                 </span>
               )}
-
-              <span>
-                <FaCheckCircle aria-hidden="true" />
-                Magazin verificat
-              </span>
 
               {artisan?.productsCount && (
                 <span>
